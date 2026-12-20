@@ -54,6 +54,10 @@ public class CockpitView extends View {
         void onFavoritesChanged(List<String> favorites);
         /** The user re-assigned buttons in the customiser: CSV of the 4×8 ship slots + 4 on-foot slots. */
         void onSlotsChanged(String shipCsv, String playerCsv);
+        /** The user reordered / swapped the customiser's catalogue locations (CSV of action ids). */
+        void onCatalogOrderChanged(String csv);
+        /** The user swapped the two cards beside the health box (water / hunger / a vital board). */
+        void onVitalSlotsChanged(String csv);
         /** The user picked another UI language. */
         void onLanguageChanged(String code);
         /** The user tapped a field of the game-link panel: show the soft keyboard with {@code current}. */
@@ -93,6 +97,12 @@ public class CockpitView extends View {
     private static final String K_UPDATE_YES = "__upyes";
     private static final String K_UPDATE_NO = "__upno";
     private static final String K_START = "__start";
+    private static final String K_HEALTH = "__health";
+    private static final String K_VWATER = "__vwater";
+    private static final String K_VHUNGER = "__vhun";
+    private static final String K_VPANEL = "__vpanel";
+    private static final String K_VRESET = "__vreset";
+    private static final String K_VTILE = "vtile:";
     private static final String K_MODE = "mode:toggle";
     private static final String K_APPLY = "__apply";
     private static final String K_TURRET = "__turret";
@@ -107,6 +117,8 @@ public class CockpitView extends View {
     private static final long SPLASH_MS = 2600L, REVEAL_MS = 1200L, BOOT_MS = 1300L, HOLD_MS = 1500L;
     /** Page / mode cross-fade: the old scene fades out while the new one fades in, background untouched. */
     private static final long XFADE_MS = 190L;
+    /** How long a raw mode change must hold before the scene switches to it. */
+    private static final long MODE_SETTLE_MS = 320L;
     /** Minimum time the waiting screen stays up after leaving the seat (telemetry may already say on foot). */
     private static final long EXIT_MIN_MS = 450L;
     /** Upper bound when the game does not report a locomotion state at all. */
@@ -133,6 +145,8 @@ public class CockpitView extends View {
         boolean solid = false;      // popup buttons are drawn opaque so nothing shows through
         boolean empty = false;      // an unassigned slot in the customisable columns
         float progress = 0f;
+        /** Catalogue grid position this tile occupies while the customiser is open (-1 elsewhere). */
+        int catPos = -1;
 
         Btn(String id, String cn, String en, boolean oneShot) { this(id, cn, en, oneShot, false, false, false); }
         Btn(String id, String cn, String en, boolean oneShot, boolean primary, boolean square, boolean hold) {
@@ -145,6 +159,7 @@ public class CockpitView extends View {
             System.arraycopy(r, 0, b.r, 0, 4);
             b.value = value; b.state = state; b.available = available;
             b.alwaysAvail = alwaysAvail; b.solid = solid; b.progress = progress; b.empty = empty;
+            b.catPos = catPos;
             return b;
         }
     }
@@ -174,6 +189,13 @@ public class CockpitView extends View {
         void title(String cn, String en) { this.cn = cn; this.en = en; }
         void hero(String label, String value, String unit) { hero = true; heroLabel = label; heroValue = value; heroUnit = unit; }
         void row(String k, String v, int col) { rows.add(new Row(k, v, col)); }
+    }
+
+    /** One displayed reading on the vitals board (or on a replaced side card). */
+    private static class VVal {
+        String label = "", en = "", value = "—", unit = "", full = "—";
+        boolean has = false;
+        int col = C.DIM;
     }
 
     private static class Hit {
@@ -358,6 +380,27 @@ public class CockpitView extends View {
     };
     private static final String[] DEFAULT_PLAYER_SLOTS = {"toggle_flashlight", "toggleEquipHelmet", "visor_wipe", "mobiglas"};
 
+    // ---- player vitals board (tap the health card): the nine telemetry readings it can show
+    private static final String V_THIRST = "thirst", V_HUNGER = "hunger";
+    private static final String[][] VITAL_INFO = {
+            {"heart", "心率", "HEART RATE"},
+            {"oxygen", "氧气", "OXYGEN"},
+            {"bodytemp", "体温", "BODY TEMP"},
+            {"gravity", "重力", "GRAVITY"},
+            {"pressure", "气压", "PRESSURE"},
+            {"intox", "血药浓度", "DRUG LEVEL"},
+            {"rad", "辐射", "RADIATION"},
+            {"exttemp", "外部温度", "EXT TEMP"},
+            {"breath", "可呼吸", "BREATHABLE"},
+    };
+    private static final String[] VITAL_ALL_IDS = {V_THIRST, V_HUNGER, "heart", "oxygen", "bodytemp",
+            "gravity", "pressure", "intox", "rad", "exttemp", "breath"};
+    /**
+     * Every indicator lives in exactly one "location": the nine board positions (0..8) plus the two
+     * cards beside the health box. Dragging swaps the contents of any two locations.
+     */
+    private static final int LOC_CARD0 = VITAL_INFO.length, LOC_CARD1 = LOC_CARD0 + 1;
+
     // ------------------------------------------------------------------ state
     private final List<List<Btn>> sideL = new ArrayList<>(), sideR = new ArrayList<>();
     private final List<Btn> all = new ArrayList<>();
@@ -382,11 +425,24 @@ public class CockpitView extends View {
     private final List<float[]> custTabR = new ArrayList<>();
     private final List<String> custTabIds = new ArrayList<>();
     private final List<Btn> custTiles = new ArrayList<>();
+    /**
+     * Arrangement of the whole catalogue: index = fixed grid position (its category tab never
+     * changes), value = the action id currently sitting at that position. It is always a full
+     * permutation of CATALOG. Positions whose action is currently assigned to a slot are not shown
+     * in the menu; swapping a menu tile with a side button swaps the two locations, so the replaced
+     * side button appears in the menu tile's old spot, exactly like the vitals board.
+     */
+    private final List<String> catalogOrder = new ArrayList<>();
     private boolean custDrag = false, custMoved = false;
     private String custDragId = null, custPendingId = null;
     private float custDragX, custDragY, custDownX, custDownY, custLastY;
     private long custDragAt = 0, custAt = 0;
-    private int custHover = -1;
+    /** Catalogue position the drag started from (-1 = not dragging a menu tile). */
+    private int custDragPos = -1, custPendingPos = -1;
+    /** Current drop target under the finger while dragging (-1 = none). */
+    private int custHoverPos = -1, custHoverSlot = -1;
+    /** Edit-mode side buttons shrink a little and get a softly lit rim, like the vitals board. */
+    private static final float CUST_SLOT_SCALE = 0.92f;
 
     private final String[] pageCn = {"飞行", "能量", "系统", "战斗"};
     private final String[] pageEn = {"FLIGHT", "POWER", "SYSTEMS", "COMBAT"};
@@ -426,6 +482,21 @@ public class CockpitView extends View {
     /** Whether the drag finger is currently over the health card (also used for haptic ticks). */
     private boolean dragOver = false;
 
+    // ---- player vitals board state
+    private boolean vitalsOpen = false, vitalsDrag = false;
+    private long vitalsAt = 0, vitalDragAt = 0;
+    /** Layout of the expanded vitals board (0..3); 3 = the three grouped columns, the chosen default. */
+    private int vitalsLayout = 3;
+    private final String[] vitalSlot = {V_THIRST, V_HUNGER};
+    /** Indicator currently sitting at each of the nine board positions (any two locations can be swapped). */
+    private final String[] boardSlot = new String[VITAL_INFO.length];
+    /** Location a drag comes from / is hovering over: 0..8 board position, LOC_CARD0 / LOC_CARD1 side card. */
+    private int vitalDragLoc = -1, vitalPendingLoc = -1, vitalHover = -1;
+    private float vitalDragX, vitalDragY;
+    private final float[] vitalsPanelR = new float[4], vitalsBodyR = new float[4], vitalsFootR = new float[4];
+    private final float[] vitalResetR = new float[4];
+    private final float[][] vitalTileR = new float[VITAL_INFO.length][4];
+
     private Listener listener;
     private volatile Snapshot snap;
     private String host = "192.168.137.1:8787";
@@ -464,6 +535,17 @@ public class CockpitView extends View {
     private boolean lpFired = false;
     private float downX, downY;
     private int lastMode = -1;
+    /**
+     * Mode that is actually on screen. The raw mode of a frame may flip for a single update (the
+     * bridge also pushes status-only events that carry no frame at all); such a blip must neither
+     * flash the scene nor close an open panel, so a change is only committed once it has been
+     * stable for {@link #MODE_SETTLE_MS}.
+     */
+    private int shownMode = MODE_WAIT;
+    private int candMode = -1;
+    private long candAt = 0;
+    /** Desktop preview harness only: apply mode changes without the settle delay. */
+    private boolean instantMode = false;
     private Btn holdBtn = null;
     private long holdStart = 0;
     private boolean holdFired = false;
@@ -474,6 +556,18 @@ public class CockpitView extends View {
     private String turretShip = "";
     /** Remote turrets the ship offered while the pilot was in the driving seat. */
     private int turretSeen = 0;
+    /** Highest turret slot the game accepted on this ship/seat; lowered when a slot is rejected. */
+    private int turretCap = 3;
+    /** Telemetry currently reports a turret is being operated (tour → remote turret). */
+    private boolean inTurret = false;
+    /** Signature of the turret-relevant telemetry, used to re-fetch the action list on seat / turret changes. */
+    private String turretCtxSig = "";
+    /** Last turret command sent by the button, so a rejected action can roll the cycle back. */
+    private String turretPendingAct = null;
+    private int turretPendingIdx = 0;
+    private boolean turretPendingExit = false;
+    private long turretCmdAt = 0;
+    private long turretExitAt = 0;
     private long transAt = 0;
     private final Handler handler = new Handler(Looper.getMainLooper());
 
@@ -549,17 +643,40 @@ public class CockpitView extends View {
                 dragging = true; dragId = pressedKey.substring(6);
                 dragX = downX; dragY = downY;
                 invalidate();
-            } else if (slotIndexOf(mode(snap), pressedKey) >= 0) {
+            } else if (slotIndexOf(shownMode, pressedKey) >= 0) {
                 // long-pressing any side / on-foot button opens the button customiser
                 lpFired = true; pressedKey = null; haptic(28);
-                setCustomiser(true, mode(snap));
+                setCustomiser(true, shownMode);
             }
+        }
+    };
+
+    /**
+     * Long-press on a board tile or on one of the two cards beside the health box: the item lifts off
+     * and can be dropped on any other location — both swap their contents. Nothing wiggles; the
+     * location under the finger is outlined instead and the outline disappears on release.
+     */
+    private final Runnable vitalLong = new Runnable() {
+        @Override public void run() {
+            if (vitalsDrag || vitalPendingLoc < 0 || pressedKey == null) return;
+            if (!pressedKey.startsWith(K_VTILE) && !K_VWATER.equals(pressedKey) && !K_VHUNGER.equals(pressedKey)) return;
+            if (!vitalsOpen) {                       // dragging a card also brings the board up as a drop target
+                vitalsOpen = true; vitalsAt = now();
+                layoutVitals(); rebuildHits();
+            }
+            vitalsDrag = true; vitalDragLoc = vitalPendingLoc;
+            vitalDragX = downX; vitalDragY = downY;
+            vitalDragAt = now(); vitalHover = -1; lpFired = true;
+            haptic(28);
+            invalidate();
         }
     };
 
     public CockpitView(Context ctx) {
         super(ctx);
         Theme.apply("RSI", null);
+        resetVitalDefaults();
+        resetCatalogOrder();
         build();
         for (int i = 0; i < ovFieldR.length; i++) ovFieldR[i] = new float[4];
         for (int i = 0; i < turretR.length; i++) turretR[i] = new float[4];
@@ -630,6 +747,101 @@ public class CockpitView extends View {
     }
     public List<String> getFavorites() { return new ArrayList<>(favorites); }
 
+    // ---- player vitals board
+    public boolean isVitalsOpen() { return vitalsOpen; }
+    /** True while a reading / card is being dragged (there is no separate "edit mode" any more). */
+    public boolean isVitalsEditing() { return vitalsDrag; }
+    /** Expand / fold the vitals board above the health card. */
+    public void setVitalsOpen(boolean b) {
+        if (vitalsOpen == b) return;
+        cancelVitalDrag();
+        vitalsOpen = b;
+        if (b) vitalsAt = now();
+        layoutVitals();
+        rebuildHits(); invalidate();
+    }
+    /** Kept for callers that used to open the "replace mode": the board itself is the drop area now. */
+    public void openVitalsEdit() { setVitalsOpen(true); }
+    private void closeVitals() {
+        vitalsOpen = false;
+        cancelVitalDrag();
+    }
+    private void cancelVitalDrag() {
+        handler.removeCallbacks(vitalLong);
+        vitalsDrag = false;
+        vitalDragLoc = -1; vitalPendingLoc = -1; vitalHover = -1;
+    }
+    /** Restore the saved side cards + board (CSV); malformed / unknown ids fall back to defaults. */
+    public void setVitalSlots(String csv) {
+        resetVitalDefaults();
+        if (csv != null) {
+            String[] p = csv.split(",", -1);
+            if (p.length >= 2 + boardSlot.length) {
+                String[] c = {p[0].trim(), p[1].trim()};
+                String[] b = new String[boardSlot.length];
+                boolean ok = isVitalId(c[0]) && isVitalId(c[1]) && !c[0].equals(c[1]);
+                for (int i = 0; i < b.length && ok; i++) {
+                    b[i] = p[2 + i].trim();
+                    ok = isVitalId(b[i]);
+                }
+                if (ok && vitalPermutation(c, b)) {
+                    vitalSlot[0] = c[0]; vitalSlot[1] = c[1];
+                    System.arraycopy(b, 0, boardSlot, 0, b.length);
+                }
+            } else if (p.length == 2) {
+                // legacy "cardA,cardB" (board was fixed): park the displaced defaults on the board
+                String a = p[0].trim(), b = p[1].trim();
+                if (isVitalId(a) && isVitalId(b) && !a.equals(b)) {
+                    vitalSlot[0] = a; vitalSlot[1] = b;
+                    String[] spare = new String[2];
+                    int ns = 0;
+                    if (!a.equals(V_THIRST) && !b.equals(V_THIRST)) spare[ns++] = V_THIRST;
+                    if (!a.equals(V_HUNGER) && !b.equals(V_HUNGER)) spare[ns++] = V_HUNGER;
+                    int si = 0;
+                    for (int i = 0; i < boardSlot.length && si < ns; i++) {
+                        if (boardSlot[i].equals(a) || boardSlot[i].equals(b)) boardSlot[i] = spare[si++];
+                    }
+                }
+            }
+        }
+        layoutVitals();
+        rebuildHits(); invalidate();
+    }
+    /** True when the two side cards and the nine board positions hold all eleven indicators once. */
+    private boolean vitalPermutation(String[] c, String[] b) {
+        boolean[] seen = new boolean[VITAL_ALL_IDS.length];
+        for (int i = 0; i < 2 + b.length; i++) {
+            String id = i < 2 ? c[i] : b[i - 2];
+            int k = -1;
+            for (int j = 0; j < VITAL_ALL_IDS.length; j++) if (VITAL_ALL_IDS[j].equals(id)) { k = j; break; }
+            if (k < 0 || seen[k]) return false;
+            seen[k] = true;
+        }
+        return true;
+    }
+    private void resetVitalDefaults() {
+        vitalSlot[0] = V_THIRST; vitalSlot[1] = V_HUNGER;
+        for (int i = 0; i < boardSlot.length; i++) boardSlot[i] = VITAL_INFO[i][0];
+    }
+    public String getVitalSlotsCsv() {
+        StringBuilder sb = new StringBuilder(vitalSlot[0]).append(',').append(vitalSlot[1]);
+        for (String id : boardSlot) sb.append(',').append(id);
+        return sb.toString();
+    }
+    public String getVitalSlot(int i) { return vitalSlot[Math.max(0, Math.min(1, i))]; }
+    /** Choose one of the four board layouts (preview / picking); persisted layout is compiled in. */
+    public void setVitalsLayout(int n) {
+        vitalsLayout = Math.max(0, Math.min(3, n));
+        layoutVitals();
+        rebuildHits(); invalidate();
+    }
+    public int getVitalsLayout() { return vitalsLayout; }
+    private static boolean isVitalId(String id) {
+        if (id == null) return false;
+        for (String s : VITAL_ALL_IDS) if (s.equals(id)) return true;
+        return false;
+    }
+
     // ---- UI state (also driven by the desktop preview harness)
     public void setTurretOpen(boolean b) { turretOpen = b; rebuildHits(); invalidate(); }
     public void setNotifSettings(boolean b) {
@@ -684,8 +896,12 @@ public class CockpitView extends View {
         for (Btn b : all) if (b.id.equals(id)) return b.cn;
         if (K_MODE.equals(id)) return modeBtn.cn;
         if (K_START.equals(id)) return "一键启动";
+        if ("turret_remote_exit".equals(id)) return "退出炮塔";
         for (Btn b : playerBtns) if (b.id.equals(id)) return b.cn;
         for (String[] e : EMOTES) if (e[0].equals(id)) return e[1];
+        for (String[] e : VITAL_INFO) if (e[0].equals(id)) return e[1];
+        if (V_THIRST.equals(id)) return "水分";
+        if (V_HUNGER.equals(id)) return "饥饿";
         String[] c = catalogEntry(id);
         return c == null ? id : c[1];
     }
@@ -747,6 +963,11 @@ public class CockpitView extends View {
         for (Btn b : all) b.available = b.alwaysAvail || b.empty || availFor(b.id);
         for (Btn b : playerBtns) b.available = b.empty || availFor(b.id);
         rebuildEmotes();
+        // A freshly fetched list can reveal that the ship/seat has fewer turrets than we thought:
+        // never let the cycle show a button past the last one.
+        int tn = turretCount();
+        if (tn > 0 && turretIdx > tn) turretIdx = tn;
+        else if (tn <= 0 && turretIdx > 0 && !inTurret && now() - turretCmdAt > 1200) turretIdx = 0;
         updateStates(snap);      // the turret picker depends on how many remote turrets the ship exposes
         if (custOpen) layoutCust();
         rebuildHits();
@@ -755,6 +976,20 @@ public class CockpitView extends View {
 
     public void setSnapshot(Snapshot s) {
         Snapshot prev = snap;
+        if (s != null && !s.hasFrame && prev != null && prev.hasFrame
+                && ("live".equals(s.bridgeStatus) || "connecting".equals(s.bridgeStatus))) {
+            // Status-only push from the bridge (heartbeat / reconnect notice): it carries no game
+            // frame at all. Take the link fields over silently — the scene, the open panels and the
+            // current page must not move, otherwise the display would blink at the bridge's cadence.
+            prev.bridgeStatus = s.bridgeStatus;
+            prev.hz = s.hz;
+            prev.bridgeVersion = s.bridgeVersion;
+            prev.passphraseSource = s.passphraseSource;
+            prev.actionCount = s.actionCount;
+            prev.lastStatusAt = s.lastStatusAt;
+            invalidate();
+            return;
+        }
         snap = s;
         boolean live = s != null && "live".equals(s.bridgeStatus);
         if (s != null && s.hasFrame && live) {
@@ -769,22 +1004,45 @@ public class CockpitView extends View {
         wasLive = live;
         trackSeat(prev, s, live);
 
-        int m = mode(s);
-        if (m == MODE_SHIP) applyTheme(s.shipMaker, s.shipClass, false);
-        else if (m == MODE_PLAYER) applyTheme(null, null, true);
-        if (m != lastMode) {
-            beginTransition();
-            lastMode = m;
-            if (m == MODE_PLAYER) { ppage = 0; rebuildEmotes(); }
-            else if (m == MODE_SHIP) { turretOpen = false; }
-        }
+        // data updates stay silent: only a mode change that proves itself switches the scene
+        settleMode(mode(s), false);
+        if (shownMode == MODE_SHIP && s != null) applyTheme(s.shipMaker, s.shipClass, false);
+        else if (shownMode == MODE_PLAYER) applyTheme(null, null, true);
         String cls = s == null ? "" : s.shipClass;
         // the turret cycle restarts when the ship changes or the player really leaves the seat — a
         // missing vehicle frame alone is not enough, operating a remote turret can drop it
-        if (!cls.equals(turretShip)) { turretShip = cls; turretIdx = 0; turretSeen = 0; }
-        if (s == null) turretIdx = 0;
-        else if (s.hasActor && s.onFoot()) turretIdx = 0;
-        else for (String e : s.events) if (e.contains("LEAVE_SEAT")) turretIdx = 0;
+        if (!cls.equals(turretShip)) {
+            turretShip = cls; turretIdx = 0; turretSeen = 0; turretCap = 3;
+            turretPendingAct = null; turretPendingIdx = 0; turretPendingExit = false;
+            turretExitAt = 0; inTurret = false;
+        }
+        boolean wasInTurret = inTurret;
+        inTurret = inRemoteTurret(s);
+        if (s == null || (s.hasActor && s.onFoot())) {
+            turretIdx = 0; turretPendingAct = null; turretPendingExit = false; turretExitAt = 0;
+        } else {
+            for (String e : s.events) {
+                if (e.contains("LEAVE_SEAT") && !inTurret) {
+                    turretIdx = 0; turretPendingAct = null; turretPendingExit = false; turretExitAt = 0;
+                }
+            }
+            // Left the turret through the game itself / after a successful exit: the next press
+            // starts over at turret 1 instead of staying on "退出炮塔".
+            if (wasInTurret && !inTurret) {
+                turretIdx = 0; turretPendingAct = null; turretPendingExit = false; turretExitAt = 0;
+            }
+            // Entered a remote turret outside the app (or after a lost reply): sync the cycle.
+            if (inTurret && turretIdx == 0 && now() - turretExitAt > 2500) turretIdx = 1;
+        }
+        // Re-fetch triggerable actions when the seat / turret context changes: the list exposed by
+        // the game differs between the driving seat, co-pilot seat and an operating turret.
+        String sig = cls + "|" + (s == null ? "" : (s.hasTurret ? "1" : "0") + "|" + s.operatorMode
+                + "|" + s.crewRole + "|" + s.seatName);
+        if (!sig.equals(turretCtxSig)) {
+            boolean first = turretCtxSig.isEmpty();
+            turretCtxSig = sig;
+            if (!first && listener != null) listener.onRefreshActions();
+        }
         if (!cls.equals(xformShip)) {
             xformShip = cls; xformLocal = false; xformAt = 0;
             xformCmdAt = 0; xformCmdExplicit = false; xformExplicitBroken = false;
@@ -794,6 +1052,40 @@ public class CockpitView extends View {
         rebuildHits();
         invalidate();
     }
+
+    /**
+     * Raw mode → mode on screen. A change only counts once the raw mode has been stable for
+     * {@link #MODE_SETTLE_MS}, so one stray frame can neither cross-fade the scene nor fold an open
+     * panel; the first mode of the session is committed at once. {@code force} skips the wait
+     * (desktop preview harness).
+     */
+    private void settleMode(int raw, boolean force) {
+        if (lastMode < 0 || force || instantMode) { commitMode(raw); return; }
+        if (raw == lastMode) { candMode = -1; return; }
+        if (raw != candMode) { candMode = raw; candAt = now(); return; }
+        if (now() - candAt < MODE_SETTLE_MS) return;
+        commitMode(raw);
+    }
+
+    private void commitMode(int m) {
+        candMode = -1;
+        if (m == lastMode) return;
+        if (!instantMode) beginTransition();     // the preview harness renders settled frames only
+        lastMode = m;
+        shownMode = m;
+        if (m == MODE_PLAYER) { ppage = 0; rebuildEmotes(); }
+        else {
+            if (m == MODE_SHIP) turretOpen = false;
+            closeVitals();
+        }
+        rebuildHits();
+    }
+
+    /** Preview / test helper: apply the pending mode change without waiting for it to settle. */
+    public void flushMode() { settleMode(mode(snap), true); }
+
+    /** Preview / test helper: never wait for a mode change to prove itself. */
+    public void setInstantMode(boolean b) { instantMode = b; }
 
     /**
      * Detects seat transitions from live telemetry: the enter / leave events, the seated flag and the
@@ -1069,10 +1361,13 @@ public class CockpitView extends View {
     private void layout() {
         // ---- top band
         topH = 96f;
-        set(statusR, M, M, CORNER_W - 62f, topH);
-        set(langR, M + CORNER_W - 54f, M, 54f, topH);
-        set(teleR, W - M - CORNER_W, M, CORNER_W, topH);
-        set(notifR, M + CORNER_W + G, M, W - 2f * M - 2f * CORNER_W - 2f * G, topH);
+        // both corner boards carry two equally large lines (title + live reading), so they are wide
+        // enough for the longest reading and never overlap the language button or the notification bar
+        float statusW = 268f, linkW = 436f;
+        set(statusR, M, M, statusW, topH);
+        set(langR, statusR[2] + G, M, 54f, topH);
+        set(teleR, W - M - linkW, M, linkW, topH);
+        set(notifR, langR[2] + G, M, teleR[0] - G - (langR[2] + G), topH);
 
         // ---- bottom row + page arrows (v7 size, big enough for a thumb)
         arrowH = 135f;
@@ -1134,6 +1429,7 @@ public class CockpitView extends View {
         set(waterR, innerL, rowY, sW, rowH);
         set(healthR, waterR[2] + G, rowY, hcW, rowH);
         set(hungerR, healthR[2] + G, rowY, sW, rowH);
+        layoutVitals();
 
         // ---- game link panel
         float ow = Math.min(W - 80f, 1120f), oh = Math.min(DH - 70f, 760f);
@@ -1178,25 +1474,226 @@ public class CockpitView extends View {
     }
 
     /**
+     * Geometry of the expanded vitals board. It uses exactly the same frame as the button
+     * customiser opened by long-pressing a side button, so it covers the emote grid only and never
+     * the side buttons, the top band or the bottom row.
+     */
+    private void layoutVitals() {
+        float l = M + bw + G, r = W - M - bw - G, t = midT, b = midB;
+        vitalsPanelR[0] = l; vitalsPanelR[1] = t; vitalsPanelR[2] = r; vitalsPanelR[3] = b;
+        float[] body = {l + 18f, t + 60f, r - 18f, b - 52f};
+        System.arraycopy(body, 0, vitalsBodyR, 0, 4);
+        float[] foot = {l + 18f, b - 46f, r - 18f, b - 10f};
+        System.arraycopy(foot, 0, vitalsFootR, 0, 4);
+
+        float bl = vitalsBodyR[0], bt = vitalsBodyR[1], br = vitalsBodyR[2], bb = vitalsBodyR[3];
+        float bw = br - bl, bh = bb - bt;
+        if (vitalsLayout == 0) {
+            // layout 1: large heart card on the left, 2 × 4 grid on the right
+            float lw = bw * 0.37f;
+            putVitalRect("heart", bl, bt, bl + lw, bb);
+            float gx = bl + lw + G, gw = br - gx;
+            float cw = (gw - G) / 2f, ch = (bh - 3f * G) / 4f;
+            String[] ids = {"oxygen", "bodytemp", "gravity", "pressure", "intox", "rad", "exttemp", "breath"};
+            for (int i = 0; i < ids.length; i++) {
+                int col = i % 2, row = i / 2;
+                float x = gx + col * (cw + G), y = bt + row * (ch + G);
+                putVitalRect(ids[i], x, y, x + cw, y + ch);
+            }
+        } else if (vitalsLayout == 1) {
+            // layout 2: 3 × 3 equal grid (heart has its own compact trace)
+            float cw = (bw - 2f * G) / 3f, ch = (bh - 2f * G) / 3f;
+            String[] ids = {"heart", "oxygen", "bodytemp", "gravity", "pressure", "intox", "rad", "exttemp", "breath"};
+            for (int i = 0; i < ids.length; i++) {
+                int col = i % 3, row = i / 3;
+                float x = bl + col * (cw + G), y = bt + row * (ch + G);
+                putVitalRect(ids[i], x, y, x + cw, y + ch);
+            }
+        } else if (vitalsLayout == 2) {
+            // layout 3: full-width heart strip on top, 4 × 2 grid below
+            float hh = Math.min(122f, bh * 0.38f);
+            putVitalRect("heart", bl, bt, br, bt + hh);
+            float gy = bt + hh + G, gh = bb - gy;
+            float cw = (bw - 3f * G) / 4f, ch = (gh - G) / 2f;
+            String[] ids = {"oxygen", "bodytemp", "gravity", "pressure", "intox", "rad", "exttemp", "breath"};
+            for (int i = 0; i < ids.length; i++) {
+                int col = i % 4, row = i / 4;
+                float x = bl + col * (cw + G), y = gy + row * (ch + G);
+                putVitalRect(ids[i], x, y, x + cw, y + ch);
+            }
+        } else {
+            // layout 4: three grouped columns (circulation · status · environment)
+            float cw = (bw - 2f * G) / 3f;
+            float x0 = bl, x1 = bl + cw + G, x2 = bl + 2f * (cw + G);
+            float heartH = (bh - G) * 0.56f;
+            putVitalRect("heart", x0, bt, x0 + cw, bt + heartH);
+            putVitalRect("oxygen", x0, bt + heartH + G, x0 + cw, bb);
+            float ch3 = (bh - 2f * G) / 3f;
+            String[] c1 = {"bodytemp", "intox", "rad"};
+            for (int i = 0; i < c1.length; i++) {
+                float y = bt + i * (ch3 + G);
+                putVitalRect(c1[i], x1, y, x1 + cw, y + ch3);
+            }
+            float ch4 = (bh - 3f * G) / 4f;
+            String[] c2 = {"gravity", "pressure", "exttemp", "breath"};
+            for (int i = 0; i < c2.length; i++) {
+                float y = bt + i * (ch4 + G);
+                putVitalRect(c2[i], x2, y, x2 + cw, y + ch4);
+            }
+        }
+        // footer: the reset chip (shown whenever anything is not in its default place)
+        float fy = vitalsFootR[1], fh = vitalsFootR[3] - vitalsFootR[1];
+        vitalResetR[0] = vitalsFootR[2] - 168f; vitalResetR[1] = fy;
+        vitalResetR[2] = vitalsFootR[2]; vitalResetR[3] = fy + fh;
+    }
+
+    /** Store the rectangle of board position {@code defaultId} (positions are named after the default indicators). */
+    private void putVitalRect(String defaultId, float l, float t, float r, float b) {
+        for (int i = 0; i < VITAL_INFO.length; i++) {
+            if (VITAL_INFO[i][0].equals(defaultId)) {
+                vitalTileR[i][0] = l; vitalTileR[i][1] = t; vitalTileR[i][2] = r; vitalTileR[i][3] = b;
+                return;
+            }
+        }
+    }
+
+    private boolean vitalsDefault() {
+        if (!V_THIRST.equals(vitalSlot[0]) || !V_HUNGER.equals(vitalSlot[1])) return false;
+        for (int i = 0; i < boardSlot.length; i++) if (!VITAL_INFO[i][0].equals(boardSlot[i])) return false;
+        return true;
+    }
+
+    // ---- locations: the nine board positions plus the two cards beside the health box
+    private String locId(int loc) {
+        return loc >= VITAL_INFO.length ? vitalSlot[loc - VITAL_INFO.length] : boardSlot[loc];
+    }
+
+    private void setLocId(int loc, String id) {
+        if (loc >= VITAL_INFO.length) vitalSlot[loc - VITAL_INFO.length] = id;
+        else boardSlot[loc] = id;
+    }
+
+    private float[] locRect(int loc) {
+        if (loc == LOC_CARD0) return waterR;
+        if (loc == LOC_CARD1) return hungerR;
+        return vitalTileR[loc];
+    }
+
+    private static boolean inRect(float[] r, float x, float y, float pad) {
+        return x >= r[0] - pad && x <= r[2] + pad && y >= r[1] - pad && y <= r[3] + pad;
+    }
+
+    /** Location under a point: a board tile (only while the board is open) or one of the two cards. */
+    private int locAt(float x, float y) {
+        if (vitalsOpen) {
+            for (int i = 0; i < vitalTileR.length; i++) {
+                float[] r = vitalTileR[i];
+                if (r[2] > r[0] && inRect(r, x, y, 0f)) return i;
+            }
+        }
+        if (inRect(waterR, x, y, 10f)) return LOC_CARD0;
+        if (inRect(hungerR, x, y, 10f)) return LOC_CARD1;
+        return -1;
+    }
+
+    /**
+     * Swap the contents of two locations — board tile ↔ board tile, board tile ↔ side card and card ↔
+     * card all work the same way, so every indicator always exists exactly once. Dragging "drug level"
+     * onto the hunger card leaves hunger in the tile the drug level was taken from.
+     */
+    private void swapVitalLocs(int a, int b) {
+        if (a < 0 || b < 0 || a == b) return;
+        String ia = locId(a), ib = locId(b);
+        if (ia.equals(ib)) return;
+        setLocId(a, ib);
+        setLocId(b, ia);
+        layoutVitals();
+        rebuildHits(); invalidate();
+        if (listener != null) listener.onVitalSlotsChanged(getVitalSlotsCsv());
+        notify(Lang.f("已互换「{0}」与「{1}」", Lang.t(labelOf(ia)), Lang.t(labelOf(ib))), true);
+    }
+
+    /**
      * How many remote turrets this ship offers. The enter actions only show up in the action list while
      * the pilot is in the driving seat — while a remote turret is being operated the list changes — so the
      * count seen there is remembered for as long as the ship stays the same.
      */
+    /**
+     * Remote turrets actually operable from the current seat, for ships whose generic action list
+     * exposes all three v_enter_remote_turret_N slots even though the seat has fewer stations.
+     * Returns -1 when the ship is not in this table (fall back to the action-list count).
+     */
+    private static int shipRemoteTurrets(String cls) {
+        if (cls == null || cls.isEmpty()) return -1;
+        String c = cls.toUpperCase(Locale.US);
+        if (c.equals("ANVL_PALADIN") || c.startsWith("ANVL_PALADIN_")) return 1;   // co-pilot seat: single remote turret station
+        if (c.equals("CRUS_STARLIFTER_C2") || c.startsWith("CRUS_STARLIFTER_C2_")) return 2; // co-pilot seat: two remote turret stations
+        return -1;
+    }
+
     private int turretCount() {
-        if (avail == null) return 3;                      // action list unknown: keep all three
+        int known = shipRemoteTurrets(snap == null ? null : snap.shipClass);
+        if (known >= 0) {
+            int n = Math.min(known, turretCap);
+            turretSeen = n;
+            return n;
+        }
+        if (avail == null) return turretSeen > 0 ? turretSeen : 1;   // unknown: assume the safe minimum
         int n = 0;
         for (int i = 1; i <= 3; i++) {
             if (!avail.contains("v_enter_remote_turret_" + i)) break;   // turrets are numbered 1..n
             n = i;
         }
         if (n > 0) turretSeen = n;
+        if (turretSeen > turretCap) turretSeen = turretCap;
+        // While operating a turret the game may hide the enter actions: keep the last count seen.
         return turretSeen;
     }
 
-    /** Actions that leave remote-turret control, in order of preference. */
+    /** Telemetry says the player is currently operating a turret (remote or manned). */
+    private static boolean inRemoteTurret(Snapshot s) {
+        if (s == null) return false;
+        if (s.hasTurret) return true;
+        if (!s.hasActor) return false;
+        if (s.operatorMode != null && s.operatorMode.toUpperCase(Locale.US).contains("TURRET")) return true;
+        if (s.crewRole != null && s.crewRole.toUpperCase(Locale.US).contains("GUNNER")) return true;
+        String seat = s.seatName == null ? "" : s.seatName.toLowerCase(Locale.US);
+        return seat.contains("turret");
+    }
+
+    /** In a turret either by telemetry or because the action list already switched to the turret seat. */
+    private boolean likelyInTurret() {
+        if (inTurret) return true;
+        return avail != null && turretSeen > 0 && !avail.contains("v_enter_remote_turret_1")
+                && now() - turretCmdAt < 8000;
+    }
+
+    /**
+     * Engine action id of the game's "Exit Remote Turret" key binding (defaultProfile.xml →
+     * turret_movement map, UI label @ui_CI_TurretRemoteExit). Measured against the live game while a
+     * remote turret was being operated (Paladin co-pilot): TriggerGameAction answers UNKNOWN_ACTION for
+     * this id — and for every other turret_* id (turret_remote_cycle_next, turret_recenter,
+     * turret_gyromode, v_turret_remote_exit) — and ListTriggerableActions returns the very same 191
+     * actions inside the turret as in the seat (no exit / leave action at all). It is therefore only a
+     * candidate for the list check below: it is never fired unless the game itself lists it.
+     */
+    private static final String TURRET_EXIT_ENGINE = "turret_remote_exit";
+
+    /** Shown when the player taps "退出炮塔" and the official API exposes no exit action to send. */
+    private static final String TURRET_EXIT_TIP = "官方接口不支持退出炮塔，请在游戏内按 Y 退出";
+
+    /** Actions that leave remote-turret control, in order of preference (only used when listed). */
     private static final String[] TURRET_EXIT_IDS = {
+            TURRET_EXIT_ENGINE, "v_turret_remote_exit",
             "v_exit_remote_turret", "v_leave_remote_turret", "v_exit_turret", "v_leave_turret",
             "v_remote_turret_exit", "v_turret_exit", "v_exit_remote_control", "v_leave_remote_control",
+    };
+
+    /** Additional engine ids seen for the contextual "Exit Remote Turret" binding. */
+    private static final String[] TURRET_EXIT_EXTRA = {
+            "v_exit_remote_turret_mode", "v_leave_remote_turret_mode", "v_remote_turret_leave",
+            "v_exit_turret_control", "v_leave_turret_control", "v_remote_turret_toggle",
+            "v_toggle_remote_turret", "v_exit_remote_control_mode",
     };
 
     /** Actions that leave the SEAT. They must never be used to leave a remote turret. */
@@ -1205,25 +1702,30 @@ public class CockpitView extends View {
     };
 
     /**
-     * The action that ends remote-turret control and hands the ship back to the driving seat, or null when
-     * the game exposes none. A seat exit is never used as a fallback: leaving a remote turret must not
-     * throw the pilot out of the seat.
+     * The action that ends remote-turret control — an action the game itself lists as triggerable,
+     * or {@code null} when the official API exposes none. Nothing is ever guessed: a seat exit
+     * (v_eject / v_emergency_exit) must never leave a remote turret (it drops the pilot out of the
+     * seat) and an id the game does not list can only be answered UNKNOWN_ACTION ("未执行"), so when
+     * no listed exit action exists the caller explains the in-game key instead of firing anything.
      */
     private String turretExitAction() {
-        if (avail == null) return null;                   // unknown list: never guess a seat exit
-        for (String id : TURRET_EXIT_IDS) if (avail.contains(id)) return id;
-        // any other exposed action that clearly ends turret control
-        String best = null;
-        for (String a : avail) {
-            if (contains(SEAT_EXIT_IDS, a)) continue;
-            String s = a.toLowerCase(Locale.US);
-            if (!s.contains("turret") || s.contains("enter")) continue;
-            if (s.contains("exit") || s.contains("leave") || s.contains("return")
-                    || s.contains("back") || s.contains("stop")) {
-                if (best == null || a.length() < best.length()) best = a;
+        if (avail != null) {
+            for (String id : TURRET_EXIT_IDS) if (avail.contains(id)) return id;
+            for (String id : TURRET_EXIT_EXTRA) if (avail.contains(id)) return id;
+            // any other exposed action that clearly ends turret control
+            String best = null;
+            for (String a : avail) {
+                if (contains(SEAT_EXIT_IDS, a)) continue;
+                String s = a.toLowerCase(Locale.US);
+                if (!s.contains("turret") || s.contains("enter")) continue;
+                if (s.contains("exit") || s.contains("leave") || s.contains("return")
+                        || s.contains("back") || s.contains("stop")) {
+                    if (best == null || a.length() < best.length()) best = a;
+                }
             }
+            if (best != null) return best;
         }
-        return best;
+        return null;
     }
 
     /** Slot index of the 远程炮塔 button on the current page (-1 when it is not on this page). */
@@ -1251,6 +1753,111 @@ public class CockpitView extends View {
         return r != null && x >= r[0] && x <= r[2] && y >= r[1] && y <= r[3];
     }
 
+    /** Default catalogue arrangement: every position holds its own catalogue entry. */
+    private void resetCatalogOrder() {
+        catalogOrder.clear();
+        for (String[] e : CATALOG) catalogOrder.add(e[0]);
+    }
+
+    /** Restore a saved catalogue arrangement; must be a full permutation of CATALOG, else defaults. */
+    public void setCatalogOrder(String csv) {
+        resetCatalogOrder();
+        if (csv == null || csv.isEmpty()) { if (custOpen) layoutCust(); invalidate(); return; }
+        String[] parts = csv.split(",", -1);
+        if (parts.length != CATALOG.length) { if (custOpen) layoutCust(); invalidate(); return; }
+        List<String> next = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        for (String p : parts) {
+            String id = p.trim();
+            if (catalogEntry(id) == null || !seen.add(id)) { if (custOpen) layoutCust(); invalidate(); return; }
+            next.add(id);
+        }
+        catalogOrder.clear();
+        catalogOrder.addAll(next);
+        if (custOpen) layoutCust();
+        rebuildHits();
+        invalidate();
+    }
+
+    /** CSV of the catalogue arrangement (index = fixed grid position, value = action id). */
+    public String getCatalogOrderCsv() {
+        StringBuilder sb = new StringBuilder();
+        for (String id : catalogOrder) {
+            if (sb.length() > 0) sb.append(',');
+            sb.append(id);
+        }
+        return sb.toString();
+    }
+
+    /** Catalogue position currently holding {@code id}, or -1. */
+    private int catalogPosOf(String id) {
+        if (id == null) return -1;
+        for (int i = 0; i < catalogOrder.size(); i++) if (catalogOrder.get(i).equals(id)) return i;
+        return -1;
+    }
+
+    /** Action id sitting in a side slot on the shown layout ("" when the slot is empty). */
+    private String slotGet(int md, int idx) {
+        if (md == MODE_PLAYER) return idx >= 0 && idx < PLAYER_SLOTS ? playerSlots[idx] : "";
+        if (idx < 0 || idx >= SIDE_SLOTS) return "";
+        String v = shipSlots[page][idx];
+        return v == null ? "" : v;
+    }
+
+    private void slotSet(int md, int idx, String id) {
+        String v = id == null ? "" : id;
+        if (md == MODE_PLAYER) { if (idx >= 0 && idx < PLAYER_SLOTS) playerSlots[idx] = v; return; }
+        if (idx >= 0 && idx < SIDE_SLOTS) shipSlots[page][idx] = v;
+    }
+
+    /** Rebuild everything after a customiser swap and persist the new catalogue arrangement. */
+    private void afterCustSwap(String moved, String displaced) {
+        rebuildSides();
+        layout();
+        updateStates(snap);
+        rebuildHits();
+        invalidate();
+        if (listener != null) listener.onCatalogOrderChanged(getCatalogOrderCsv());
+        if (displaced != null && !displaced.isEmpty()) {
+            notify(Lang.f("已互换「{0}」与「{1}」", Lang.t(labelOf(moved)), Lang.t(labelOf(displaced))), true);
+        } else {
+            notify(Lang.f("已替换为「{0}」", Lang.t(labelOf(moved))), true);
+        }
+    }
+
+    /** Swap two menu tiles (same category): the two catalogue positions trade their actions. */
+    private void swapCustTiles(int a, int b) {
+        if (a < 0 || b < 0 || a == b || a >= catalogOrder.size() || b >= catalogOrder.size()) return;
+        String ia = catalogOrder.get(a), ib = catalogOrder.get(b);
+        if (ia.equals(ib)) return;
+        catalogOrder.set(a, ib);
+        catalogOrder.set(b, ia);
+        afterCustSwap(ia, ib);
+    }
+
+    /**
+     * Swap the menu tile at catalogue position {@code pos} with the side slot {@code slot}: the
+     * slot receives the tile's action and the replaced side button appears at the tile's old menu
+     * position (its own old menu position now holds the dragged action and disappears because
+     * that action is in service). Dragging onto an empty slot simply moves the tile into service.
+     */
+    private void swapCustTileWithSlot(int pos, int slot) {
+        if (pos < 0 || pos >= catalogOrder.size() || slot < 0) return;
+        String tileId = catalogOrder.get(pos);
+        if (tileId.isEmpty() || slotUsed(custMode, tileId)) return;
+        String slotId = slotGet(custMode, slot);
+        if (tileId.equals(slotId)) return;
+        slotSet(custMode, slot, tileId);
+        if (!slotId.isEmpty()) {
+            int q = catalogPosOf(slotId);
+            if (q >= 0 && q != pos) {
+                catalogOrder.set(q, tileId);
+                catalogOrder.set(pos, slotId);
+            }
+        }
+        afterCustSwap(tileId, slotId);
+    }
+
     /** Open the button customiser for the ship or the on-foot layout. */
     public void setCustomiser(boolean b, int md) {
         if (b == custOpen && (!b || md == custMode)) return;
@@ -1258,7 +1865,8 @@ public class CockpitView extends View {
         custOpen = true;
         custMode = md;
         custCat = md == MODE_PLAYER ? "player" : "flight";
-        custScroll = 0f; custDrag = false; custDragId = null; custPendingId = null; custHover = -1;
+        custScroll = 0f; custDrag = false; custDragId = null; custPendingId = null;
+        custPendingPos = -1; custDragPos = -1; custHoverPos = -1; custHoverSlot = -1;
         custAt = now();
         turretOpen = false;
         layoutCust();
@@ -1269,7 +1877,8 @@ public class CockpitView extends View {
     public boolean isCustomiserOpen() { return custOpen; }
 
     private void closeCust() {
-        custOpen = false; custDrag = false; custDragId = null; custPendingId = null; custHover = -1;
+        custOpen = false; custDrag = false; custDragId = null; custPendingId = null;
+        custPendingPos = -1; custDragPos = -1; custHoverPos = -1; custHoverSlot = -1;
         handler.removeCallbacks(custLong);
         rebuildHits();
         invalidate();
@@ -1298,17 +1907,25 @@ public class CockpitView extends View {
         int cols = 3;
         float gw = (custGridR[2] - custGridR[0] - (cols - 1) * G) / cols;
         float th = 86f;
-        int i = 0;
-        for (String[] e : CATALOG) {
-            if (!e[3].equals(custCat)) continue;
-            Btn bt = new Btn(e[0], e[1], e[2], true, false, false, "1".equals(e[4]));
-            bt.available = availFor(e[0]);
-            int col = i % cols, row = i / cols;
+        int ord = 0;
+        for (int pos = 0; pos < CATALOG.length; pos++) {
+            String[] e = CATALOG[pos];
+            if (!e[3].equals(custCat)) continue;     // grid positions stay pinned to their category tab
+            String id = pos < catalogOrder.size() ? catalogOrder.get(pos) : e[0];
+            if (slotUsed(custMode, id)) continue;    // in-service buttons are not shown in the menu
+            String[] ce = catalogEntry(id);
+            Btn bt = ce == null
+                    ? new Btn(id, id, id, true)
+                    : new Btn(ce[0], ce[1], ce[2], true, false, false, "1".equals(ce[4]));
+            bt.available = availFor(id);
+            bt.catPos = pos;
+            int col = ord % cols, row = ord / cols;
+            ord++;
             set(bt.r, custGridR[0] + col * (gw + G), custGridR[1] + row * (th + G), gw, th);
             custTiles.add(bt);
-            i++;
         }
-        float contentH = (float) Math.ceil(i / (double) cols) * (th + G);
+        int rows = (ord + cols - 1) / cols;
+        float contentH = rows * (th + G);
         custMaxScroll = Math.max(0f, contentH - (custGridR[3] - custGridR[1]));
         custScroll = clamp(custScroll, 0f, custMaxScroll);
     }
@@ -1333,12 +1950,19 @@ public class CockpitView extends View {
         return -1;
     }
 
+    /** Catalogue position of the menu tile under a point, ignoring the tile currently dragged. */
+    private int hoverTilePos(float x, float y, int srcPos) {
+        Btn t = custTileAt(x, y);
+        return (t == null || t.catPos == srcPos) ? -1 : t.catPos;
+    }
+
     private final Runnable custLong = new Runnable() {
         @Override public void run() {
-            if (custDrag || custMoved || custPendingId == null) return;
-            custDrag = true; custDragId = custPendingId;
+            if (custDrag || custMoved || custPendingId == null || custPendingId.isEmpty()
+                    || custPendingPos < 0) return;
+            custDrag = true; custDragId = custPendingId; custDragPos = custPendingPos;
             custDragX = custDownX; custDragY = custDownY;
-            custDragAt = now(); custHover = -1;
+            custDragAt = now(); custHoverPos = -1; custHoverSlot = -1;
             haptic(28);
             invalidate();
         }
@@ -1349,21 +1973,29 @@ public class CockpitView extends View {
             case MotionEvent.ACTION_DOWN: {
                 pressedKey = null; lpFired = false;
                 custDownX = px; custDownY = py; custLastY = py; custMoved = false;
-                custPendingId = null;
+                custPendingId = null; custPendingPos = -1;
                 handler.removeCallbacks(custLong);
                 if (inside(custCloseR, px, py)) { pressedKey = K_CUST_CLOSE; invalidate(); return true; }
                 for (int i = 0; i < custTabR.size(); i++) {
                     if (inside(custTabR.get(i), px, py)) { pressedKey = "ctab:" + custTabIds.get(i); invalidate(); return true; }
                 }
                 Btn tile = custTileAt(px, py);
-                if (tile != null) { custPendingId = tile.id; handler.postDelayed(custLong, 380); }
+                if (tile != null && !tile.id.isEmpty()) {
+                    custPendingId = tile.id; custPendingPos = tile.catPos;
+                    handler.postDelayed(custLong, 380);
+                }
                 invalidate();
                 return true;
             }
             case MotionEvent.ACTION_MOVE: {
                 if (custDrag) {
                     custDragX = px; custDragY = py;
-                    custHover = slotAt(custMode, px, py);
+                    int hp = hoverTilePos(px, py, custDragPos);
+                    int hs = hp >= 0 ? -1 : slotAt(custMode, px, py);
+                    if (hp != custHoverPos || hs != custHoverSlot) {
+                        custHoverPos = hp; custHoverSlot = hs;
+                        if (hp >= 0 || hs >= 0) haptic(10);
+                    }
                     invalidate();
                     return true;
                 }
@@ -1383,14 +2015,17 @@ public class CockpitView extends View {
                 handler.removeCallbacks(custLong);
                 String k = pressedKey; pressedKey = null;
                 if (custDrag) {
-                    String id = custDragId;
-                    int idx = slotAt(custMode, px, py);
-                    custDrag = false; custDragId = null; custPendingId = null; custHover = -1;
-                    if (id != null && idx >= 0) assignSlot(custMode, idx, id);
+                    int srcPos = custDragPos;
+                    custDrag = false; custDragId = null; custPendingId = null;
+                    custPendingPos = -1; custDragPos = -1; custHoverPos = -1; custHoverSlot = -1;
+                    int dp = hoverTilePos(px, py, srcPos);
+                    int ds = dp >= 0 ? -1 : slotAt(custMode, px, py);
+                    if (dp >= 0) swapCustTiles(srcPos, dp);
+                    else if (ds >= 0) swapCustTileWithSlot(srcPos, ds);
                     else invalidate();
                     return true;
                 }
-                custPendingId = null;
+                custPendingId = null; custPendingPos = -1;
                 if (K_CUST_CLOSE.equals(k)) { haptic(12); closeCust(); return true; }
                 if (k != null && k.startsWith("ctab:")) {
                     haptic(12);
@@ -1405,7 +2040,9 @@ public class CockpitView extends View {
             }
             case MotionEvent.ACTION_CANCEL: {
                 handler.removeCallbacks(custLong);
-                custDrag = false; custDragId = null; custPendingId = null; custHover = -1; pressedKey = null;
+                custDrag = false; custDragId = null; custPendingId = null;
+                custPendingPos = -1; custDragPos = -1; custHoverPos = -1; custHoverSlot = -1;
+                pressedKey = null;
                 invalidate();
                 return true;
             }
@@ -1422,7 +2059,7 @@ public class CockpitView extends View {
         brackets(c, custR[0] + 12f, custR[1] + 12f, custR[2] - 12f, custR[3] - 12f, 20f, C.al(C.MINT, 160), 1.6f);
         line(c, custR[0] + 26f, custR[1] + 1.2f, custR[0] + 86f, custR[1] + 1.2f, C.al(C.MINT, 225), 3f);
         textC(c, "自定义按钮", custR[0] + 24f, custR[1] + 50f, 30f, C.CREAM, Paint.Align.LEFT, true);
-        textM(c, "长按下面的按钮并拖到左右两侧的按钮上即可替换 · 上下滑动浏览",
+        textM(c, "长按按钮拖到同类按钮或左右两侧按钮上即可互换 · 上下滑动浏览",
                 custR[0] + 24f + measure("自定义按钮", 30f, true, true) + 18f, custR[1] + 46f, 13f,
                 C.al(C.DIM, 230), Paint.Align.LEFT, false);
         drawCloseBtn(c, custCloseR, K_CUST_CLOSE, "完成");
@@ -1444,9 +2081,9 @@ public class CockpitView extends View {
             float y0 = b.r[1] - custScroll;
             float h = b.r[3] - b.r[1];
             if (y0 + h < custGridR[1] || y0 > custGridR[3]) continue;
-            boolean dragging = custDrag && b.id.equals(custDragId);
-            float wig = dragging ? (float) Math.sin((t - custDragAt) / 55.0) * 4f : 0f;
-            drawCustTile(c, b, y0, wig, dragging);
+            boolean lifted = custDrag && custDragPos >= 0 && b.catPos == custDragPos;
+            boolean hover = custDrag && custHoverPos >= 0 && b.catPos == custHoverPos;
+            drawCustTile(c, b, y0, lifted, hover);
         }
         c.restore();
 
@@ -1457,38 +2094,47 @@ public class CockpitView extends View {
             rr(c, custGridR[2] + 4f, by, custGridR[2] + 9f, by + bh, 2.5f, C.al(C.MINT, 190));
         }
 
-        if (custDrag) {
-            if (custHover >= 0) {
-                Btn b = slotBtn(custMode, custHover);
-                if (b != null) rrS(c, b.r[0] - 5f, b.r[1] - 5f, b.r[2] + 5f, b.r[3] + 5f, 16f, C.al(C.MINT, 255), 4f);
-            }
-            if (custDragId != null) {
-                float wob = (float) Math.sin((t - custDragAt) / 70.0) * 4f;
-                float w = 230f, h = 92f;
-                float x = clamp(custDragX - w / 2f, 0f, W - w), y = clamp(custDragY - h / 2f, 0f, DH - h);
-                c.save();
-                c.rotate(wob, x + w / 2f, y + h / 2f);
-                bevel(c, x, y, x + w, y + h, 16f, C.al(C.MINT, 100), C.lighten(C.MINT, 0.3f), 3f);
-                String dragLabel = labelOf(custDragId);
-                float dragSz = squeeze(Lang.t(dragLabel), fitSize(dragLabel, 28f, 18f, true, true, w - 24f), true, true, w - 24f);
-                textC(c, dragLabel, x + w / 2f, y + h * 0.62f, dragSz, C.CREAM, Paint.Align.CENTER, true);
-                c.restore();
-            }
+        // floating ghost of the held tile — same look as the vitals board: no wobble, flat frame,
+        // riding above the finger so the outlined drop target underneath stays readable
+        if (custDrag && custDragId != null) {
+            String lab = labelOf(custDragId);
+            float gw = 220f, gh = 82f;
+            float x = clamp(custDragX - gw / 2f, 0f, W - gw);
+            float y = clamp(custDragY - gh - 34f, 0f, DH - gh);
+            bevel(c, x, y, x + gw, y + gh, 16f,
+                    C.al(C.lighten(C.MINT, 0.12f), 120), C.lighten(C.MINT, 0.4f), 3f);
+            float ls = squeeze(Lang.t(lab), fitSize(lab, 28f, 17f, true, true, gw - 24f), true, true, gw - 24f);
+            textC(c, lab, x + gw / 2f, y + gh * 0.62f, ls, C.lighten(C.CREAM, 0.35f),
+                    Paint.Align.CENTER, true);
         }
         if (l) c.restore();
     }
 
-    private void drawCustTile(Canvas c, Btn b, float y0, float wig, boolean dragging) {
-        float l = b.r[0] + wig, r = b.r[2] + wig, tp = y0, bt = y0 + (b.r[3] - b.r[1]);
-        boolean used = slotUsed(custMode, b.id);
-        int fill = dragging ? C.al(C.MINT, 60) : (b.available ? C.al(C.PANEL2, 238) : C.al(C.PANEL, 170));
-        int stroke = dragging ? C.lighten(C.MINT, 0.3f) : (used ? C.al(C.MINT, 215) : C.al(C.LINE2, 215));
-        bevel(c, l, tp, r, bt, 14f, fill, stroke, dragging ? 2.8f : 1.6f);
-        textCShrink(c, b.cn, (l + r) / 2f, tp + 38f, 22f, 15f,
-                b.available ? C.CREAM : C.DIM2, Paint.Align.CENTER, true, (r - l) - 26f);
-        textMShrink(c, Lang.tEn(b.en), (l + r) / 2f, bt - 12f, 11.5f, 8.5f,
-                C.al(C.DIM, 205), Paint.Align.CENTER, false, (r - l) - 22f);
-        if (used) dot(c, r - 18f, tp + 18f, 5f, C.al(C.MINT, 240));
+    private void drawCustTile(Canvas c, Btn b, float y0, boolean lifted, boolean hover) {
+        float l = b.r[0], r = b.r[2], tp = y0, bt = y0 + (b.r[3] - b.r[1]);
+        float cut = Math.min(18f, Math.min(r - l, bt - tp) * 0.12f);
+        int fill, stroke;
+        float sw;
+        if (lifted) {
+            fill = C.al(C.PANEL, 140); stroke = C.al(C.MINT, 130); sw = 1.6f;
+        } else if (b.available) {
+            fill = C.al(C.lighten(C.PANEL2, 0.06f), 236); stroke = C.al(C.LINE2, 232); sw = 1.8f;
+        } else {
+            fill = C.al(C.PANEL, 160); stroke = C.al(C.LINE, 190); sw = 1.4f;
+        }
+        bevel(c, l, tp, r, bt, cut, fill, stroke, sw);
+        int accent = b.available ? C.MINT : C.DIM;
+        line(c, l + cut + 6f, tp + 1.3f, l + cut + 34f, tp + 1.3f,
+                C.al(accent, lifted ? 110 : 235), 2.8f);
+        line(c, l + cut + 6f, tp + 8f, l + cut + 24f, tp + 8f, C.al(stroke, 150), 1.5f);
+        line(c, r - cut - 6f, bt - 8f, r - cut - 24f, bt - 8f, C.al(stroke, 150), 1.5f);
+        int tcol = lifted ? C.al(C.CREAM, 135) : (b.available ? C.CREAM : C.DIM2);
+        int ecol = lifted ? C.al(C.DIM, 120) : C.al(C.DIM, 205);
+        textCShrink(c, b.cn, (l + r) / 2f, tp + (bt - tp) * 0.46f, 22f, 15f, tcol,
+                Paint.Align.CENTER, true, (r - l) - 26f);
+        textMShrink(c, Lang.tEn(b.en), (l + r) / 2f, bt - 12f, 11.5f, 8.5f, ecol,
+                Paint.Align.CENTER, false, (r - l) - 22f);
+        if (hover) dropFrame(c, l, tp, r, bt, cut);
     }
 
     /** Left edge of the emote grid: right after the (ship-sized) on-foot button column. */
@@ -1597,7 +2243,7 @@ public class CockpitView extends View {
             }
         }
 
-        int mode = mode(snap);
+        int mode = shownMode;
         if (mode == MODE_WAIT) return;
 
         hits.add(new Hit(K_PREV, prevR[0], prevR[1], prevR[2], prevR[3]));
@@ -1610,6 +2256,20 @@ public class CockpitView extends View {
                 if (b.empty) continue;
                 float[] r = playerBtnR[i];
                 hits.add(new Hit(b.id, r[0], r[1], r[2], r[3]));
+            }
+            hits.add(new Hit(K_VWATER, waterR[0], waterR[1], waterR[2], waterR[3]));
+            hits.add(new Hit(K_VHUNGER, hungerR[0], hungerR[1], hungerR[2], hungerR[3]));
+            hits.add(new Hit(K_HEALTH, healthR[0], healthR[1], healthR[2], healthR[3]));
+            if (vitalsOpen) {
+                // the board sits above the emote grid: its own hits must win over the buttons underneath
+                hits.add(new Hit(K_VPANEL, vitalsPanelR[0], vitalsPanelR[1], vitalsPanelR[2], vitalsPanelR[3]));
+                for (int pos = 0; pos < vitalTileR.length; pos++) {
+                    float[] r = vitalTileR[pos];
+                    if (r[2] > r[0]) hits.add(new Hit(K_VTILE + pos, r[0], r[1], r[2], r[3]));
+                }
+                if (!vitalsDefault()) {
+                    hits.add(new Hit(K_VRESET, vitalResetR[0], vitalResetR[1], vitalResetR[2], vitalResetR[3]));
+                }
             }
             return;
         }
@@ -1875,7 +2535,8 @@ public class CockpitView extends View {
         long t = now();
         long intro = introElapsed();
         Snapshot s = snap;
-        int mode = mode(s);
+        settleMode(mode(s), false);          // a mode change only lands once it has proved stable
+        int mode = shownMode;
         tickPalette(t);
         updateBgShader();
         canvas.save();
@@ -2503,27 +3164,42 @@ public class CockpitView extends View {
 
     private void drawStatus(Canvas c, Snapshot s, long t) {
         float sl = statusR[0], st = statusR[1], sr = statusR[2], sb = statusR[3];
-        int mode = mode(s);
+        int mode = shownMode;
         String bs = s == null ? "none" : s.bridgeStatus;
         boolean live = "live".equals(bs);
         String modeCn = mode == MODE_SHIP ? "飞船模式" : (mode == MODE_PLAYER ? "玩家模式" : (live ? "等待中" : "连接断开"));
         int stCol = live ? C.MINT : ("auth_error".equals(bs) ? C.RED : ("stale".equals(bs) ? C.ORANGE : C.DIM));
         boolean pr = K_SETTINGS.equals(pressedKey);
         bevel(c, sl, st, sr, sb, 16f, pr ? C.al(C.MINT, 46) : C.al(C.PANEL, 215), C.al(live ? C.MINT : C.LINE2, 210), 1.6f);
-        float dx = sl + 28f, dy = (st + sb) / 2f;
+        float dx = sl + 26f, dy = st + 33f;
         if (live) {
             double ph = (t % 1800) / 1800.0;
             dot(c, dx, dy, (float) (5 + ph * 13), C.al(stCol, 105 * (1 - ph)));
         }
         dot(c, dx, dy, 5.5f, stCol);
-        textC(c, modeCn, dx + 18f, dy + 9f, 25f, live ? C.CREAM : stCol, Paint.Align.LEFT, true);
-        // second line: server latency when the game reports it, otherwise the usual context line
-        boolean hasPing = live && s != null && s.hasDebug && s.ping >= 0f;
-        String sub = !live ? ("auth_error".equals(bs) ? "口令被拒" : ("stale".equals(bs) ? "数据停更" : "等待游戏"))
-                : (mode == MODE_SHIP ? Theme.brandCn() : (mode == MODE_PLAYER ? "步行 · 表情" : "未在驾驶位"));
-        if (hasPing) sub = Lang.f("延迟 {0} ms · {1}", Math.round(s.ping), Lang.t(sub));
-        textMShrink(c, sub, sl + 20f, sb - 13f, 12.5f, 9f,
-                hasPing ? C.al(C.MINT, 235) : C.al(C.DIM, 215), Paint.Align.LEFT, false, (sr - sl) - 34f);
+        float tx = dx + 16f, maxW = sr - tx - 14f;
+        textCShrink(c, modeCn, tx, st + 42f, 25f, 17f, live ? C.CREAM : stCol, Paint.Align.LEFT, true, maxW);
+        // second line: latency only, as large as the title — native / server FPS live on the
+        // connection board, so the two boards together show each of the three readings once
+        String sub;
+        if (!live) {
+            sub = "auth_error".equals(bs) ? "口令被拒" : ("stale".equals(bs) ? "数据停更" : "等待游戏");
+        } else {
+            String p = s != null && s.hasDebug && s.ping >= 0f ? String.valueOf(Math.round(s.ping)) : "—";
+            sub = Lang.f("延迟 {0} ms", p);
+        }
+        textCShrink(c, sub, tx, st + 78f, 25f, 15f,
+                live ? C.al(C.MINT, 240) : C.al(C.DIM, 225), Paint.Align.LEFT, true, maxW);
+    }
+
+    /** "原生 60 FPS · 服务器 30 FPS" for the connection board (missing readings become a dash). */
+    private String perfSub(Snapshot s) {
+        String f = "—", sv = "—";
+        if (s != null && s.hasDebug) {
+            if (s.fps >= 0f) f = String.valueOf(Math.round(s.fps));
+            if (s.srvFps >= 0f) sv = String.valueOf(Math.round(s.srvFps));
+        }
+        return Lang.f("原生 {0} FPS · 服务器 {1} FPS", f, sv);
     }
 
     private void drawLinkBtn(Canvas c, Snapshot s, long t) {
@@ -2535,16 +3211,22 @@ public class CockpitView extends View {
         bevel(c, l, tp, r, b, 16f, pressed ? C.al(C.PANEL2, 255) : C.al(C.PANEL, 215),
                 pressed ? C.lighten(C.MINT, 0.2f) : C.al(C.LINE2, 215), pressed ? 2.6f : 1.6f);
         line(c, l + 20f, tp + 1.2f, l + 58f, tp + 1.2f, C.al(C.MINT, 215), 2.6f);
-        textC(c, "游戏连接", l + 20f, tp + 46f, 27f, C.CREAM, Paint.Align.LEFT, true);
-        textM(c, "GAME LINK", l + 20f, b - 14f, 11.5f, C.al(C.DIM, 215), Paint.Align.LEFT, false);
-        float bx = r - 84f, by = b - 22f;
+        textC(c, "游戏连接", l + 20f, tp + 42f, 27f, C.CREAM, Paint.Align.LEFT, true);
+        // signal bars + state dot stay on the title row so the second line is never crowded
+        float bx = r - 92f, by = tp + 44f;
         for (int i = 0; i < 4; i++) {
             float ph = (float) (((t / 620.0) + i * 0.22) % 1.0);
-            float h = 10f + 30f * (0.35f + 0.65f * (float) Math.abs(Math.sin(ph * Math.PI)));
-            if (!"live".equals(bs)) h = 8f + i * 3f;
-            rr(c, bx + i * 15f, by - h, bx + i * 15f + 9f, by, 2f, C.al(col, "live".equals(bs) ? 235 : 150));
+            float h = 8f + 22f * (0.35f + 0.65f * (float) Math.abs(Math.sin(ph * Math.PI)));
+            if (!"live".equals(bs)) h = 6f + i * 2.5f;
+            rr(c, bx + i * 14f, by - h, bx + i * 14f + 9f, by, 2f, C.al(col, "live".equals(bs) ? 235 : 150));
         }
-        dot(c, r - 24f, tp + 24f, 5f, col);
+        dot(c, r - 22f, tp + 22f, 5f, col);
+        // second line carries the remaining two readings (latency is on the mode board) at the same
+        // size as the title; no ship name
+        String sub = "live".equals(bs) ? perfSub(s)
+                : ("auth_error".equals(bs) ? "口令被拒" : (("stale".equals(bs) || "offline".equals(bs)) ? "数据停更" : "等待游戏"));
+        textCShrink(c, sub, l + 20f, tp + 78f, 27f, 16f,
+                "live".equals(bs) ? C.al(C.MINT, 240) : C.al(C.DIM, 225), Paint.Align.LEFT, true, (r - l) - 40f);
     }
 
     /**
@@ -2664,8 +3346,18 @@ public class CockpitView extends View {
 
     // ---- side columns
     private void drawSideAt(Canvas c, int pg, long t) {
-        for (Btn b : sideL.get(pg)) drawBtn(c, b, t);
-        for (Btn b : sideR.get(pg)) drawBtn(c, b, t);
+        boolean edit = custOpen && custMode == MODE_SHIP;
+        List<Btn> left = sideL.get(pg), right = sideR.get(pg);
+        for (int i = 0; i < left.size(); i++) {
+            Btn b = left.get(i);
+            if (edit) drawEditSlot(c, b, b.r, i, t);
+            else drawBtn(c, b, t);
+        }
+        for (int i = 0; i < right.size(); i++) {
+            Btn b = right.get(i);
+            if (edit) drawEditSlot(c, b, b.r, 4 + i, t);
+            else drawBtn(c, b, t);
+        }
     }
 
     // ---- bottom row
@@ -2692,6 +3384,38 @@ public class CockpitView extends View {
         System.arraycopy(r, 0, b.r, 0, 4);
         drawBtn(c, b, t, open);
         System.arraycopy(keep, 0, b.r, 0, 4);
+    }
+
+    /**
+     * Edit-mode side button: every swappable button is slightly shrunk and gets a softly lit mint
+     * rim (like the vitals board's lifted style); the slot under the finger during a drag is
+     * outlined with the same bright drop frame as the vitals board's drop target.
+     */
+    private void drawEditSlot(Canvas c, Btn b, float[] base, int slot, long t) {
+        boolean hover = custDrag && custHoverSlot == slot;
+        if (b.empty) {
+            drawBtnAt(c, b, base, t, false);
+            if (hover) {
+                float cut = Math.min(18f, Math.min(base[2] - base[0], base[3] - base[1]) * 0.12f);
+                dropFrame(c, base[0], base[1], base[2], base[3], cut);
+            }
+            return;
+        }
+        float[] keep = new float[4];
+        System.arraycopy(b.r, 0, keep, 0, 4);
+        float cx = (base[0] + base[2]) / 2f, cy = (base[1] + base[3]) / 2f;
+        float w = (base[2] - base[0]) * CUST_SLOT_SCALE, h = (base[3] - base[1]) * CUST_SLOT_SCALE;
+        float l = cx - w / 2f, tp = cy - h / 2f, r = cx + w / 2f, bt = cy + h / 2f;
+        System.arraycopy(new float[]{l, tp, r, bt}, 0, b.r, 0, 4);
+        drawBtn(c, b, t, false);
+        System.arraycopy(keep, 0, b.r, 0, 4);
+        float cut = Math.min(18f, Math.min(w, h) * 0.12f);
+        if (hover) {
+            dropFrame(c, l, tp, r, bt, cut);
+        } else {
+            bevel(c, l - 3f, tp - 3f, r + 3f, bt + 3f, cut + 2f, 0, C.al(C.MINT, 46), 5.5f);
+            bevel(c, l - 0.8f, tp - 0.8f, r + 0.8f, bt + 0.8f, cut + 1f, 0, C.al(C.MINT, 170), 2.4f);
+        }
     }
 
     private void drawStart(Canvas c, Snapshot s, long t) {
@@ -2969,15 +3693,21 @@ public class CockpitView extends View {
     // ---- player (on foot) mode
     /** Page-specific part: header, emote grid and the page indicator under it. */
     private void drawEmoteGrid(Canvas c, Snapshot s, long t, List<Btn> emotes, int pp) {
-        float gcx = (playerGridLeft() + W - M) / 2f;
-        textC(c, "表情", gcx, midT + 34f, 28f, C.CREAM, Paint.Align.CENTER, true);
+        float gl = playerGridLeft(), gr = W - M, gcx = (gl + gr) / 2f;
+
+        // header in the language of the ship's info panels: title + tag, rule with a mint lead-in
+        textC(c, "表情", gl + 8f, midT + 30f, 26f, C.CREAM, Paint.Align.LEFT, true);
+        float tw = measure("表情", 26f, true, true);
+        textM(c, "EMOTES", gl + 8f + tw + 12f, midT + 28f, 12.5f, C.al(C.DIM, 225), Paint.Align.LEFT, false);
         if (pp == 0) {
-            textM(c, Lang.f("长按表情拖到血量处收藏 / 取消收藏 · 最多 {0} 个", FAV_MAX),
-                    gcx, midT + 58f, 13f, C.al(C.DIM, 225), Paint.Align.CENTER, false);
-            boolean full = favorites.size() >= FAV_MAX;
-            textM(c, "★ " + favorites.size() + " / " + FAV_MAX, W - M - 18f, midT + 38f, 15f,
-                    full ? C.HOT : C.al(C.MINT, 230), Paint.Align.RIGHT, false);
+            textMShrink(c, Lang.f("长按表情拖到血量处收藏 / 取消收藏 · 最多 {0} 个", FAV_MAX),
+                    gcx, midT + 28f, 12.5f, 9f, C.al(C.DIM, 220), Paint.Align.CENTER, false, (gr - gl) * 0.5f);
         }
+        boolean full = favorites.size() >= FAV_MAX;
+        textM(c, "★ " + favorites.size() + " / " + FAV_MAX, gr - 8f, midT + 28f, 14f,
+                full ? C.HOT : C.al(C.MINT, 235), Paint.Align.RIGHT, true);
+        line(c, gl + 8f, midT + 42f, gr - 8f, midT + 42f, C.al(C.LINE2, 120), 1f);
+        line(c, gl + 8f, midT + 42f, gl + 56f, midT + 42f, C.al(C.MINT, 230), 2.4f);
 
         if (emotes.isEmpty()) {
             textC(c, "没有可用表情", gcx, (midT + midB - PLAYER_IND_H) / 2f, 26f, C.al(C.DIM, 225), Paint.Align.CENTER, true);
@@ -2986,75 +3716,526 @@ public class CockpitView extends View {
             boolean pressed = ("emote:" + b.id).equals(pressedKey) && !dragging;
             boolean dragged = dragging && b.id.equals(dragId);
             boolean fav = favorites.contains(b.id);
-            int fill = pressed ? C.al(C.PANEL2, 255) : C.al(C.PANEL2, 205);
-            int stroke = pressed ? C.lighten(C.MINT, 0.2f) : (fav ? C.al(C.MINT, 235) : C.al(C.LINE2, 225));
-            if (!b.available) { fill = C.al(C.PANEL, 150); stroke = C.al(C.LINE, 190); }
-            if (dragged) fill = fav ? C.al(C.HOT, 76) : C.al(C.MINT, 60);
-            bevel(c, b.r[0], b.r[1], b.r[2], b.r[3], 18f, fill, stroke, pressed ? 2.6f : (fav ? 2.2f : 1.8f));
-            float cx = (b.r[0] + b.r[2]) / 2f, w = b.r[2] - b.r[0], h = b.r[3] - b.r[1];
-            if (fav) textC(c, "★", b.r[2] - 20f, b.r[1] + 28f, 20f, C.al(C.MINT, 240), Paint.Align.CENTER, true);
+            float l = b.r[0], tp = b.r[1], rt = b.r[2], bt = b.r[3], w = rt - l, h = bt - tp;
+            float cut = Math.min(18f, Math.min(w, h) * 0.12f);
+            int fill, stroke; float sw;
+            if (!b.available) { fill = C.al(C.PANEL, 150); stroke = C.al(C.LINE, 190); sw = 1.4f; }
+            else if (dragged) { fill = C.al(fav ? C.HOT : C.MINT, 76); stroke = C.lighten(fav ? C.HOT : C.MINT, 0.25f); sw = 2.6f; }
+            else if (pressed) { fill = C.al(C.lighten(C.PANEL2, 0.14f), 255); stroke = C.lighten(C.MINT, 0.2f); sw = 2.6f; }
+            else {
+                fill = C.al(C.lighten(C.PANEL2, 0.06f), 232);
+                stroke = fav ? C.al(C.MINT, 238) : C.al(C.LINE2, 230);
+                sw = fav ? 2.2f : 1.8f;
+            }
+            bevel(c, l, tp, rt, bt, cut, fill, stroke, sw);
+            line(c, l + cut + 6f, tp + 7f, l + cut + 24f, tp + 7f, C.al(stroke, 150), 1.5f);
+            line(c, rt - cut - 6f, bt - 7f, rt - cut - 24f, bt - 7f, C.al(stroke, 150), 1.5f);
+            if (fav) line(c, l + cut + 6f, tp + 1.3f, l + cut + 40f, tp + 1.3f, C.al(C.MINT, 235), 2.6f);
+            if (pressed) rrS(c, l + 4f, tp + 4f, rt - 4f, bt - 4f, cut * 0.6f, C.al(C.CREAM, 190), 2f);
+            if (fav) textC(c, "★", rt - 22f, tp + 30f, 20f, C.al(C.MINT, 240), Paint.Align.CENTER, true);
+            float cx = (l + rt) / 2f;
             float ls = Math.min(w * 0.13f, Math.min(h * 0.32f, 44f));
-            textCShrink(c, b.cn, cx, b.r[1] + h * 0.52f, ls, ls * 0.62f,
+            textCShrink(c, b.cn, cx, tp + h * 0.52f, ls, ls * 0.62f,
                     b.available ? C.CREAM : C.DIM2, Paint.Align.CENTER, true, w - 20f);
             float ens = Math.min(w * 0.05f, 13f);
-            textMShrink(c, Lang.tEn(b.en), cx, b.r[3] - 14f, ens, ens * 0.78f, C.al(C.DIM, 195), Paint.Align.CENTER, false, w - 16f);
+            textMShrink(c, Lang.tEn(b.en), cx, bt - 14f, ens, ens * 0.78f, C.al(C.DIM, 200), Paint.Align.CENTER, false, w - 16f);
         }
 
-        // page indicator: "第 N 页" above a horizontal row of dots, same style as the ship pages
+        // page indicator in the ship's style: title + tag above a row of dots
         int pages = playerPages();
         float dy = midB - 22f;
-        textC(c, Lang.f("第 {0} / {1} 页", pp + 1, pages), gcx, dy - 30f, 24f, C.CREAM, Paint.Align.CENTER, true);
-        float gap = 26f, x0 = gcx - gap * (pages - 1) / 2f;
+        String pg = Lang.f("第 {0} / {1} 页", pp + 1, pages);
+        float pw = measure(pg, 24f, true, true), ew = measureRaw("PAGE", 12.5f, false, false);
+        float x0 = gcx - (pw + 12f + ew) / 2f;
+        textC(c, pg, x0, dy - 30f, 24f, C.CREAM, Paint.Align.LEFT, true);
+        textM(c, "PAGE", x0 + pw + 12f, dy - 31f, 12.5f, C.al(C.DIM, 225), Paint.Align.LEFT, false);
+        float gap = 26f, dx0 = gcx - gap * (pages - 1) / 2f;
         for (int i = 0; i < pages; i++) {
-            dot(c, x0 + i * gap, dy, i == pp ? 6f : 3.6f, i == pp ? C.MINT : C.al(C.DIM2, 230));
+            dot(c, dx0 + i * gap, dy, i == pp ? 6f : 3.6f, i == pp ? C.MINT : C.al(C.DIM2, 230));
         }
     }
 
-    /** Page-independent part: the three on-foot buttons (ship-sized) and the vitals row. */
+    /** Page-independent part: the on-foot buttons, the two side cards, health and the vitals board. */
     private void drawPlayerBody(Canvas c, Snapshot s, long t) {
-        for (int i = 0; i < playerBtns.size(); i++) drawBtnAt(c, playerBtns.get(i), playerBtnR[i], t, false);
-
-        drawVital(c, waterR, "水分", "HYDRATION", s != null && s.hasThirst, s != null ? s.pThirst : 0f, s != null ? s.pThirstMax : 0f, C.SKY, t);
-        drawVital(c, hungerR, "饥饿", "HUNGER", s != null && s.hasHunger, s != null ? s.pHunger : 0f, s != null ? s.pHungerMax : 0f, C.HOT, t);
+        boolean edit = custOpen && custMode == MODE_PLAYER;
+        for (int i = 0; i < playerBtns.size(); i++) {
+            Btn b = playerBtns.get(i);
+            if (edit) drawEditSlot(c, b, playerBtnR[i], i, t);
+            else drawBtnAt(c, b, playerBtnR[i], t, false);
+        }
+        drawVitalSlot(c, waterR, vitalSlot[0], s, LOC_CARD0, t);
+        drawVitalSlot(c, hungerR, vitalSlot[1], s, LOC_CARD1, t);
         drawHealth(c, s, t);
+        if (vitalsOpen) drawVitalsPanel(c, s, t);
     }
 
-    private void drawVital(Canvas c, float[] r, String cn, String en, boolean has, float v, float max, int col, long t) {
-        float l = r[0], tp = r[1], rt = r[2], b = r[3];
-        bevel(c, l, tp, rt, b, 18f, C.al(C.PANEL, 225), C.al(C.LINE2, 215), 1.8f);
-        line(c, l + 18f, tp + 1.2f, l + 54f, tp + 1.2f, C.al(col, 215), 2.6f);
-        textC(c, cn, l + 18f, tp + 44f, 24f, C.CREAM, Paint.Align.LEFT, true);
-        textM(c, en, l + 18f, b - 16f, 11.5f, C.al(C.DIM, 205), Paint.Align.LEFT, false);
-        if (!has) {
-            textC(c, "无数据", rt - 18f, tp + 46f, 22f, C.al(C.DIM, 225), Paint.Align.RIGHT, true);
-            textM(c, "遥测未提供", rt - 18f, b - 16f, 11.5f, C.al(C.DIM2, 235), Paint.Align.RIGHT, false);
+    /**
+     * Ship-style frame for a player-mode card: cut corners, corner ticks and a coloured accent line —
+     * the same visual language as the cockpit buttons. {@code hover} outlines the card as the current
+     * drop target (only while something is being dragged, gone the moment the finger lifts) and
+     * {@code lifted} dims the item that is being held.
+     */
+    private void cardFrame(Canvas c, float l, float tp, float rt, float b, int accent,
+                           boolean pressed, boolean lifted, boolean hover) {
+        cardFrame(c, l, tp, rt, b, accent, pressed, lifted, hover, 0, 0f);
+    }
+
+    /**
+     * Same frame with an optional heart-rate alert wash ({@code alert} != 0): the card background
+     * turns dark yellow / dark red, the rim and outer glow highlight and blink with {@code blink}
+     * (0..1), and the top accent line follows the alert colour.
+     */
+    private void cardFrame(Canvas c, float l, float tp, float rt, float b, int accent,
+                           boolean pressed, boolean lifted, boolean hover, int alert, float blink) {
+        float cut = Math.min(20f, Math.min(rt - l, b - tp) * 0.14f);
+        int fill, stroke;
+        float sw;
+        if (alert != 0) {
+            fill = C.al(C.mix(C.PANEL, alert, 0.26f + 0.12f * blink), 238);
+            stroke = C.al(C.mix(C.lighten(alert, 0.22f), C.CREAM, 0.18f * blink), 190 + (int) (65f * blink));
+            sw = 2.2f + 1.2f * blink;
+            if (lifted) fill = C.al(C.mix(C.PANEL, alert, 0.16f + 0.08f * blink), 175);
+            bevel(c, l - 4f, tp - 4f, rt + 4f, b + 4f, cut + 3f, 0,
+                    C.al(alert, 38 + (int) (62f * blink)), 6f + 4f * blink);
+        } else {
+            fill = pressed ? C.al(C.lighten(C.PANEL2, 0.14f), 255) : C.al(C.lighten(C.PANEL2, 0.06f), 236);
+            stroke = pressed ? C.lighten(C.MINT, 0.2f) : C.al(C.LINE2, 232);
+            sw = pressed ? 2.6f : 1.8f;
+            if (lifted) { fill = C.al(C.PANEL, 140); stroke = C.al(C.MINT, 130); sw = 1.6f; }
+        }
+        bevel(c, l, tp, rt, b, cut, fill, stroke, sw);
+        line(c, l + cut + 6f, tp + 1.3f, l + cut + 34f, tp + 1.3f,
+                alert != 0 ? C.al(alert, 200 + (int) (55f * blink)) : C.al(accent, 235),
+                alert != 0 ? 3.4f + 0.8f * blink : 2.8f);
+        line(c, l + cut + 6f, tp + 8f, l + cut + 24f, tp + 8f, C.al(stroke, 150), 1.5f);
+        line(c, rt - cut - 6f, b - 8f, rt - cut - 24f, b - 8f, C.al(stroke, 150), 1.5f);
+        if (pressed && alert == 0) rrS(c, l + 4f, tp + 4f, rt - 4f, b - 4f, cut * 0.6f, C.al(C.CREAM, 190), 2f);
+        if (hover) dropFrame(c, l, tp, rt, b, cut);
+    }
+
+    /** Heart-rate alert colour: red at 170+, yellow at 95+, 0 = normal. */
+    private static int heartAlertCol(Snapshot s) {
+        if (s == null || !s.hasHeart) return 0;
+        if (s.pHeart >= 170f) return C.RED;
+        if (s.pHeart >= 95f) return C.YELLOW;
+        return 0;
+    }
+
+    /** Soft blink used by the heart-rate alert (0..1). */
+    private static float heartBlink(long t) {
+        return 0.5f + 0.5f * (float) Math.sin(t / 150.0);
+    }
+
+    /** Drop-target outline: bright rim, soft outer glow and inner brackets. */
+    private void dropFrame(Canvas c, float l, float tp, float rt, float b, float cut) {
+        bevel(c, l - 5f, tp - 5f, rt + 5f, b + 5f, cut + 4f, 0, C.al(C.MINT, 60), 11f);
+        bevel(c, l - 2f, tp - 2f, rt + 2f, b + 2f, cut + 2f, 0, C.lighten(C.MINT, 0.45f), 4.2f);
+        brackets(c, l + 8f, tp + 8f, rt - 8f, b - 8f, Math.min(18f, (b - tp) * 0.2f), C.al(C.CREAM, 215), 2f);
+    }
+
+    /** Segmented level bar — the same look as the ship's speed bar. */
+    private void segBar(Canvas c, float x0, float y0, float x1, float y1, int cells, float frac, int col, boolean has) {
+        float cw = (x1 - x0) / cells;
+        int lit = has ? Math.round(clamp01(frac) * cells) : 0;
+        float rad = Math.min(2f, (y1 - y0) * 0.3f);
+        for (int i = 0; i < cells; i++) {
+            float x = x0 + i * cw;
+            rr(c, x + 1.3f, y0, x + cw - 1.3f, y1, rad, i < lit ? C.al(col, 240) : C.al(C.PANEL2, 220));
+        }
+    }
+
+    /** One of the two cards flanking the health box: water, hunger, or a board reading. */
+    private void drawVitalSlot(Canvas c, float[] r, String id, Snapshot s, int loc, long t) {
+        boolean pressed = !vitalsDrag && (loc == LOC_CARD0 ? K_VWATER : K_VHUNGER).equals(pressedKey);
+        boolean lifted = vitalsDrag && vitalDragLoc == loc;
+        boolean hover = vitalsDrag && vitalHover == loc;
+        if (V_THIRST.equals(id)) {
+            drawVital(c, r, "水分", "HYDRATION", s != null && s.hasThirst,
+                    s != null ? s.pThirst : 0f, s != null ? s.pThirstMax : 0f, C.SKY, pressed, lifted, hover);
+        } else if (V_HUNGER.equals(id)) {
+            drawVital(c, r, "饥饿", "HUNGER", s != null && s.hasHunger,
+                    s != null ? s.pHunger : 0f, s != null ? s.pHungerMax : 0f, C.HOT, pressed, lifted, hover);
+        } else if ("heart".equals(id)) {
+            drawHeartCard(c, r, s, t, pressed, lifted, hover);
+        } else {
+            drawVitalInfoSlot(c, r, id, s, pressed, lifted, hover);
+        }
+    }
+
+    /** Heart reading on one of the two bottom cards: heart tile content, ECG trace and alert state. */
+    private void drawHeartCard(Canvas c, float[] r, Snapshot s, long t,
+                               boolean pressed, boolean lifted, boolean hover) {
+        int alert = heartAlertCol(s);
+        float blink = alert != 0 ? heartBlink(t) : 0f;
+        cardFrame(c, r[0], r[1], r[2], r[3], alert != 0 ? alert : C.PINK,
+                pressed, lifted, hover, alert, blink);
+        drawHeartTile(c, r[0], r[1], r[2], r[3], s, t, alert, blink);
+    }
+
+    /** A bottom card holding a board reading instead of water / hunger. */
+    private void drawVitalInfoSlot(Canvas c, float[] r, String id, Snapshot s,
+                                   boolean pressed, boolean lifted, boolean hover) {
+        VVal v = vval(id, s);
+        float l = r[0], tp = r[1], rt = r[2], b = r[3], w = rt - l, h = b - tp;
+        cardFrame(c, l, tp, rt, b, v.has ? v.col : C.DIM, pressed, lifted, hover);
+        float ls = Math.min(h * 0.24f, 27f);
+        textCShrink(c, v.label, l + 22f, tp + h * 0.36f, ls, 14f, C.CREAM, Paint.Align.LEFT, true, w * 0.46f);
+        textMShrink(c, v.en, l + 22f, b - 14f, 11.5f, 8f, C.al(C.DIM, 215), Paint.Align.LEFT, false, w * 0.6f);
+        float valMax = Math.max(40f, w * 0.52f);
+        textCShrink(c, v.full, rt - 22f, tp + h * 0.40f, Math.min(h * 0.27f, 30f), 14f,
+                v.has ? v.col : C.DIM, Paint.Align.RIGHT, true, valMax);
+        if (!v.has) textM(c, "遥测未提供", rt - 22f, b - 14f, 11.5f, C.al(C.DIM2, 240), Paint.Align.RIGHT, false);
+    }
+
+    /** All live readings, shared by the board tiles and the two side cards. */
+    private static VVal vval(String id, Snapshot s) {
+        VVal v = new VVal();
+        for (String[] e : VITAL_INFO) if (e[0].equals(id)) { v.label = e[1]; v.en = e[2]; break; }
+        boolean live = s != null && s.hasFrame;
+        if (V_THIRST.equals(id)) {
+            v.label = "水分"; v.en = "HYDRATION";
+            if (live && s.hasThirst) {
+                float f = s.pThirstMax > 0f ? clamp01(s.pThirst / s.pThirstMax) : 0f;
+                v.has = true;
+                v.value = String.valueOf(Math.round(f * 100f));
+                v.unit = "%";
+                v.full = v.value + "%";
+                v.col = f < 0.25f ? C.RED : C.SKY;
+            }
+        } else if (V_HUNGER.equals(id)) {
+            v.label = "饥饿"; v.en = "HUNGER";
+            if (live && s.hasHunger) {
+                float f = s.pHungerMax > 0f ? clamp01(s.pHunger / s.pHungerMax) : 0f;
+                v.has = true;
+                v.value = String.valueOf(Math.round(f * 100f));
+                v.unit = "%";
+                v.full = v.value + "%";
+                v.col = f < 0.25f ? C.RED : C.HOT;
+            }
+        } else if ("heart".equals(id)) {
+            if (live && s.hasHeart) {
+                v.has = true;
+                v.value = String.valueOf(Math.round(s.pHeart));
+                v.unit = "BPM";
+                v.full = v.value + " BPM";
+                v.col = C.PINK;
+            }
+        } else if ("oxygen".equals(id)) {
+            if (live && s.hasOxygen && s.pOxygenMax > 0f) {
+                float f = clamp01(s.pOxygen / s.pOxygenMax);
+                v.has = true;
+                v.value = String.valueOf(Math.round(f * 100f));
+                v.unit = "%";
+                v.full = v.value + "%";
+                v.col = f < 0.30f ? C.RED : (f < 0.55f ? C.HOT : C.MINT);
+            }
+        } else if ("bodytemp".equals(id)) {
+            if (live && s.hasBodyTemp) {
+                v.has = true;
+                v.value = String.format(Locale.US, "%.1f", s.pTemp);
+                v.unit = "°C";
+                v.full = v.value + "°C";
+                v.col = (s.pTemp < 35f || s.pTemp > 38.5f) ? C.RED : ((s.pTemp < 35.5f || s.pTemp > 38f) ? C.HOT : C.LIME);
+            }
+        } else if ("gravity".equals(id)) {
+            if (live && s.hasGravity) {
+                v.has = true;
+                v.value = String.format(Locale.US, "%.2f", s.pGravity);
+                v.unit = "G";
+                v.full = v.value + " G";
+                v.col = C.SKY;
+            }
+        } else if ("pressure".equals(id)) {
+            if (live && s.hasPressure) {
+                v.has = true;
+                v.value = String.format(Locale.US, "%.2f", s.pPressure);
+                v.unit = "atm";
+                v.full = v.value + " atm";
+                v.col = s.pPressure < 0.1f ? C.HOT : C.SKY;
+            }
+        } else if ("intox".equals(id)) {
+            if (live && s.hasIntox) {
+                int lv = Math.max(0, Math.min(3, s.pIntox));
+                String[] state = {"清醒", "轻醉", "醉酒", "过量"};
+                int[] cols = {C.LIME, C.YELLOW, C.ORANGE, C.RED};
+                v.has = true;
+                v.value = Lang.f("{0} 级", lv);
+                v.unit = state[lv];
+                v.full = Lang.f("{0} 级 · {1}", lv, Lang.t(state[lv]));
+                v.col = cols[lv];
+            }
+        } else if ("rad".equals(id)) {
+            if (live && s.hasEnvRad) {
+                v.has = true;
+                v.value = String.format(Locale.US, "%.3f", s.envRad);
+                v.unit = "";
+                v.full = v.value;
+                v.col = s.envRad >= 1.5f ? C.RED : (s.envRad >= 0.7f ? C.ORANGE : (s.envRad >= 0.3f ? C.HOT : C.LIME));
+            }
+        } else if ("exttemp".equals(id)) {
+            if (live && s.hasEnvTemp) {
+                v.has = true;
+                v.value = String.format(Locale.US, "%.1f", s.envTemp);
+                v.unit = "°C";
+                v.full = v.value + "°C";
+                v.col = (s.envTemp < -20f || s.envTemp > 40f) ? C.HOT : C.SKY;
+            }
+        } else if ("breath".equals(id)) {
+            if (live && s.hasEnvBreath) {
+                v.has = true;
+                v.value = s.envBreathable ? "是" : "否";
+                v.unit = "";
+                v.full = v.value;
+                v.col = s.envBreathable ? C.LIME : C.RED;
+            }
+        }
+        if (v.has && "intox".equals(id)) return v;   // already formatted with its state
+        if (v.has && !v.unit.isEmpty()) {
+            boolean tight = v.unit.equals("%") || v.unit.startsWith("°");
+            v.full = v.value + (tight ? "" : " ") + v.unit;
+        } else {
+            v.full = v.value;
+        }
+        return v;
+    }
+
+    /** Full vitals board: same frame as the customiser, translucent so the emote grid stays hinted underneath. */
+    private void drawVitalsPanel(Canvas c, Snapshot s, long t) {
+        float a = clamp01((t - vitalsAt) / 150f);
+        boolean lay = layer(c, a);
+        float l = vitalsPanelR[0], tp = vitalsPanelR[1], r = vitalsPanelR[2], b = vitalsPanelR[3];
+        int cream = C.lighten(C.CREAM, 0.35f);
+
+        // soft drop shadow + translucent blue-glass body
+        rr(c, l - 5f, tp - 4f, r + 5f, b + 6f, 28f, C.al(C.BG, 95));
+        rr(c, l, tp, r, b, 24f, C.al(C.mix(C.BG, C.PANEL2, 0.36f), 212));
+        rrS(c, l, tp, r, b, 24f, C.al(C.lighten(C.LINE2, 0.28f), 230), 2f);
+        brackets(c, l + 12f, tp + 12f, r - 12f, b - 12f, 20f, C.al(C.lighten(C.MINT, 0.18f), 195), 1.8f);
+        line(c, l + 26f, tp + 1.4f, l + 96f, tp + 1.4f, C.al(C.lighten(C.MINT, 0.22f), 240), 3.2f);
+
+        // header: title + English tag on the left, fold hint on the right
+        textC(c, "生命体征", l + 26f, tp + 45f, 32f, cream, Paint.Align.LEFT, true);
+        float tw = measure("生命体征", 32f, true, true);
+        textM(c, "VITALS", l + 26f + tw + 15f, tp + 42f, 13.5f, C.al(C.lighten(C.DIM, 0.3f), 235), Paint.Align.LEFT, false);
+        textM(c, "点击生命值收起", r - 22f, tp + 38f, 14f, C.al(C.lighten(C.DIM, 0.3f), 230), Paint.Align.RIGHT, false);
+
+        // the nine positions — each tile shows whatever indicator currently sits there
+        for (int pos = 0; pos < boardSlot.length; pos++) {
+            float[] q = vitalTileR[pos];
+            if (q[2] <= q[0]) continue;
+            drawVitalTile(c, pos, boardSlot[pos], q, s, t);
+        }
+
+        // footer: hint + reset
+        float fl = vitalsFootR[0], ft = vitalsFootR[1], fr = vitalsFootR[2];
+        boolean reset = !vitalsDefault();
+        float end = reset ? vitalResetR[0] - 14f : fr;
+        textMShrink(c, "长按任意信息块或左右卡片，拖到另一处即可互换", fl + 4f, ft + 24f, 14f, 9f,
+                C.al(C.lighten(C.DIM, 0.3f), 235), Paint.Align.LEFT, false, Math.max(60f, end - fl - 8f));
+        if (reset) {
+            boolean pr = K_VRESET.equals(pressedKey);
+            bevel(c, vitalResetR[0], vitalResetR[1], vitalResetR[2], vitalResetR[3], 10f,
+                    pr ? C.al(C.lighten(C.PANEL2, 0.24f), 255) : C.al(C.lighten(C.PANEL2, 0.14f), 238),
+                    C.al(pr ? C.lighten(C.MINT, 0.25f) : C.lighten(C.LINE2, 0.3f), 230), pr ? 2.2f : 1.6f);
+            textC(c, "还原默认", (vitalResetR[0] + vitalResetR[2]) / 2f, ft + 24f, 14.5f,
+                    pr ? cream : C.al(C.lighten(C.DIM, 0.35f), 245), Paint.Align.CENTER, true);
+        }
+
+        // floating ghost of the item being dragged — no wobble, the target outline is the feedback.
+        // It rides above the finger so the highlighted drop target underneath stays readable.
+        if (vitalsDrag && vitalDragLoc >= 0) {
+            String lab = labelOf(locId(vitalDragLoc));
+            float gw = 220f, gh = 82f;
+            float x = clamp(vitalDragX - gw / 2f, 0f, W - gw);
+            float y = clamp(vitalDragY - gh - 34f, 0f, DH - gh);
+            bevel(c, x, y, x + gw, y + gh, 16f, C.al(C.lighten(C.MINT, 0.12f), 120), C.lighten(C.MINT, 0.4f), 3f);
+            float ls = squeeze(Lang.t(lab), fitSize(lab, 28f, 17f, true, true, gw - 24f), true, true, gw - 24f);
+            textC(c, lab, x + gw / 2f, y + gh * 0.62f, ls, cream, Paint.Align.CENTER, true);
+        }
+        if (lay) c.restore();
+    }
+
+    /** One reading tile on the board; sizes follow the tile height. */
+    private void drawVitalTile(Canvas c, int pos, String id, float[] base, Snapshot s, long t) {
+        float l = base[0], rt = base[2], tp = base[1], b = base[3], w = rt - l, h = b - tp;
+        boolean pressed = !vitalsDrag && (K_VTILE + pos).equals(pressedKey);
+        boolean lifted = vitalsDrag && vitalDragLoc == pos;
+        boolean hover = vitalsDrag && vitalHover == pos;
+        boolean heart = "heart".equals(id);
+        if (heart) {
+            int alert = heartAlertCol(s);
+            float blink = alert != 0 ? heartBlink(t) : 0f;
+            cardFrame(c, l, tp, rt, b, alert != 0 ? alert : C.PINK, pressed, lifted, hover, alert, blink);
+            drawHeartTile(c, l, tp, rt, b, s, t, alert, blink);
             return;
         }
-        float f = max > 0f ? clamp01(v / max) : 0f;
-        textC(c, Math.round(f * 100f) + "%", rt - 18f, tp + 46f, 26f, f < 0.25f ? C.RED : C.CREAM, Paint.Align.RIGHT, true);
-        float bx0 = l + 18f, bx1 = rt - 18f, by = b - 34f;
-        rr(c, bx0, by, bx1, by + 10f, 3f, C.al(C.PANEL2, 235));
-        rr(c, bx0, by, bx0 + (bx1 - bx0) * f, by + 10f, 3f, C.al(f < 0.25f ? C.RED : col, 235));
+        VVal v = vval(id, s);
+        cardFrame(c, l, tp, rt, b, v.has ? v.col : C.DIM, pressed, lifted, hover);
+
+        int col = v.has ? C.lighten(v.col, 0.18f) : C.lighten(C.DIM, 0.1f);
+        float ls = clamp(h * 0.145f, 18f, 27f);
+        float labelY = tp + Math.max(27f, ls + 8f);
+        textCShrink(c, v.label, l + 16f, labelY, ls, 12f, C.lighten(C.CREAM, 0.25f),
+                Paint.Align.LEFT, true, w * 0.62f);
+        float enS = clamp(h * 0.075f, 10.5f, 13.5f);
+        textMShrink(c, v.en, rt - 14f, tp + Math.max(21f, ls * 0.82f + 2f), enS, 8f,
+                C.al(C.lighten(C.DIM, 0.28f), 228), Paint.Align.RIGHT, false, w * 0.46f);
+
+        float unitSz = clamp(h * 0.115f, 13f, 23f);
+        float unitW = v.unit.isEmpty() ? 0f : measure(v.unit, unitSz, true, false);
+        float maxV = Math.max(28f, w - 32f - unitW - (unitW > 0f ? 9f : 0f));
+        float vs = clamp(h * 0.36f, 28f, 58f);
+        vs = squeeze(Lang.t(v.value), fitSize(v.value, vs, 18f, true, true, maxV), true, true, maxV);
+        float baseY = b - Math.max(15f, h * 0.16f);
+        textC(c, v.value, l + 16f, baseY, vs, col, Paint.Align.LEFT, true);
+        float vw = measureRaw(Lang.t(v.value), vs, true, true);
+        if (!v.unit.isEmpty()) {
+            float ur = rt - 16f;
+            float maxU = Math.max(20f, ur - (l + 16f + vw + 8f));
+            textMShrink(c, v.unit, l + 16f + vw + 8f, baseY - 2f, unitSz, 9f,
+                    C.al(col, 240), Paint.Align.LEFT, true, maxU);
+        }
+    }
+
+    private void drawHeartTile(Canvas c, float l, float tp, float rt, float b, Snapshot s, long t,
+                               int alert, float blink) {
+        float h = b - tp, w = rt - l;
+        boolean has = s != null && s.hasHeart;
+        int pc = alert != 0 ? C.lighten(alert, 0.24f) : C.lighten(C.PINK, 0.18f);
+        boolean big = h >= 200f;
+        float ls = big ? clamp(h * 0.10f, 22f, 29f) : clamp(h * 0.145f, 18f, 25f);
+        float labelY = tp + Math.max(27f, ls + 8f);
+        int labelCol = alert != 0 ? C.al(C.lighten(alert, 0.36f), 225 + (int) (30f * blink))
+                : C.lighten(C.CREAM, 0.25f);
+        textCShrink(c, "心率", l + 16f, labelY, ls, 12f, labelCol,
+                Paint.Align.LEFT, true, w * 0.45f);
+        float enS = clamp(h * 0.055f, 10.5f, 13.5f);
+        int enCol = alert != 0 ? C.al(C.lighten(alert, 0.22f), 215) : C.al(C.lighten(C.DIM, 0.28f), 228);
+        textMShrink(c, "HEART RATE", rt - 14f, tp + Math.max(21f, ls * 0.82f + 2f), enS, 8f,
+                enCol, Paint.Align.RIGHT, false, w * 0.46f);
+
+        float bigV = big ? clamp(h * 0.34f, 62f, 96f) : clamp(h * 0.30f, 26f, 42f);
+        float baseY = big ? tp + clamp(h * 0.56f, 124f, 168f)
+                : Math.min(b - 24f, labelY + bigV * 0.78f + 4f);
+        String num = has ? String.valueOf(Math.round(s.pHeart)) : "—";
+        int numCol = alert != 0 ? C.al(C.lighten(alert, 0.30f), 220 + (int) (35f * blink))
+                : (has ? pc : C.lighten(C.DIM, 0.1f));
+        textC(c, num, l + 16f, baseY, bigV, numCol, Paint.Align.LEFT, true);
+        if (has) {
+            float nw = measureRaw(num, bigV, true, true);
+            int bpmCol = alert != 0 ? C.lighten(alert, 0.26f) : pc;
+            textM(c, "BPM", l + 16f + nw + (big ? 10f : 8f), baseY - (big ? 7f : 3f),
+                    big ? clamp(bigV * 0.24f, 15f, 23f) : 12f, C.al(bpmCol, 240), Paint.Align.LEFT, true);
+        }
+        float gy0 = baseY + (big ? 12f : 7f), gy1 = b - (big ? 18f : 12f);
+        if (gy1 - gy0 < 14f) return;
+        drawEcg(c, l + 16f, gy0, rt - 16f, gy1, s, has, t, pc, big, alert, blink);
+    }
+
+    /** Scrolling ECG trace: beat rate follows heartRate, waveform drawn as a polyline. */
+    private void drawEcg(Canvas c, float l, float tp, float r, float b, Snapshot s, boolean has,
+                         long now, int col, boolean big, int alert, float blink) {
+        int gridCol = alert != 0 ? C.al(alert, 55 + (int) (55f * blink)) : C.al(C.lighten(C.LINE2, 0.15f), 105);
+        if (big) {
+            for (int i = 1; i <= 2; i++) {
+                float y = tp + (b - tp) * i / 3f;
+                line(c, l, y, r, y, gridCol, 1.3f);
+            }
+            int vg = alert != 0 ? C.al(alert, 45 + (int) (50f * blink)) : C.al(C.lighten(C.LINE2, 0.15f), 90);
+            for (int i = 1; i <= 4; i++) {
+                float x = l + (r - l) * i / 5f;
+                line(c, x, tp, x, b, vg, 1.3f);
+            }
+        }
+        float mid = (tp + b) / 2f;
+        int midCol = alert != 0 ? C.al(alert, 120 + (int) (70f * blink))
+                : C.al(C.lighten(C.DIM2, 0.35f), 150);
+        line(c, l, mid, r, mid, midCol, 1.3f);
+        if (!has || s == null) {
+            line(c, l, mid, r, mid, C.al(C.lighten(C.DIM, 0.1f), 210), 1.8f);
+            return;
+        }
+        float bpm = s.pHeart > 0f ? s.pHeart : 60f;
+        float cycles = 2.4f;
+        // keep the phase in double and modulo the clock first: float loses all fractional precision
+        // when a raw epoch-millisecond timestamp is multiplied by the beat rate
+        double seconds = (now % 600000L) / 1000.0;
+        double shift = seconds * (bpm / 60.0);
+        float amp = Math.max(5f, (b - tp) * 0.42f);
+        int n = 220;
+        Path p = path; p.reset();
+        for (int i = 0; i <= n; i++) {
+            float px = i / (float) n;
+            double ph = px * cycles - shift;
+            float f = (float) (ph - Math.floor(ph));
+            float y = mid - amp * ecgShape(f);
+            if (i == 0) p.moveTo(l + (r - l) * px, y); else p.lineTo(l + (r - l) * px, y);
+        }
+        sp.reset(); sp.setAntiAlias(true); sp.setStyle(Paint.Style.STROKE);
+        sp.setColor(C.al(col, alert != 0 ? 58 + (int) (75f * blink) : 58));
+        sp.setStrokeWidth((big ? 7f : 5f) + (alert != 0 ? 1.2f * blink : 0f));
+        sp.setStrokeJoin(Paint.Join.ROUND); sp.setStrokeCap(Paint.Cap.ROUND);
+        c.drawPath(p, sp);
+        sp.setColor(col);
+        sp.setStrokeWidth((big ? 2.6f : 2.2f) + (alert != 0 ? 0.7f * blink : 0f));
+        c.drawPath(p, sp);
+    }
+
+    private static float bump(float x, float c, float w) {
+        float d = (x - c) / w;
+        return (float) Math.exp(-0.5f * d * d);
+    }
+
+    private static float ecgShape(float f) {
+        return 0.16f * bump(f, 0.16f, 0.032f)
+                - 0.22f * bump(f, 0.285f, 0.016f)
+                + 1.00f * bump(f, 0.335f, 0.022f)
+                - 0.30f * bump(f, 0.390f, 0.020f)
+                + 0.24f * bump(f, 0.590f, 0.055f);
+    }
+
+    /** A big bottom card (water / hunger): ship-style frame, big value and a segmented bar. */
+    private void drawVital(Canvas c, float[] r, String cn, String en, boolean has, float v, float max, int col,
+                           boolean pressed, boolean lifted, boolean hover) {
+        float l = r[0], tp = r[1], rt = r[2], b = r[3], h = b - tp;
+        float f = has && max > 0f ? clamp01(v / max) : 0f;
+        boolean low = has && f < 0.25f;
+        cardFrame(c, l, tp, rt, b, !has ? C.DIM : (low ? C.RED : col), pressed, lifted, hover);
+        textC(c, cn, l + 22f, tp + h * 0.36f, Math.min(h * 0.24f, 27f), C.CREAM, Paint.Align.LEFT, true);
+        textM(c, en, l + 22f, b - 14f, 11.5f, C.al(C.DIM, 215), Paint.Align.LEFT, false);
+        if (!has) {
+            textC(c, "无数据", rt - 22f, tp + h * 0.38f, 23f, C.al(C.DIM, 230), Paint.Align.RIGHT, true);
+            textM(c, "遥测未提供", rt - 22f, b - 14f, 11.5f, C.al(C.DIM2, 240), Paint.Align.RIGHT, false);
+            segBar(c, l + 22f, b - 50f, rt - 22f, b - 34f, 24, 0f, C.DIM2, false);
+            return;
+        }
+        textC(c, Math.round(f * 100f) + "%", rt - 22f, tp + h * 0.38f, Math.min(h * 0.26f, 29f),
+                low ? C.RED : C.CREAM, Paint.Align.RIGHT, true);
+        segBar(c, l + 22f, b - 50f, rt - 22f, b - 34f, 24, f, low ? C.RED : col, true);
     }
 
     private void drawHealth(Canvas c, Snapshot s, long t) {
         if (dragging && dragId != null) { drawHealthDropHint(c, t); return; }
-        float l = healthR[0], tp = healthR[1], r = healthR[2], b = healthR[3];
+        float l = healthR[0], tp = healthR[1], r = healthR[2], b = healthR[3], h = b - tp;
         boolean has = s != null && s.hasPHealth;
         float f = has && s.pHealthMax > 0f ? clamp01(s.pHealth / s.pHealthMax) : 0f;
         int col = !has ? C.DIM : (f < 0.3f ? C.RED : C.LIME);
-        bevel(c, l, tp, r, b, 20f, C.al(C.PANEL, 235), C.al(col, 225), 2.4f);
-        textM(c, "生命 HEALTH", l + 22f, tp + 26f, 12f, C.al(C.DIM, 215), Paint.Align.LEFT, false);
+        cardFrame(c, l, tp, r, b, col, K_HEALTH.equals(pressedKey), false, false);
+        textM(c, "生命 HEALTH", l + 22f, tp + 27f, 12.5f, C.al(C.DIM, 220), Paint.Align.LEFT, false);
         String hv = has ? String.valueOf(Math.round(f * 100f)) : "—";
-        float ts = Math.min((b - tp) * 0.56f, 78f);
-        textC(c, hv, l + 22f, tp + (b - tp) * 0.72f, ts, has ? C.CREAM : C.DIM, Paint.Align.LEFT, true);
+        float ts = Math.min(h * 0.56f, 78f);
+        float by = tp + h * 0.72f;
+        textC(c, hv, l + 22f, by, ts, has ? C.CREAM : C.DIM, Paint.Align.LEFT, true);
         float nw = measure(hv, ts, true, true);
-        textM(c, "%", l + 28f + nw, tp + (b - tp) * 0.72f, 22f, C.al(col, 235), Paint.Align.LEFT, true);
-        float bx0 = l + 22f + nw + 70f, bx1 = r - 22f, by = tp + (b - tp) * 0.55f;
-        rr(c, bx0, by - 8f, bx1, by + 8f, 4f, C.al(C.PANEL2, 235));
-        if (has) rr(c, bx0, by - 8f, bx0 + (bx1 - bx0) * f, by + 8f, 4f, C.al(col, 235));
+        textM(c, "%", l + 28f + nw, by, 22f, C.al(col, 240), Paint.Align.LEFT, true);
+        float bx0 = l + 22f + nw + 74f, bx1 = r - 22f, barY = by - ts * 0.44f;
+        segBar(c, bx0, barY, bx1, barY + 16f, 30, f, col, has);
         textM(c, has ? (s.pOxygen > 0 && s.hasOxygen ? Lang.f("血氧 {0}", pct(s.pOxygen / Math.max(1f, s.pOxygenMax))) : "") : "遥测未提供",
-                bx1, b - 16f, 12f, C.al(C.DIM, 215), Paint.Align.RIGHT, false);
+                bx1, b - 15f, 12f, C.al(C.DIM, 220), Paint.Align.RIGHT, false);
+        // caret: points up while the board is folded, down while it is open
+        float cx = r - 28f, cy = tp + 22f, d = vitalsOpen ? 1f : -1f;
+        line(c, cx - 8f, cy - 4f * d, cx, cy + 4f * d, C.al(C.MINT, 225), 2.4f);
+        line(c, cx, cy + 4f * d, cx + 8f, cy - 4f * d, C.al(C.MINT, 225), 2.4f);
     }
 
     /** True while a dragged emote is over the health box (padded so the drop is easy to hit). */
@@ -3149,7 +4330,7 @@ public class CockpitView extends View {
         }
         // hull danger tint — stronger for buttons close to the emblem
         Snapshot s = snap;
-        if (s != null && s.hasHealth && s.powerOn() && s.health < 0.3f && mode(s) == MODE_SHIP) {
+        if (s != null && s.hasHealth && s.powerOn() && s.health < 0.3f && shownMode == MODE_SHIP) {
             float prox = 1f - clamp01(Math.abs((l + r) / 2f - W / 2f) / (W / 2f));
             float k = 0.25f + 0.45f * prox;
             if (!lit) { fill = C.mix(fill, C.RED, k * 0.35f); stroke = C.mix(stroke, C.RED, k); }
@@ -3185,6 +4366,72 @@ public class CockpitView extends View {
     }
 
     // --------------------------------------------------------------- states
+    /** Leave remote-turret control; every failure is reported and the cycle is never left stuck. */
+    private void exitRemoteTurret() {
+        String act = turretExitAction();       // only an action the game itself lists, or null
+        turretOpen = false;
+        if (act == null) {
+            // The official API exposes no "exit remote turret" action (see TURRET_EXIT_ENGINE): firing a
+            // doomed id would only end in "未执行". Keep the cycle on "退出炮塔" and tell the pilot the one
+            // way that works — the game's own key. The button resets by itself as soon as telemetry
+            // reports the turret left (setSnapshot, wasInTurret && !inTurret).
+            updateStates(snap);
+            invalidate();
+            notify(TURRET_EXIT_TIP, false);
+            return;
+        }
+        turretIdx = 0;
+        turretPendingAct = act; turretPendingIdx = 0; turretPendingExit = true;
+        turretCmdAt = now(); turretExitAt = now();
+        updateStates(snap);
+        invalidate();
+        if (listener != null) listener.onFireAction(act);
+        if (listener != null) listener.onRefreshActions();
+    }
+
+    /**
+     * Bridge reply for a turret command. A rejected enter action means this ship / seat does not
+     * expose that turret slot: shrink the count, step back to the last working turret and leave it.
+     */
+    public void onTurretActionResult(String action, boolean ok, String msg) {
+        if (action == null || turretPendingAct == null || !action.equals(turretPendingAct)) return;
+        if (ok) {
+            turretPendingAct = null;
+            return;
+        }
+        boolean wasExit = turretPendingExit;
+        turretPendingAct = null; turretPendingExit = false;
+        if (wasExit) {
+            // Still inside a turret: keep offering the exit so the next press can retry; otherwise
+            // restart from the entry state instead of getting stuck on "退出炮塔".
+            turretIdx = (inTurret || likelyInTurret()) ? Math.max(1, turretSeen) : 0;
+            updateStates(snap);
+            invalidate();
+            notify(msg != null && !msg.isEmpty()
+                    ? Lang.f("{0} · 未执行", Lang.t("退出炮塔")) + Lang.f("（{0}）", msg)
+                    : TURRET_EXIT_TIP, false);
+            if (listener != null) listener.onRefreshActions();
+            return;
+        }
+        if (action.startsWith("v_enter_remote_turret_")) {
+            int failed = turretPendingIdx;
+            turretCap = Math.max(0, Math.min(turretCap, failed - 1));
+            if (failed > 1) {
+                turretSeen = Math.min(turretSeen <= 0 ? failed - 1 : turretSeen, failed - 1);
+                // there is no next turret: the same press should leave the current one
+                if (inTurret || likelyInTurret()) exitRemoteTurret();
+                else { turretIdx = 0; updateStates(snap); invalidate(); }
+            } else {
+                turretSeen = 0;
+                turretIdx = 0;
+                inTurret = false;
+                updateStates(snap);
+                invalidate();
+            }
+            if (listener != null) listener.onRefreshActions();
+        }
+    }
+
     private void updateStates(Snapshot s) {
         boolean hasV = s != null && s.hasVehicle;
         boolean hasP = hasV && s.hasPower;
@@ -3559,19 +4806,39 @@ public class CockpitView extends View {
                 downX = px; downY = py;
                 if (K_SETTINGS.equals(pressedKey) || K_NOTIF.equals(pressedKey)
                         || (pressedKey != null && (pressedKey.startsWith("emote:") || pressedKey.startsWith("ndel:")))) {
-                    handler.postDelayed(longPress, pressedKey.startsWith("emote:") ? 420 : 650);
+                    handler.postDelayed(longPress, pressedKey != null && pressedKey.startsWith("emote:") ? 420 : 650);
+                }
+                // long-press any board tile or either card beside the health box → drag it to swap
+                int pending = -1;
+                if (pressedKey != null && pressedKey.startsWith(K_VTILE)) {
+                    try { pending = Integer.parseInt(pressedKey.substring(K_VTILE.length())); } catch (Exception ignored) {}
+                    if (pending < 0 || pending >= boardSlot.length) pending = -1;
+                } else if (K_VWATER.equals(pressedKey)) pending = LOC_CARD0;
+                else if (K_VHUNGER.equals(pressedKey)) pending = LOC_CARD1;
+                if (pending >= 0) {
+                    cancelVitalDrag();
+                    vitalPendingLoc = pending;
+                    handler.postDelayed(vitalLong, pressedKey != null && pressedKey.startsWith(K_VTILE) ? 380 : 450);
                 }
                 Btn b = pressedKey == null ? null : findBtn(pressedKey);
                 if (b != null && b.hold) { holdBtn = b; holdStart = now(); b.progress = 0f; }
-                else if (b != null && !b.empty && slotIndexOf(mode(snap), pressedKey) >= 0) {
+                else if (b != null && !b.empty && slotIndexOf(shownMode, pressedKey) >= 0) {
                     handler.postDelayed(longPress, 650);      // long-press a slot → button customiser
                 }
                 invalidate();
                 return true;
             }
             case MotionEvent.ACTION_MOVE: {
+                if (vitalsDrag) {
+                    vitalDragX = px; vitalDragY = py;
+                    int h = locAt(px, py);
+                    if (h == vitalDragLoc) h = -1;               // never highlight the item being held
+                    if (h != vitalHover) { vitalHover = h; if (h >= 0) haptic(10); }
+                    invalidate();
+                    return true;
+                }
                 if (dragging) { dragX = px; dragY = py; invalidate(); return true; }
-                if (pressedKey != null && !lpFired && holdBtn == null) {
+                if (pressedKey != null && !lpFired && holdBtn == null && vitalPendingLoc < 0) {
                     Hit cur = findHit(px, py);
                     if (cur == null || !cur.key.equals(pressedKey)) {
                         pressedKey = null;
@@ -3583,6 +4850,18 @@ public class CockpitView extends View {
             }
             case MotionEvent.ACTION_UP: {
                 handler.removeCallbacks(longPress);
+                handler.removeCallbacks(vitalLong);
+                if (vitalsDrag) {
+                    int src = vitalDragLoc;
+                    int dst = locAt(px, py);
+                    // the highlight goes out with the release, whatever happens next
+                    vitalsDrag = false; vitalDragLoc = -1; vitalPendingLoc = -1; vitalHover = -1;
+                    pressedKey = null;
+                    if (src >= 0 && dst >= 0 && dst != src) swapVitalLocs(src, dst);
+                    else invalidate();
+                    return true;
+                }
+                vitalPendingLoc = -1;
                 if (dragging) {
                     boolean over = inHealthDrop(px, py);
                     String id = dragId;
@@ -3623,6 +4902,8 @@ public class CockpitView extends View {
             }
             case MotionEvent.ACTION_CANCEL:
                 handler.removeCallbacks(longPress);
+                handler.removeCallbacks(vitalLong);
+                if (vitalsDrag) { cancelVitalDrag(); pressedKey = null; invalidate(); return true; }
                 if (holdBtn != null) { holdBtn.progress = 0f; holdBtn = null; }
                 dragging = false; dragId = null; pressedKey = null;
                 invalidate();
@@ -3633,6 +4914,21 @@ public class CockpitView extends View {
     }
 
     private void fire(String k) {
+        if (K_HEALTH.equals(k)) {
+            haptic(12);
+            setVitalsOpen(!vitalsOpen);
+            return;
+        }
+        if (K_VWATER.equals(k) || K_VHUNGER.equals(k)) return;     // tap: nothing; long-press drags the card
+        if (K_VPANEL.equals(k) || k.startsWith(K_VTILE)) return;   // panel body / tile tap: handled by press or drag
+        if (K_VRESET.equals(k)) {
+            haptic(12);
+            resetVitalDefaults();
+            layoutVitals(); rebuildHits(); invalidate();
+            if (listener != null) listener.onVitalSlotsChanged(getVitalSlotsCsv());
+            notify("已恢复为水分与饥饿", true);
+            return;
+        }
         if (K_UPDATE_YES.equals(k)) {
             haptic(20);
             String v = updateVer;
@@ -3707,13 +5003,13 @@ public class CockpitView extends View {
         if (K_PREV.equals(k)) {
             haptic(12);
             // edge pages are ignored: no cross-fade, no redraw
-            if (mode(snap) == MODE_PLAYER) setPlayerPage(ppage - 1);
+            if (shownMode == MODE_PLAYER) setPlayerPage(ppage - 1);
             else setPage(page - 1);
             return;
         }
         if (K_NEXT.equals(k)) {
             haptic(12);
-            if (mode(snap) == MODE_PLAYER) setPlayerPage(ppage + 1);
+            if (shownMode == MODE_PLAYER) setPlayerPage(ppage + 1);
             else setPage(page + 1);
             return;
         }
@@ -3741,30 +5037,29 @@ public class CockpitView extends View {
             return;
         }
         if (K_TURRET.equals(k)) {
-            // one button: 1st turret → 2nd → 3rd → … → leave remote-turret control, then start over.
+            // one button: 1st turret → 2nd → … → leave remote-turret control, then start over.
             // Leaving a turret never leaves the seat.
             haptic(12);
             int n = turretCount();
             if (n <= 0) { notify("这艘飞船没有可用的远程炮塔", false); return; }
             if (listener == null) return;
-            String act = turretIdx + 1 <= n ? "v_enter_remote_turret_" + (turretIdx + 1) : null;
-            if (act == null) {
-                act = turretExitAction();
-                if (act == null) {
-                    // the game exposes no way to leave the turret from here — say so instead of ejecting
-                    notify("游戏未提供退出炮塔的动作", false);
-                    listener.onRefreshActions();
-                    return;
-                }
-                turretIdx = 0;
-            } else {
-                turretIdx++;
+            // telemetry says we are no longer in a turret (e.g. left with the game's own key):
+            // the stale "next/exit" step must not fire a seat exit — start over at turret 1 instead
+            if (!inTurret && !likelyInTurret() && turretIdx > 0 && now() - turretCmdAt > 2500) turretIdx = 0;
+            if (turretIdx < n) {
+                int nxt = turretIdx + 1;
+                String act = "v_enter_remote_turret_" + nxt;
+                turretIdx = nxt;
+                turretPendingAct = act; turretPendingIdx = nxt; turretPendingExit = false;
+                turretCmdAt = now(); turretExitAt = 0;
+                turretOpen = false;
+                updateStates(snap);
+                invalidate();
+                listener.onFireAction(act);
+                listener.onRefreshActions();
+                return;
             }
-            turretOpen = false;
-            updateStates(snap);
-            invalidate();
-            listener.onFireAction(act);
-            listener.onRefreshActions();
+            exitRemoteTurret();
             return;
         }
         if (k.startsWith("emote:")) k = k.substring(6);

@@ -113,6 +113,14 @@ public class Snapshot {
     public float pHealth = 0f, pHealthMax = 0f, pOxygen = 0f, pOxygenMax = 0f;
     public float pHunger = 0f, pHungerMax = 0f, pThirst = 0f, pThirstMax = 0f;
     public float pHeart = 0f, pTemp = 0f;
+    public boolean hasBodyTemp = false, hasHeart = false;
+    public boolean hasGravity = false, hasPressure = false, hasIntox = false;
+    public float pGravity = 0f, pPressure = 0f;
+    public int pIntox = 0;
+    // surrounding environment (on foot)
+    public boolean hasEnv = false, hasEnvTemp = false, hasEnvRad = false, hasEnvBreath = false;
+    public float envTemp = 0f, envRad = 0f;
+    public boolean envBreathable = false;
 
     // discrete game events of this frame ("ACTOR_ENTER_SEAT" …)
     public final java.util.List<String> events = new java.util.ArrayList<>();
@@ -433,9 +441,45 @@ public class Snapshot {
             if (th != null && th.optDouble("max", 0) > 0) {
                 s.hasThirst = true; s.pThirst = (float) th.optDouble("current", 0); s.pThirstMax = (float) th.optDouble("max", 1);
             }
-            s.pHeart = (float) vit.optDouble("heartRate", 0);
+            if (vit.has("heartRate") && !vit.isNull("heartRate")) {
+                s.hasHeart = true;
+                s.pHeart = (float) vit.optDouble("heartRate", 0);
+            }
+            if (vit.has("gravity") && !vit.isNull("gravity")) {
+                s.hasGravity = true;
+                s.pGravity = (float) vit.optDouble("gravity", 0);
+            }
+            if (vit.has("pressure") && !vit.isNull("pressure")) {
+                s.hasPressure = true;
+                s.pPressure = (float) vit.optDouble("pressure", 0);
+            }
+            if (vit.has("intoxicationLevel") && !vit.isNull("intoxicationLevel")) {
+                s.hasIntox = true;
+                s.pIntox = vit.optInt("intoxicationLevel", 0);
+            }
             JSONObject bt = obj(vit, "bodyTemperature");
-            if (bt != null) s.pTemp = (float) bt.optDouble("current", 0);
+            if (bt != null && bt.optDouble("max", 0) > 0) {
+                s.hasBodyTemp = true;
+                s.pTemp = (float) bt.optDouble("current", 0);
+            }
+        }
+
+        // ------------------------------------------------ surrounding environment
+        JSONObject env = actor != null ? obj(actor, "environment") : null;
+        if (env != null) {
+            s.hasEnv = true;
+            if (env.has("externalTemperature") && !env.isNull("externalTemperature")) {
+                s.hasEnvTemp = true;
+                s.envTemp = (float) env.optDouble("externalTemperature", 0);
+            }
+            if (env.has("ambientRadiationRate") && !env.isNull("ambientRadiationRate")) {
+                s.hasEnvRad = true;
+                s.envRad = (float) env.optDouble("ambientRadiationRate", 0);
+            }
+            if (env.has("breathableAtmosphere") && !env.isNull("breathableAtmosphere")) {
+                s.hasEnvBreath = true;
+                s.envBreathable = env.optBoolean("breathableAtmosphere", false);
+            }
         }
 
         // ------------------------------------------------ game
@@ -546,18 +590,17 @@ public class Snapshot {
     public boolean powerOn() {
         // an explicit OFF annunciator always wins (a stale reactor flag can survive a power-down)
         if ("ANNUNCIATOR_STATE_OFF".equals(annPwr)) return false;
-        if (hasPower) {
-            int g = powerGroupCount();
-            if (g == 0) return false;                     // every group reported off
-            // reactor + another system live (or just several systems live) = definitely powered
-            if (g >= 2) return true;
-            // only one group flag is on: trust it only when other telemetry proves the ship is running
-            return powerCorroborated();
-        }
-        // No power block yet. A freshly boarded, powered-down ship can omit it while the warning
-        // panel still reports "no fault" (NOMINAL) or nothing at all — that is not a power switch.
-        // Without a power block only live evidence of a running ship counts as powered on.
-        return powerCorroborated();
+        // Moving is independent proof of a live ship.
+        if (hasSpeed && speed > 0.5f) return true;
+        // Everything else needs an actual power block. A freshly boarded, powered-down ship can
+        // omit it while the HUD still reports a stale NOMINAL lamp, weapons "ready" or a full shield
+        // value from the previous ship, so those fields are never accepted as proof of main power.
+        if (!hasPower) return false;
+        // Main power feeds every group. A cold ship can leave the reactor flag, or a couple of
+        // passive groups, lingering on; a real powered ship reports most of the nine groups on
+        // (usually 8 / 9, some ships have no gravity generator). Requiring six avoids both the
+        // stale-reactor and stale-passive false positives.
+        return powerGroupCount() >= 6;
     }
 
     /** Number of the nine vehicle power groups currently reported on. */
@@ -566,18 +609,6 @@ public class Snapshot {
         if (pwPwr) g++; if (pwWpn) g++; if (pwThr) g++; if (pwShld) g++; if (pwCool) g++;
         if (pwRadr) g++; if (pwLife) g++; if (pwGrav) g++; if (pwEmit) g++;
         return g;
-    }
-
-    /**
-     * Independent evidence that the ship is powered and alive: a weapon actually powered / ready
-     * to fire, shields holding a charge, or the ship moving. HUD preferences and IFCS toggles are
-     * deliberately ignored — they can persist on a freshly boarded, still cold ship.
-     */
-    private boolean powerCorroborated() {
-        if (hasWeapons && (wpnPowered > 0 || wpnReady > 0)) return true;
-        if (hasShield && shieldLevel > 0.001f) return true;
-        if (hasSpeed && speed > 0.5f) return true;
-        return false;
     }
 
     /** Shield faces reported by the game: 1 = bubble, 2 = front/back, 4 = quadrant. */

@@ -2,9 +2,11 @@ package com.scmfd.app;
 
 import android.content.Context;
 import android.graphics.Canvas;
+import android.view.MotionEvent;
 
 import java.awt.image.BufferedImage;
 import java.io.File;
+import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
@@ -26,6 +28,7 @@ public class Preview {
 
         Snapshot s = sample();
         CockpitView v = new CockpitView(new Context());
+        v.setInstantMode(true);
         v.setSnapshot(s);
         v.onSizeChanged(w, h, 0, 0);
 
@@ -250,11 +253,42 @@ public class Preview {
         foot.seatName = "";
         foot.hasPHealth = true; foot.pHealth = 82f; foot.pHealthMax = 100f;
         foot.hasOxygen = true; foot.pOxygen = 0.97f; foot.pOxygenMax = 1f;
+        foot.hasVitals = true;
+        foot.hasThirst = true; foot.pThirst = 62f; foot.pThirstMax = 100f;
+        foot.hasHunger = true; foot.pHunger = 38f; foot.pHungerMax = 100f;
+        foot.hasHeart = true; foot.pHeart = 72f;
+        foot.hasBodyTemp = true; foot.pTemp = 36.8f;
+        foot.hasGravity = true; foot.pGravity = 1.00f;
+        foot.hasPressure = true; foot.pPressure = 1.02f;
+        foot.hasIntox = true; foot.pIntox = 0;
+        foot.hasEnv = true; foot.hasEnvTemp = true; foot.envTemp = 21.4f;
+        foot.hasEnvRad = true; foot.envRad = 0.02f;
+        foot.hasEnvBreath = true; foot.envBreathable = true;
         v.setSnapshot(foot);
         Thread.sleep(500);
         write(v, w, h, new File(dir, "leaving-seat.png"));
         Thread.sleep(2200);
         write(v, w, h, new File(dir, "player.png"));
+
+        // v16.8.0: expanded vitals board — all four layout variants, a drag with the drop target
+        // outlined (no wiggle anywhere) and a swapped pair
+        v.setVitalsOpen(true);
+        for (int lay = 0; lay < 4; lay++) {
+            v.setVitalsLayout(lay);
+            Thread.sleep(220);
+            write(v, w, h, new File(dir, "vitals-layout-" + (lay + 1) + ".png"));
+        }
+        v.setVitalsLayout(3);   // the chosen default: three grouped columns
+        Thread.sleep(160);
+        vitalDragShot(v, w, h, new File(dir, "vitals-drag-hover.png"));
+        v.setVitalSlots("heart,oxygen");
+        Thread.sleep(220);
+        write(v, w, h, new File(dir, "vitals-replaced.png"));
+        v.setVitalsOpen(false);
+        v.setVitalSlots("thirst,hunger");
+        Thread.sleep(160);
+        write(v, w, h, new File(dir, "player-cards.png"));
+
         v.setFavorites(new ArrayList<>(Arrays.asList("emote_wave", "emote_salute", "emote_dance")));
         write(v, w, h, new File(dir, "player-fav.png"));
         v.setPlayerPage(1);
@@ -303,6 +337,28 @@ public class Preview {
         v.setOverlay(false);
 
         System.out.println("wrote previews to " + dir);
+    }
+
+    /** Hold a board reading over the hunger card: that card must be outlined as the drop target. */
+    private static void vitalDragShot(CockpitView v, int w, int h, File f) throws Exception {
+        float[][] tiles = (float[][]) get(v, "vitalTileR");
+        float[] hunger = (float[]) get(v, "hungerR");
+        float[] r = tiles[5];
+        float sx = (r[0] + r[2]) / 2f, sy = (r[1] + r[3]) / 2f;
+        float dx = (hunger[0] + hunger[2]) / 2f, dy = (hunger[1] + hunger[3]) / 2f;
+        float sc = (Float) get(v, "scale");
+        v.onTouchEvent(new MotionEvent(MotionEvent.ACTION_DOWN, sx * sc, sy * sc));
+        v.onTouchEvent(new MotionEvent(MotionEvent.ACTION_MOVE, (sx + dx) / 2f * sc, (sy + dy) / 2f * sc));
+        v.onTouchEvent(new MotionEvent(MotionEvent.ACTION_MOVE, dx * sc, dy * sc));
+        Thread.sleep(60);
+        write(v, w, h, f);
+        v.onTouchEvent(new MotionEvent(MotionEvent.ACTION_CANCEL, dx * sc, dy * sc));
+    }
+
+    private static Object get(Object o, String name) throws Exception {
+        Field f = o.getClass().getDeclaredField(name);
+        f.setAccessible(true);
+        return f.get(o);
     }
 
     private static void write(CockpitView v, int w, int h, File f) throws Exception {
@@ -404,7 +460,7 @@ public class Preview {
         s.hasTurret = true; s.turretNV = false;
         s.gameState = "GameStateRunning";
         s.gameMode = "PersistentUniverse";
-        s.hasDebug = true; s.fps = 60f; s.ping = 42f;
+        s.hasDebug = true; s.fps = 60f; s.ping = 42f; s.srvFps = 30f;
         s.shardName = "pub_ape1a_12232306_020";
 
         s.annProx = "ANNUNCIATOR_STATE_MINOR";

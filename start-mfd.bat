@@ -1,7 +1,8 @@
 @echo off
 chcp 65001 >nul
 setlocal EnableExtensions
-title StarBox 桥接 · 星际公民手机仪表盘
+set "BRIDGE_VER=1.6.1"
+title StarBox 桥接 %BRIDGE_VER% · 星际公民手机仪表盘
 cd /d "%~dp0app"
 
 rem ---------- locate Node.js ----------
@@ -11,11 +12,26 @@ if not defined NODE if exist "%ProgramFiles%\nodejs\node.exe" set "NODE=%Program
 if not defined NODE if exist "%LOCALAPPDATA%\Programs\nodejs\node.exe" set "NODE=%LOCALAPPDATA%\Programs\nodejs\node.exe"
 if not defined NODE for /f "delims=" %%N in ('where node 2^>nul') do if not defined NODE set "NODE=%%N"
 if not defined NODE goto no_node
+for %%D in ("%NODE%") do set "PATH=%%~dpD;%PATH%"
 
-rem ---------- is a StarBox bridge already listening? ----------
-"%NODE%" -e "const h=require('http');const r=h.get('http://127.0.0.1:8787/api/status',res=>{let b='';res.on('data',c=>b+=c);res.on('end',()=>{try{const j=JSON.parse(b);process.exit(j&&j.version&&j.urls?0:1)}catch(e){process.exit(1)}})});r.on('error',()=>process.exit(1));r.setTimeout(1500,()=>process.exit(1));"
-if not errorlevel 1 goto already_running
+rem ---------- bridge already listening? restart it when it is an older version ----------
+set "RUN_VER="
+for /f "delims=" %%V in ('node check-bridge.js') do set "RUN_VER=%%V"
+if not defined RUN_VER goto check_deps
+if "%RUN_VER%"=="%BRIDGE_VER%" goto already_running
+echo.
+echo   检测到旧版桥接 v%RUN_VER%，正在停止并切换到 v%BRIDGE_VER% ...
+for /f "tokens=5" %%P in ('netstat -ano ^| findstr ":8787" ^| findstr "LISTENING"') do taskkill /F /PID %%P >nul 2>&1
+ping -n 2 127.0.0.1 >nul
+set "STILL="
+for /f "delims=" %%V in ('node check-bridge.js') do set "STILL=%%V"
+if defined STILL (
+  echo   [提示] 旧版桥接 v%STILL% 仍未退出：请关闭旧的桥接黑窗口，再重新双击本文件。
+  goto show_code
+)
+echo   已切换到新版桥接 v%BRIDGE_VER%。
 
+:check_deps
 rem ---------- dependencies (first run only) ----------
 if exist "node_modules\@grpc\grpc-js" goto run_server
 echo.
@@ -46,7 +62,7 @@ set "CODE="
 if exist ".pairing" set /p CODE=<".pairing"
 echo.
 echo   ==================================================
-echo         StarBox 桥接已经在本机运行，无需重复启动
+echo         StarBox 桥接 v%BRIDGE_VER% 已经在本机运行，无需重复启动
 if defined CODE echo        配对码 PAIRING CODE :   %CODE%
 echo   ==================================================
 echo   可连接的地址：

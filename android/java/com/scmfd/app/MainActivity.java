@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
+import android.graphics.Rect;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -38,11 +39,15 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
     private CockpitView view;
     private TelemetryClient client;
     private SharedPreferences prefs;
-    private EditText input;                 // invisible field that only carries the soft keyboard
+    private EditText input;                 // transparent carrier that owns the soft keyboard
     private boolean inputInternal = false;
+    private long inputShownAt = 0;
     private String lastShipClass = "";
     private int lastMode = -1;
     private long lastActionFetch = 0;
+    private final Runnable refreshActionsTask = new Runnable() {
+        @Override public void run() { refreshActions(); }
+    };
 
     // bridge auto-discovery: the PC address changes with the network (hotspot vs. shared Wi-Fi)
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -59,6 +64,10 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
         super.onCreate(savedInstanceState);
         prefs = getSharedPreferences("scmfd", MODE_PRIVATE);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        // Let the IME resize the window; HarmonyOS / EMUI only reliably raises the keyboard when
+        // the window explicitly allows resizing and the focused EditText is a real, visible view.
+        getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                | WindowManager.LayoutParams.SOFT_INPUT_STATE_UNSPECIFIED);
         if (Build.VERSION.SDK_INT >= 28) {
             WindowManager.LayoutParams lp = getWindow().getAttributes();
             lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
@@ -72,17 +81,26 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
         view.setListener(this);
         root.addView(view, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
-        // The keyboard carrier: a 1 px high, fully transparent EditText pinned to the bottom edge. The
-        // cockpit view draws the field itself and mirrors whatever is typed here.
+        // The keyboard carrier: a transparent EditText pinned to the bottom edge. It must be a real
+        // visible, focusable view of non-zero height — a 1 px / hidden field is ignored by some IMEs
+        // (notably HarmonyOS), which is why the keyboard could not be summoned on those phones.
+        // It stays GONE until a link field is tapped, so it never intercepts normal touches.
         input = new EditText(this);
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         input.setImeOptions(EditorInfo.IME_ACTION_DONE);
         input.setSingleLine(true);
+        input.setFocusable(true);
+        input.setFocusableInTouchMode(true);
+        input.setShowSoftInputOnFocus(true);
         input.setBackgroundColor(0x00000000);
         input.setTextColor(0x00000000);
         input.setHintTextColor(0x00000000);
         input.setCursorVisible(false);
         input.setPadding(0, 0, 0, 0);
+        input.setVisibility(View.GONE);
+        input.setOnFocusChangeListener((v, hasFocus) -> {
+            if (!hasFocus) input.setVisibility(View.GONE);
+        });
         input.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
             @Override public void onTextChanged(CharSequence s, int a, int b, int c) {
@@ -99,9 +117,24 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
             return true;
         });
         FrameLayout.LayoutParams ilp = new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, Math.max(1, dp(1)));
+                FrameLayout.LayoutParams.MATCH_PARENT, Math.max(1, dp(44)));
         ilp.gravity = Gravity.BOTTOM | Gravity.START;
         root.addView(input, ilp);
+        // If the IME is dismissed with the system Back gesture, its carrier must stop covering the
+        // bottom strip of the cockpit: hide it as soon as the keyboard inset is gone.
+        final View rootView = root;
+        root.getViewTreeObserver().addOnGlobalLayoutListener(() -> {
+            if (input.getVisibility() != View.VISIBLE) return;
+            if (System.currentTimeMillis() - inputShownAt < 650L) return;
+            Rect r = new Rect();
+            rootView.getWindowVisibleDisplayFrame(r);
+            int screenH = rootView.getRootView().getHeight();
+            boolean kb = screenH > 0 && (screenH - r.bottom) > screenH * 0.15;
+            if (!kb && input.hasFocus()) {
+                input.clearFocus();
+                input.setVisibility(View.GONE);
+            }
+        });
         setContentView(root);
 
         String host = prefs.getString("host", "192.168.137.1:8787");
@@ -118,6 +151,8 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
         view.setFavorites(readFavorites());
         Lang.set(prefs.getString("lang", "zh"));
         view.setSlots(prefs.getString("slots_ship", null), prefs.getString("slots_player", null));
+        view.setCatalogOrder(prefs.getString("catalog_order", null));
+        view.setVitalSlots(prefs.getString("slots_vitals", null));
 
         client = new TelemetryClient(host, this);
         client.setToken(savedToken);
@@ -266,8 +301,41 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
 
     private void hideKeyboard() {
         InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
-        if (imm != null) imm.hideSoftInputFromWindow(input.getWindowToken(), 0);
-        input.clearFocus();
+        if (imm != null && input != null) imm.hideSoftInputFromWindow(input.getWindowToken(), 0);
+        if (input != null) {
+            input.clearFocus();
+            input.setVisibility(View.GONE);
+        }
+    }
+
+    /**
+     * Raise the soft keyboard for the transparent carrier. The visible, non-zero-height view plus
+     * adjustResize fixes HarmonyOS / EMUI ignoring the request; the delayed SHOW_FORCED retry covers
+     * ROMs that drop the first showSoftInput call while the field is still gaining focus.
+     */
+    private void showKeyboard() {
+        input.setVisibility(View.VISIBLE);
+        inputShownAt = System.currentTimeMillis();
+        input.setFocusable(true);
+        input.setFocusableInTouchMode(true);
+        input.requestFocus();
+        getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                | WindowManager.LayoutParams.SOFT_INPUT_STATE_UNSPECIFIED);
+        final InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+        if (imm == null) return;
+        input.post(() -> {
+            if (input.getVisibility() != View.VISIBLE) return;
+            imm.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT);
+            main.postDelayed(() -> {
+                if (input.getVisibility() != View.VISIBLE || !input.hasFocus()) return;
+                if (!imm.isAcceptingText()) imm.showSoftInput(input, InputMethodManager.SHOW_FORCED);
+                main.postDelayed(() -> {
+                    if (input.getVisibility() == View.VISIBLE && input.hasFocus() && !imm.isAcceptingText()) {
+                        imm.toggleSoftInput(InputMethodManager.SHOW_FORCED, 0);
+                    }
+                }, 180);
+            }, 120);
+        });
     }
 
     private List<String> readFavorites() {
@@ -302,14 +370,18 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
     @Override
     public void onFireAction(String action) {
         final String label = view.labelOf(action);
-        client.trigger(action, (ok, msg) ->
-                view.notify(ok ? Lang.f("{0} · 已执行", Lang.t(label))
-                        : Lang.f("{0} · 未执行", Lang.t(label)) + errSuffix(msg), ok));
+        client.trigger(action, (ok, msg) -> {
+            view.onTurretActionResult(action, ok, msg);
+            view.notify(ok ? Lang.f("{0} · 已执行", Lang.t(label))
+                    : Lang.f("{0} · 未执行", Lang.t(label)) + errSuffix(msg), ok);
+        });
     }
 
     @Override
     public void onRefreshActions() {
-        refreshActions();
+        // let the game apply the seat / turret change before asking for the new action list
+        main.removeCallbacks(refreshActionsTask);
+        main.postDelayed(refreshActionsTask, 450);
     }
 
     @Override
@@ -323,6 +395,11 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
     /** "（原因）" suffix for a failed action, empty when the bridge gave no reason. */
     private static String errSuffix(String msg) {
         return msg == null || msg.isEmpty() ? "" : Lang.f("（{0}）", msg);
+    }
+
+    @Override
+    public void onVitalSlotsChanged(String csv) {
+        prefs.edit().putString("slots_vitals", csv).apply();
     }
 
     @Override
@@ -351,6 +428,11 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
     }
 
     @Override
+    public void onCatalogOrderChanged(String csv) {
+        prefs.edit().putString("catalog_order", csv).apply();
+    }
+
+    @Override
     public void onLanguageChanged(String code) {
         prefs.edit().putString("lang", code).apply();
     }
@@ -362,9 +444,7 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
         input.setText(current == null ? "" : current);
         input.setSelection(input.getText().length());
         inputInternal = false;
-        input.requestFocus();
-        InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
-        if (imm != null) imm.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT);
+        showKeyboard();
     }
 
     @Override
@@ -449,6 +529,12 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
     // ----------------------------------------------------------- telemetry
     @Override
     public void onSnapshot(Snapshot s) {
+        if (s != null && !s.hasFrame) {
+            // status-only push from the bridge (heartbeat / reconnect notice): the view takes the
+            // link fields over silently, and there is nothing to re-fetch for the game side
+            view.setSnapshot(s);
+            return;
+        }
         int mode = 0;
         if (s != null && "live".equals(s.bridgeStatus)) {
             if (s.hasVehicle) mode = 1;

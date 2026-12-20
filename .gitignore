@@ -40,3 +40,9 @@ StarBox.zip
 
 # 本地归档（版本更新记录 / 工作日志 / 交接文档，不提交也不随包分发）
 本地记录/
+
+# 排查 / 调试临时文件（本地，不入库）
+*.tmp.json
+*.tmp.txt
+gamefiles.tmp/
+*.miora

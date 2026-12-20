@@ -184,6 +184,9 @@ public class TelemetryClient {
                 else {
                     msg = j.optString("error", "");
                     String st = j.optString("status", "");
+                    // the bridge reports the game's own TriggerGameActionResponse.message here (may be empty)
+                    String detail = j.optString("message", "");
+                    if (!detail.isEmpty() && !detail.equals(msg)) msg = msg.isEmpty() ? detail : msg + " · " + detail;
                     if (msg.isEmpty() && !st.isEmpty()) msg = st.replace("TRIGGER_GAME_ACTION_STATUS_", "");
                 }
             } catch (Exception e) {
@@ -203,7 +206,7 @@ public class TelemetryClient {
             Set<String> names = new HashSet<>();
             boolean ok = false;
             try {
-                JSONObject j = getJson("/api/actions", 9000);
+                JSONObject j = getJson("/api/actions?fresh=1", 9000);
                 JSONArray arr = j.optJSONArray("actions");
                 if (arr != null) {
                     for (int i = 0; i < arr.length(); i++) {

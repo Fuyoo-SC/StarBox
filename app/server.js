@@ -31,23 +31,15 @@ const crypto = require('crypto');
 const grpc = require('@grpc/grpc-js');
 const protoLoader = require('@grpc/proto-loader');
 
-const VERSION = '1.5.1';
+const VERSION = '1.6.1';
 const DEMO = process.argv.includes('--demo') || process.env.MFD_DEMO === '1';
 const PORT = Number(process.env.PORT || (DEMO ? 8788 : 8787));
 const GAME_ENDPOINT = process.env.SC_TELEMETRY_HOST || '127.0.0.1:2942';
 const PROTO_DIR = path.join(__dirname, '..', 'proto');
 const PUBLIC_DIR = path.join(__dirname, 'public');
-const ATTRIBUTES_XML = process.env.SC_ATTRIBUTES || '';
-// The game profile can live in several places depending on where the RSI launcher installed the
-// game; check the usual locations in order. SC_ATTRIBUTES overrides everything.
-const ATTRIBUTES_CANDIDATES = [
-  ATTRIBUTES_XML,
-  'D:\\StarCitizen\\StarCitizen\\LIVE\\user\\client\\0\\Profiles\\default\\attributes.xml',
-  (process.env.ProgramFiles || 'C:\\Program Files') + '\\Roberts Space Industries\\StarCitizen\\LIVE\\user\\client\\0\\Profiles\\default\\attributes.xml',
-  'C:\\Roberts Space Industries\\StarCitizen\\LIVE\\user\\client\\0\\Profiles\\default\\attributes.xml',
-  'D:\\Roberts Space Industries\\StarCitizen\\LIVE\\user\\client\\0\\Profiles\\default\\attributes.xml',
-  'E:\\Roberts Space Industries\\StarCitizen\\LIVE\\user\\client\\0\\Profiles\\default\\attributes.xml',
-].filter(Boolean);
+// The game profile (attributes.xml) can live anywhere the RSI launcher was pointed at; profile.js
+// locates it automatically (SC_ATTRIBUTES still overrides).
+const profile = require('./profile');
 
 // ---------------------------------------------------------------------------
 // gRPC client
@@ -63,16 +55,6 @@ const packageDef = protoLoader.loadSync('sc/game/telemetry/v1/api.proto', {
 const proto = grpc.loadPackageDefinition(packageDef).sc.game.telemetry.v1;
 const TelemetryClient = proto.GameTelemetryService;
 
-function readPassphraseFromProfile() {
-  for (const file of ATTRIBUTES_CANDIDATES) {
-    try {
-      const xml = fs.readFileSync(file, 'utf8');
-      const m = xml.match(/name="GameTelemetryPassphrase"\s+value="([^"]*)"/);
-      if (m && m[1]) return m[1];
-    } catch (_) { /* try the next location */ }
-  }
-  return '';
-}
 // Runtime overrides set from the phone app ("telemetry interface" page): another player can point
 // this bridge at their own game passphrase without touching this machine's profile.
 let passphraseOverride = null;
@@ -85,7 +67,7 @@ function passphraseSource() {
   return 'profile';
 }
 function getPassphrase() {
-  return passphraseOverride || process.env.SC_PASSPHRASE || readPassphraseFromProfile();
+  return passphraseOverride || process.env.SC_PASSPHRASE || profile.readPassphraseFromProfile();
 }
 function authMeta() {
   const meta = new grpc.Metadata();
@@ -723,7 +705,9 @@ const server = http.createServer((req, res) => {
   }
 
   if (p === '/api/actions' && req.method === 'GET') {
-    const fresh = state.actions.length > 0 && Date.now() - state.actionsFetchedAt < 45000;
+    // ?fresh=1: the caller knows the seat / turret context just changed — do not serve the cache
+    const force = u.searchParams.get('fresh') === '1';
+    const fresh = !force && state.actions.length > 0 && Date.now() - state.actionsFetchedAt < 45000;
     if (fresh) { sendJson(res, { ok: true, keys: state.actionKeys, actions: state.actions, fetchedAt: state.actionsFetchedAt }); return; }
     refreshActions((err) => {
       if (err) { sendJson(res, { ok: false, error: String(err.details || err.message), keys: state.actionKeys, actions: state.actions }, 200); return; }
@@ -813,10 +797,19 @@ server.listen(PORT, '0.0.0.0', () => {
   console.log(`[sc-mfd] v${VERSION} listening on http://0.0.0.0:${PORT}  (${DEMO ? 'DEMO' : 'LIVE bridge → ' + GAME_ENDPOINT})`);
   for (const u of lanUrls()) console.log(`[sc-mfd] LAN: ${u.url}  (${u.name})`);
   printPairingBanner();
-  if (!DEMO && !getPassphrase()) {
-    console.log('[sc-mfd] 警告：没有找到游戏遥测口令。请在游戏里打开 Game Telemetry，');
-    console.log('[sc-mfd]       或用 SC_PASSPHRASE=... node server.js 手动指定。');
-    console.log('[sc-mfd]       游戏不在默认目录时，可用 SC_ATTRIBUTES=<attributes.xml 完整路径> 指定配置文件。');
+  if (!DEMO) {
+    const profiles = profile.refreshProfiles();
+    if (profiles.length) console.log(`[sc-mfd] 游戏配置: ${profiles[0]}`);
+    if (!getPassphrase()) {
+      if (profiles.length) {
+        console.log('[sc-mfd] 提示：已找到游戏配置，但里面还没有遥测口令。');
+        console.log('[sc-mfd]       请在游戏设置里打开 Game Telemetry；保存后本窗口会自动读取，无需重启或改配置。');
+      } else {
+        console.log('[sc-mfd] 提示：没找到游戏配置文件 (attributes.xml)，暂时也没有遥测口令。');
+        console.log('[sc-mfd]       请在游戏设置里打开 Game Telemetry（保存后会自动识别，无需重启）；');
+        console.log('[sc-mfd]       若游戏装在非常规目录，可设 SC_ATTRIBUTES=<attributes.xml 完整路径> 手动指定。');
+      }
+    }
   }
   console.log('[sc-mfd] 非官方工具 · 与 RSI / CIG 无关 · Unofficial fan tool, not affiliated with RSI or CIG');
   console.log('');
