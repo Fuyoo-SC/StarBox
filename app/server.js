@@ -665,9 +665,12 @@ const server = http.createServer((req, res) => {
   }
 
   // native Android app download (phone browser: http://<PC-IP>:8787/app.apk or /StarBox.apk)
-  // Served straight from the project root, where build.ps1 leaves the signed APK.
+  // Served straight from the project root, where build.ps1 leaves the signed APK. In the
+  // release zip layout app/ lives one level deeper (StarBox/core/app) with StarBox.apk at the
+  // top of the extracted folder (StarBox/StarBox.apk), so check both parents.
   if (p === '/app.apk' || p === '/StarBox.apk') {
-    const apk = path.join(__dirname, '..', 'StarBox.apk');
+    const apk = [path.join(__dirname, '..', 'StarBox.apk'), path.join(__dirname, '..', '..', 'StarBox.apk')]
+      .find((f) => fs.existsSync(f)) || path.join(__dirname, '..', 'StarBox.apk');
     fs.readFile(apk, (err, buf) => {
       if (err) { res.writeHead(404); res.end('apk not built yet'); return; }
       res.writeHead(200, {
