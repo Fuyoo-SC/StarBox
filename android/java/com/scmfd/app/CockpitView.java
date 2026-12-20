@@ -56,6 +56,8 @@ public class CockpitView extends View {
         void onSlotsChanged(String shipCsv, String playerCsv);
         /** The user picked another UI language. */
         void onLanguageChanged(String code);
+        /** Start / stop the sci-fi charge-up sound while a progress bar fills (rate 1.0 = 1.5 s). */
+        void onProgressSound(boolean start, float rate);
         /** The user tapped a field of the game-link panel: show the soft keyboard with {@code current}. */
         void onInputRequested(String field, String current);
         /** The user pressed 连接: apply bridge host + telemetry passphrase. */
@@ -451,6 +453,7 @@ public class CockpitView extends View {
     private long holdStart = 0;
     private boolean holdFired = false;
     private long bootStart = 0;
+    private boolean bootProgressSfx = false;
     private boolean turretOpen = false;
     /** Remote turret the player is currently operating (0 = not in one); the button cycles 1 → 2 → 3 → exit. */
     private int turretIdx = 0;
@@ -1812,6 +1815,10 @@ public class CockpitView extends View {
         float grow = splash ? easeOut(clamp01(intro / 900f)) : 1f;
 
         tickHold();
+        if (bootProgressSfx && (bootStart <= 0 || t - bootStart >= BOOT_MS)) {
+            bootProgressSfx = false;
+            if (listener != null) listener.onProgressSound(false, 0f);
+        }
 
         boolean danger = mode == MODE_SHIP && s != null && s.hasHealth && s.powerOn() && s.health < 0.3f;
         if (danger) drawDanger(canvas, t);
@@ -3423,7 +3430,11 @@ public class CockpitView extends View {
                     handler.postDelayed(longPress, pressedKey.startsWith("emote:") ? 420 : 650);
                 }
                 Btn b = pressedKey == null ? null : findBtn(pressedKey);
-                if (b != null && b.hold) { holdBtn = b; holdStart = now(); b.progress = 0f; }
+                if (b != null && b.hold) {
+                    holdBtn = b; holdStart = now(); b.progress = 0f;
+                    // charge-up sweep runs for the whole 1.5 s hold (sfx_progress.wav is 1.5 s)
+                    if (listener != null) listener.onProgressSound(true, 1f);
+                }
                 else if (b != null && !b.empty && slotIndexOf(mode(snap), pressedKey) >= 0) {
                     handler.postDelayed(longPress, 650);      // long-press a slot → button customiser
                 }
@@ -3473,7 +3484,10 @@ public class CockpitView extends View {
                 String k = pressedKey;
                 pressedKey = null;
                 if (holdBtn != null) {
-                    if (!holdFired) { holdBtn.progress = 0f; }
+                    if (!holdFired) {
+                        holdBtn.progress = 0f;
+                        if (listener != null) listener.onProgressSound(false, 0f);
+                    }
                     holdBtn = null;
                     invalidate();
                     return true;
@@ -3484,7 +3498,10 @@ public class CockpitView extends View {
             }
             case MotionEvent.ACTION_CANCEL:
                 handler.removeCallbacks(longPress);
-                if (holdBtn != null) { holdBtn.progress = 0f; holdBtn = null; }
+                if (holdBtn != null) {
+                    holdBtn.progress = 0f; holdBtn = null;
+                    if (listener != null) listener.onProgressSound(false, 0f);
+                }
                 dragging = false; dragId = null; pressedKey = null;
                 invalidate();
                 return true;
@@ -3561,7 +3578,10 @@ public class CockpitView extends View {
         if (K_START.equals(k)) {
             haptic(20);
             bootStart = now();
+            bootProgressSfx = true;
             if (listener != null) {
+                // speed the 1.5 s sweep up to BOOT_MS so the lock-on blip lands with the ring
+                listener.onProgressSound(true, HOLD_MS / (float) BOOT_MS);
                 // main power is off here: a cold ship needs the power command first, v_flightready
                 // only arms flight systems and can be rejected while the main switch is still off
                 String act;

@@ -10,7 +10,7 @@
 把《星际公民》的实时遥测数据投到手机浏览器里，做成一块和参考照片同风格的便携 MFD 仪表盘（PC 端桥接 + 手机端网页，无需 Stream Deck）。
 
 > **GitHub 仓库：** <https://github.com/Fuyoo-SC/StarBox>
-> **下载成品（Android APK / 完整分发包）：** [Releases · v16.4.3](https://github.com/Fuyoo-SC/StarBox/releases/tag/v16.4.3)
+> **下载成品（Android APK / 完整分发包）：** [Releases · v16.4.4](https://github.com/Fuyoo-SC/StarBox/releases/tag/v16.4.4)
 > 源码运行只需 Node.js 18+：`cd app && npm install && node server.js`（详见下方）。
 
 ## 快速使用
@@ -24,7 +24,7 @@
 4. 做成手机 App 打开：页面已带 `manifest.webmanifest` + Service Worker + 应用图标（横屏、全屏）。在 Chrome 里点菜单 **⋮ → 添加到主屏幕 → 安装/创建快捷方式**，桌面会出现 "SC-MFD" 图标，点开即全屏仪表盘。注：手机 Chrome 只在 HTTPS/localhost 下才会弹出自动安装横幅和启用 Service Worker；经局域网 `http://192.168.x.x` 访问时用上述菜单手动添加即可，功能不受影响。
 5. 在游戏里**坐上飞船驾驶座**后，仪表盘会自动点亮；在舰内步行时会显示步行面板（表情、手电、头盔等）。
 
-> **原生 Android App（推荐）**：安装包在 [Releases · v16.4.3](https://github.com/Fuyoo-SC/StarBox/releases/tag/v16.4.3) 的 `StarBox.apk`；或下载 `StarBox.zip` 解压，内含 APK、桥接源码与全部文档（解压后直接双击 `start-mfd.bat` 即可，无需 `npm install`）。
+> **原生 Android App（推荐）**：安装包在 [Releases · v16.4.4](https://github.com/Fuyoo-SC/StarBox/releases/tag/v16.4.4) 的 `StarBox.apk`；或下载 `StarBox.zip` 解压，内含 APK、桥接源码与全部文档（解压后直接双击 `start-mfd.bat` 即可，无需 `npm install`）。
 > 直接 `git clone` 源码的话仓库里不含 APK：可以下载 Release 的 APK 放进项目根目录，然后手机浏览器打开 `http://<电脑IP>:8787/StarBox.apk` 下载安装（旧地址 `/app.apk` 同样可用）。
 > 面向使用者的完整说明见 [`使用说明.md`](使用说明.md)，最简步骤见 [`0-先看这里-快速上手.txt`](0-先看这里-快速上手.txt)。
 
@@ -87,7 +87,7 @@ StarBox/
 
 ## 手机 App（原生 Android APK，不是网页）
 
-- 安装包：`StarBox.apk`（包名 `com.scmfd.app`，当前 **v16.4.3 / versionCode 23**，minSdk 24（Android 7.0）/ targetSdk 34，约 225 KB）。从 [Releases](https://github.com/Fuyoo-SC/StarBox/releases/tag/v16.4.3) 下载，或解压 `StarBox.zip`；也可在桥接运行时用手机浏览器打开 `http://<电脑IP>:8787/StarBox.apk` 下载（需先把 APK 放到项目根目录，需允许"安装未知应用"）。
+- 安装包：`StarBox.apk`（包名 `com.scmfd.app`，当前 **v16.4.4 / versionCode 24**，minSdk 24（Android 7.0）/ targetSdk 34，约 373 KB）。从 [Releases](https://github.com/Fuyoo-SC/StarBox/releases/tag/v16.4.4) 下载，或解压 `StarBox.zip`；也可在桥接运行时用手机浏览器打开 `http://<电脑IP>:8787/StarBox.apk` 下载（需先把 APK 放到项目根目录，需允许"安装未知应用"）。
 - 源码：`android\java\com\scmfd\app\`（纯 Java + Canvas 自绘，无第三方库、无 WebView）：
   `MainActivity`（全屏沉浸、横屏、常亮、编排工具条）、`MfdView`（绘制 + 触摸/拖拽/缩放/布局存取）、`Widgets`（22 个模块的绘制与默认布局）、`Snapshot`（遥测帧解析）、`TelemetryClient`（SSE + 触发动作）、`ShipImages`（舰船轮廓下载/缓存/回退剪影）。
 - 构建：需要 **JDK 17 + Android SDK（platform-34、build-tools 34）**，执行 `powershell -ExecutionPolicy Bypass -File android\build.ps1` 即可重新出包（aapt2 → javac → d8 → zipalign → apksigner）。脚本按 `SC_JDK` / `JAVA_HOME` 找 JDK，按 `ANDROID_HOME` / `ANDROID_SDK_ROOT` 找 SDK；签名密钥可用 `SC_KEYSTORE` 指定，找不到时会用 keytool 自动生成 `android/scmfd-release.keystore`（已在 `.gitignore`，仅本地自签用途）。产物在 `android/out/StarBox.apk` 并自动复制到项目根目录。
@@ -648,3 +648,16 @@ CIG 于 2026-12-18 随 Telemetry / StarDeck 一并发布了 **Star Citizen Devel
 - APK `16.4.3 / versionCode 23`，230,246 字节（224.8 KB），v2/v3 签名通过，SHA-256
   `bbe3aece1497a4d2dff2e6e919f406694a8e3fe8ac9acf354120c26cc0853fa0`；`aapt2 dump badging` 已核实版本。
   详见 HANDOFF §7.2l。
+
+### 10. 音效重做（v16.4.4，versionCode 24）
+
+- 改用脚本合成音效（`android/tools/gen_sfx.py`，纯 Python 标准库，可重跑生成 `res/raw` 下两个 48 kHz 单声道 16-bit WAV）：
+  - `sfx_click.wav`（0.115 s，11,084 字节）：**星际公民面板风格**的按压声——玻璃质感的短促「thock」+ 极短高频 tick + 轻低频垫底，替代用户提供的 MP3；播放增益 0.42。
+  - `sfx_progress.wav`（1.500 s，144,044 字节）：**科幻充能扫频**——165→780 Hz 上扬主音 + 五度泛音 + 逐渐加快的脉冲调制 + 随进度变亮的气声噪声，结尾（1.37 s 起）一个锁定提示 blip；播放增益 0.50。
+- 进度条音效触发：长按确认键（自毁 / 弹射 / 雷达脉冲 / 触发扫描）按下即播放 1.0 倍速；提前松手或取消立即停止；满 1.5 s 触发时自然播完与动作对齐。
+  冷舰「一键启动」以 `1500/1300 = 1.1538` 倍速播放，结尾 blip 正好落在启动环转满时。
+- 新增监听回调 `CockpitView.Listener.onProgressSound(boolean start, float rate)`，`MainActivity` 转给 `SoundFx.startProgress/stopProgress`（SoundPool 最大 6 路）。
+- 自检：`PreviewActions` 扩到 16 项断言全过（长按开始 1.0x、满时不被截断、提前松手停止且不触发、一键启动 1.15x），`PreviewDrag` 12 项仍全过。
+- APK `16.4.4 / versionCode 24`，381,868 字节（372.9 KB），v2/v3 签名通过，SHA-256
+  `84d0dfb27ba95f95458cc32645a57452c7fddb4642b2369252720ddddbb48804`；APK 内 `res/raw/sfx_click.wav`、
+  `res/raw/sfx_progress.wav` 与生成文件哈希一致。音效仍未上手机真机试听。

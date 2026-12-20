@@ -5,7 +5,7 @@
 > 不读内存、不改游戏文件、不注入进程、无宏无自动化；完全免费、无广告、无付费。
 >
 > 写给下一个接手的 AI / 开发者。本文包含：项目现状、架构、文件位置、构建与调试方法、已交付内容、**尚未实现的需求**、已知卡点与用户硬约束。
-> 最后更新：2026-12-20（**v16.4.3 已交付**，见 §7.2l；仍然没做的两项见 §7.3）。
+> 最后更新：2026-12-20（**v16.4.4 已交付**，见 §7.2m；仍然没做的两项见 §7.3）。
 
 ---
 
@@ -422,6 +422,32 @@ node D:\StarCitizen\StarBox\app\frame.js transformation
   文档 `使用说明.md` §6.5/版本/未验证项、`README.md` §9、快速上手。
   仍未上手机真机；桥接进程需重启一次以加载 `server.js` 兜底改动。
 
+### 7.2m v16.4.4（versionCode 24）音效重做：SC 面板点击声 + 进度条充能音效
+
+- 用户需求：重做音效；给进度条加一个科幻音效；按钮音效重做成和星际公民里的点击面板音效一样。
+- 生成器：新增 `android/tools/gen_sfx.py`（纯 Python 标准库，无 numpy/ffmpeg），输出 48 kHz / 16-bit / 单声道 WAV：
+  - `android/res/raw/sfx_click.wav` 0.115 s / 11,084 B：噪声瞬态 + 790→540 Hz 空心「thock」+ 190 Hz 低频垫底
+    + 2.15/3.45 kHz 玻璃 tick + 980 Hz 短尾，tanh 软饱和，末尾 12 ms 淡出；峰值 0.86。
+  - `android/res/raw/sfx_progress.wav` 1.500 s / 144,044 B：165→780 Hz 指数扫频（基音+2/3 次谐波）、
+    1.4983 倍五度微颤泛音、6.5→28.5 Hz 加速脉冲调制、环调气声噪声随进度变亮；
+    1.37 s 起主音 35 ms 衰减退场，1318.5/1975.5 Hz 锁定提示 blip（40 ms 衰减）；峰值 0.82。
+  - 删除旧 `android/res/raw/sfx_click.mp3`（用户提供的 MP3）。
+- `SoundFx.java`：`clickId`/`progressId` 双采样载入 SoundPool（maxStreams 6）；`play()` 增益 0.42；
+  新增 `startProgress(rate)`（先停旧流、增益 0.50、rate 限幅 0.5–2.0）与 `stopProgress()`；
+  `release()` 同步清标志。
+- 进度条触发：
+  - `CockpitView.Listener` 新增 `onProgressSound(boolean start, float rate)`；`MainActivity` 转 `fx.startProgress/stopProgress`。
+  - 长按确认键（`b.hold`：自毁/弹射/雷达脉冲/触发扫描）ACTION_DOWN 起播 rate=1.0；ACTION_UP 未触发与 ACTION_CANCEL 停播；
+    满 1.5 s 自然播完不截断（音频时长 = HOLD_MS = 1500 ms）。
+  - 冷舰「一键启动」`fire(K_START)` 起播 rate = `HOLD_MS / BOOT_MS` = 1.1538，blip 落在启动环结尾；
+    `onDraw` 在 `t - bootStart >= BOOT_MS` 后停播并清 `bootProgressSfx`。
+- 校验：`PreviewActions` 增至 16 项断言全过（新增长按开始 1.0x、完成后不截断、提前松手停止且不触发、一键启动 1.15x），
+  `PreviewDrag` 12 项仍全过。
+- 构建：APK `16.4.4 / versionCode 24`，381,868 字节（372.9 KB），v2/v3 签名通过，`aapt2 dump badging` 核实版本，
+  SHA-256 `84d0dfb27ba95f95458cc32645a57452c7fddb4642b2369252720ddddbb48804`；
+  APK 内两个 WAV 与 `res/raw` 文件哈希一致。文档 `使用说明.md` §6.7/版本/未验证项、`README.md` §10、快速上手。
+  仍未上手机真机试听。
+
 ### 7.3 仍然没做
 1. **系统页右列三个自选键（切换舱门 / 端口全锁 / 端口全解）** —— 用户 2026-12-20 明确回复「**没让你删，别动**」。
    原始 v10 需求里写的是「不要」，但用户后来推翻了。**不要删，也不要重排系统页。**
@@ -445,7 +471,7 @@ node D:\StarCitizen\StarBox\app\frame.js transformation
 ### 仍然悬空、需要用户拍板的旧问题
 - 厂商主题色是近似值（没有官方色表）。
 - 护盾类型完全依赖遥测 `faces` 长度判断，没有硬编码船表；某些船若不上报 faces 就不画护盾弧。
-- 「一键启动」映射的是 `v_flightready`。
+- 「一键启动」自 v16.4.3 起映射 `v_power_set_on`（不可用时回退 `v_power_toggle` / `v_flightready`）。
 - 预瞄提前/滞后是单键循环切换。
 
 ## 8. 已知卡点 / 未验证

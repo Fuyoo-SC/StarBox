@@ -312,6 +312,12 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
     }
 
     @Override
+    public void onProgressSound(boolean start, float rate) {
+        if (fx == null) return;
+        if (start) fx.startProgress(rate); else fx.stopProgress();
+    }
+
+    @Override
     public void onInputRequested(String field, String current) {
         inputInternal = true;
         input.setText(current == null ? "" : current);

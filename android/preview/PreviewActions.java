@@ -36,11 +36,13 @@ public class PreviewActions {
         float cx = (r[0] + r[2]) / 2f, cy = (r[1] + r[3]) / 2f;
         v.onTouchEvent(new MotionEvent(MotionEvent.ACTION_DOWN, cx, cy));
         check("press arms the hold button", get(v, "holdBtn") != null);
+        check("hold press starts the charge-up sound at 1.0x", cap.pStarts == 1 && Math.abs(cap.pRate - 1f) < 1e-4f);
         set(v, "holdStart", System.currentTimeMillis() - 5000L);   // pretend 5 s elapsed
         invoke(v, "tickHold");
         check("self-destruct fires as tap (no hold_ms)", "v_self_destruct".equals(cap.tap) && cap.holds == 0);
         v.onTouchEvent(new MotionEvent(MotionEvent.ACTION_UP, cx, cy));
         check("releasing after fired sends nothing more", cap.taps == 1 && cap.holds == 0);
+        check("completed sweep is not cut short", cap.pStops == 0);
 
         // eject has the same tap-only problem (it sits on the weapons page)
         v.setPage(3);
@@ -51,6 +53,15 @@ public class PreviewActions {
         invoke(v, "tickHold");
         check("eject fires as tap (no hold_ms)", "v_eject".equals(cap.tap) && cap.holds == 0);
         v.onTouchEvent(new MotionEvent(MotionEvent.ACTION_UP, (er[0] + er[2]) / 2f, (er[1] + er[3]) / 2f));
+
+        // releasing a hold button early cancels the progress and stops the sweep
+        v.setPage(1);
+        Thread.sleep(320);
+        int tapsBefore = cap.taps, startsBefore = cap.pStarts;
+        v.onTouchEvent(new MotionEvent(MotionEvent.ACTION_DOWN, cx, cy));
+        v.onTouchEvent(new MotionEvent(MotionEvent.ACTION_UP, cx, cy));
+        check("early release stops the charge-up sound and sends nothing",
+                cap.pStarts == startsBefore + 1 && cap.pStops == 1 && cap.taps == tapsBefore);
 
         // --- 2. powered-down ship shows and accepts one-key start
         Snapshot cold = sample();
@@ -72,6 +83,8 @@ public class PreviewActions {
         s.onTouchEvent(new MotionEvent(MotionEvent.ACTION_DOWN, sx, sy));
         s.onTouchEvent(new MotionEvent(MotionEvent.ACTION_UP, sx, sy));
         check("cold ship: one-key start tappable and sends power set on", "v_power_set_on".equals(sc.tap) && sc.taps == 1);
+        check("one-key start plays the sweep sped up to the 1.3 s boot ring",
+                sc.pStarts == 1 && sc.pRate > 1.1f && sc.pRate < 1.2f);
 
         // stale reactor flag: power.powerplants still true but the main-power annunciator says OFF
         Snapshot stale = sample();
@@ -112,7 +125,8 @@ public class PreviewActions {
     // ---------------------------------------------------------------- helpers
     private static class Cap implements CockpitView.Listener {
         String tap = null, hold = null;
-        int holdMs = -1, taps = 0, holds = 0;
+        int holdMs = -1, taps = 0, holds = 0, pStarts = 0, pStops = 0;
+        float pRate = 0f;
         public void onFireAction(String action) { tap = action; taps++; }
         public void onFireActionHold(String action, int ms) { hold = action; holdMs = ms; holds++; }
         public void onRefreshActions() {}
@@ -122,6 +136,9 @@ public class PreviewActions {
         public void onFavoritesChanged(List<String> favorites) {}
         public void onSlotsChanged(String shipCsv, String playerCsv) {}
         public void onLanguageChanged(String code) {}
+        public void onProgressSound(boolean start, float rate) {
+            if (start) { pStarts++; pRate = rate; } else pStops++;
+        }
         public void onInputRequested(String field, String current) {}
         public void onLinkApply(String host, String passphrase, String token) {}
     }
