@@ -2,8 +2,6 @@
 
 把《星际公民》的遥测数据投到手机 / 平板上，做成一块可触控的实时 MFD 仪表盘：电脑跑桥接，手机用浏览器或 Android App 打开即可，无需 Stream Deck。
 
-![界面预览](preview.png)
-
 > **非官方粉丝工具。** 与 Roberts Space Industries（RSI）、Cloud Imperium Games（CIG）无关联，未获其背书。Star Citizen 与 StarDeck 是 CIG 的商标。本工具仅通过 CIG 官方公开的 Telemetry 接口读取数据、触发玩家本人主动发起的游戏动作：不读内存、不改游戏文件、不模拟输入。免费、无广告。代码以 MIT 协议开源（见 [`LICENSE`](LICENSE)）；飞船轮廓图运行时取自 FleetYards 图库并缓存在本机，不在仓库内。
 
 ## 功能
