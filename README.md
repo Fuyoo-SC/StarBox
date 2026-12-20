@@ -9,6 +9,10 @@
 
 把《星际公民》的实时遥测数据投到手机浏览器里，做成一块和参考照片同风格的便携 MFD 仪表盘（PC 端桥接 + 手机端网页，无需 Stream Deck）。
 
+> **GitHub 仓库：** <https://github.com/Fuyoo-SC/StarBox>
+> **下载成品（Android APK / 完整分发包）：** [Releases · v16.4.1](https://github.com/Fuyoo-SC/StarBox/releases/tag/v16.4.1)
+> 源码运行只需 Node.js 18+：`cd app && npm install && node server.js`（详见下方）。
+
 ## 快速使用
 
 1. 电脑上保持桥接服务运行（现在已在运行；以后重启电脑后双击 `start-mfd.bat`，或手动执行 `cd app && node server.js`）。
