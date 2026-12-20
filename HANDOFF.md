@@ -5,7 +5,7 @@
 > 不读内存、不改游戏文件、不注入进程、无宏无自动化；完全免费、无广告、无付费。
 >
 > 写给下一个接手的 AI / 开发者。本文包含：项目现状、架构、文件位置、构建与调试方法、已交付内容、**尚未实现的需求**、已知卡点与用户硬约束。
-> 最后更新：2026-12-20（**v16.4.2 已交付**，见 §7.2k；仍然没做的两项见 §7.3）。
+> 最后更新：2026-12-20（**v16.4.3 已交付**，见 §7.2l；仍然没做的两项见 §7.3）。
 
 ---
 
@@ -399,6 +399,28 @@ node D:\StarCitizen\StarBox\app\frame.js transformation
   APK 内 `res/raw/sfx_click.mp3` 与源文件哈希一致。未上手机真机试听。
 - 文档：`使用说明.md` §6.7 / 版本号 / 未验证项，`README.md` 顶部与 v16.4.2 小节，`0-先看这里-快速上手.txt`。
 - 发布：GitHub `Fuyoo-SC/StarBox` 推送 main，新增 tag/Release `v16.4.2`，附件 `StarBox.apk` 与重打的 `StarBox.zip`。
+
+### 7.2l v16.4.3（versionCode 23）自毁长按修复 + 断电冷舰一键启动
+
+- 用户反馈：①自毁长按无法正常自毁，显示「未执行」；②首次进入飞船默认电源全关，界面速度表应实时检测
+  主电源开关并正常显示「一键启动」。
+- 自毁根因：官方动作清单 `v_self_destruct` / `v_eject` 为 `holdable:false`，客户端却以
+  `onFireActionHold(id, 1500)` 下发 `holdMs`，游戏返回 `TRIGGER_GAME_ACTION_STATUS_HOLD_NOT_ALLOWED`。
+  修复：`CockpitView.apiHoldAction(id)` 只对 `v_invoke_ping` / `v_scanning_trigger_scan` 发 API hold；
+  其余（自毁、弹射）长按 1.5 s 只做本地防误触确认，到时按普通点击 `onFireAction(id)` 下发。
+  `server.js triggerAction()` 兜底：缓存里已知非 holdable 的动作自动丢弃 `holdMs`；若回包仍为
+  `HOLD_NOT_ALLOWED` 则以 0ms 重试一次（旧桥接进程需重启后生效）。
+- 主电源：`Snapshot.powerOn()` 改为 `hasPower ? (pwPwr && pwr告警≠OFF) : (pwr告警存在且≠OFF/UNSPECIFIED)`；
+  冷舰进入时 `powerplants` 残留 true 而 `annunciators.pwr = OFF` 也会判定为断电。`annEffective("pwr")` 同步。
+  能量页主电源键状态改用 `s.powerOn()`。
+- 一键启动：`rebuildHits()` 的 `K_START` 条件去掉 `snap.hasPower`（断电即绘制即可点）；
+  触发改为 `v_power_set_on`（不可用时 `v_power_toggle`，再退 `v_flightready`），不再用冷舰可能被拒的 `v_flightready`。
+- 校验：新增 `android/preview/PreviewActions.java`（12 项断言全过：自毁/弹射长按→点击、冷舰/残留/无 power 块
+  均可点启动、通电恢复速度表、pwr 告警一致）；`PreviewDrag` 12 项仍全过；截图 `preview/out/cold-start.png`。
+- 构建：APK `16.4.3 / versionCode 23`，230,246 字节（224.8 KB），v2/v3 签名通过，`aapt2 dump badging` 核实版本，
+  SHA-256 `bbe3aece1497a4d2dff2e6e919f406694a8e3fe8ac9acf354120c26cc0853fa0`；APK 内仍为 `res/raw/sfx_click.mp3`。
+  文档 `使用说明.md` §6.5/版本/未验证项、`README.md` §9、快速上手。
+  仍未上手机真机；桥接进程需重启一次以加载 `server.js` 兜底改动。
 
 ### 7.3 仍然没做
 1. **系统页右列三个自选键（切换舱门 / 端口全锁 / 端口全解）** —— 用户 2026-12-20 明确回复「**没让你删，别动**」。

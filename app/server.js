@@ -490,12 +490,22 @@ function loadActionsCache() {
 
 function triggerAction(actionName, holdMs, cb) {
   if (DEMO) { cb(null, { status: 'TRIGGER_GAME_ACTION_STATUS_OK', message: 'demo' }); return; }
+  let hm = Number(holdMs) || 0;
+  // hold_ms is only valid for actions the game marks holdable; a client long-press that is just a
+  // local hold-to-confirm (e.g. self-destruct / eject) arrives here as a tap instead
+  const meta = (state.actions || []).find((a) => a && a.actionName === actionName);
+  if (hm > 0 && meta && meta.holdable === false) hm = 0;
   const client = new TelemetryClient(gameEndpoint(), grpc.credentials.createInsecure());
   const req = { actionName };
-  if (holdMs) req.holdMs = Number(holdMs);
+  if (hm) req.holdMs = hm;
   client.triggerGameAction(req, authMeta(), { deadline: Date.now() + 4000 }, (err, res) => {
     try { client.close(); } catch (_) {}
     if (err) { cb(err); return; }
+    if (hm > 0 && res && String(res.status).indexOf('HOLD_NOT_ALLOWED') >= 0) {
+      // the game rejected hold_ms (list cache was stale / action not holdable): retry as a plain tap
+      triggerAction(actionName, 0, cb);
+      return;
+    }
     cb(null, res);
   });
 }

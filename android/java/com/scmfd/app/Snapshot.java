@@ -479,6 +479,16 @@ public class Snapshot {
     /** Effective annunciator state for a row: raw value if present, else derived from power state. */
     public String annEffective(String key) {
         String raw = annRaw(key);
+        if ("pwr".equals(key)) {
+            // keep the main-power row consistent with powerOn(): the annunciator can tell us the
+            // ship is powered down even while the reactor group flag still reads true
+            if (!raw.isEmpty() && !"ANNUNCIATOR_STATE_UNSPECIFIED".equals(raw)
+                    && !"ANNUNCIATOR_STATE_OFF".equals(raw)) return raw;
+            if (!hasPower && "ANNUNCIATOR_STATE_UNSPECIFIED".equals(raw)) {
+                return "ANNUNCIATOR_STATE_UNSPECIFIED";
+            }
+            return powerOn() ? "ANNUNCIATOR_STATE_NOMINAL" : "ANNUNCIATOR_STATE_OFF";
+        }
         Boolean pw = powerFlag(key);
         if (!raw.isEmpty() && !"ANNUNCIATOR_STATE_UNSPECIFIED".equals(raw)) {
             // The game keeps reporting ANNUNCIATOR_STATE_OFF for subsystems that are powered and fine
@@ -527,8 +537,17 @@ public class Snapshot {
         return locomotion != null && (locomotion.contains("ON_FOOT") || locomotion.contains("EVA"));
     }
 
-    /** Main power (powerplants) state. */
-    public boolean powerOn() { return hasPower && pwPwr; }
+    /**
+     * Main power state. The power-system annunciator ("pwr") follows the main power switch, while
+     * {@code vehicle.power.powerplants} is only the reactor group — a freshly entered ship can still
+     * report it stale, so an explicit OFF annunciator counts as powered down. When the frame has no
+     * power block at all, the annunciator alone decides.
+     */
+    public boolean powerOn() {
+        boolean annOff = "ANNUNCIATOR_STATE_OFF".equals(annPwr);
+        if (hasPower) return pwPwr && !annOff;
+        return !annPwr.isEmpty() && !"ANNUNCIATOR_STATE_UNSPECIFIED".equals(annPwr) && !annOff;
+    }
 
     /** Shield faces reported by the game: 1 = bubble, 2 = front/back, 4 = quadrant. */
     public int shieldFaceCount() { return shieldFaces == null ? 0 : shieldFaces.length; }

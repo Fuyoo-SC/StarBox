@@ -10,7 +10,7 @@
 把《星际公民》的实时遥测数据投到手机浏览器里，做成一块和参考照片同风格的便携 MFD 仪表盘（PC 端桥接 + 手机端网页，无需 Stream Deck）。
 
 > **GitHub 仓库：** <https://github.com/Fuyoo-SC/StarBox>
-> **下载成品（Android APK / 完整分发包）：** [Releases · v16.4.2](https://github.com/Fuyoo-SC/StarBox/releases/tag/v16.4.2)
+> **下载成品（Android APK / 完整分发包）：** [Releases · v16.4.3](https://github.com/Fuyoo-SC/StarBox/releases/tag/v16.4.3)
 > 源码运行只需 Node.js 18+：`cd app && npm install && node server.js`（详见下方）。
 
 ## 快速使用
@@ -24,7 +24,7 @@
 4. 做成手机 App 打开：页面已带 `manifest.webmanifest` + Service Worker + 应用图标（横屏、全屏）。在 Chrome 里点菜单 **⋮ → 添加到主屏幕 → 安装/创建快捷方式**，桌面会出现 "SC-MFD" 图标，点开即全屏仪表盘。注：手机 Chrome 只在 HTTPS/localhost 下才会弹出自动安装横幅和启用 Service Worker；经局域网 `http://192.168.x.x` 访问时用上述菜单手动添加即可，功能不受影响。
 5. 在游戏里**坐上飞船驾驶座**后，仪表盘会自动点亮；在舰内步行时会显示步行面板（表情、手电、头盔等）。
 
-> **原生 Android App（推荐）**：安装包在 [Releases · v16.4.2](https://github.com/Fuyoo-SC/StarBox/releases/tag/v16.4.2) 的 `StarBox.apk`；或下载 `StarBox.zip` 解压，内含 APK、桥接源码与全部文档（解压后直接双击 `start-mfd.bat` 即可，无需 `npm install`）。
+> **原生 Android App（推荐）**：安装包在 [Releases · v16.4.3](https://github.com/Fuyoo-SC/StarBox/releases/tag/v16.4.3) 的 `StarBox.apk`；或下载 `StarBox.zip` 解压，内含 APK、桥接源码与全部文档（解压后直接双击 `start-mfd.bat` 即可，无需 `npm install`）。
 > 直接 `git clone` 源码的话仓库里不含 APK：可以下载 Release 的 APK 放进项目根目录，然后手机浏览器打开 `http://<电脑IP>:8787/StarBox.apk` 下载安装（旧地址 `/app.apk` 同样可用）。
 > 面向使用者的完整说明见 [`使用说明.md`](使用说明.md)，最简步骤见 [`0-先看这里-快速上手.txt`](0-先看这里-快速上手.txt)。
 
@@ -87,7 +87,7 @@ StarBox/
 
 ## 手机 App（原生 Android APK，不是网页）
 
-- 安装包：`StarBox.apk`（包名 `com.scmfd.app`，当前 **v16.4.2 / versionCode 22**，minSdk 24（Android 7.0）/ targetSdk 34，约 225 KB）。从 [Releases](https://github.com/Fuyoo-SC/StarBox/releases/tag/v16.4.2) 下载，或解压 `StarBox.zip`；也可在桥接运行时用手机浏览器打开 `http://<电脑IP>:8787/StarBox.apk` 下载（需先把 APK 放到项目根目录，需允许"安装未知应用"）。
+- 安装包：`StarBox.apk`（包名 `com.scmfd.app`，当前 **v16.4.3 / versionCode 23**，minSdk 24（Android 7.0）/ targetSdk 34，约 225 KB）。从 [Releases](https://github.com/Fuyoo-SC/StarBox/releases/tag/v16.4.3) 下载，或解压 `StarBox.zip`；也可在桥接运行时用手机浏览器打开 `http://<电脑IP>:8787/StarBox.apk` 下载（需先把 APK 放到项目根目录，需允许"安装未知应用"）。
 - 源码：`android\java\com\scmfd\app\`（纯 Java + Canvas 自绘，无第三方库、无 WebView）：
   `MainActivity`（全屏沉浸、横屏、常亮、编排工具条）、`MfdView`（绘制 + 触摸/拖拽/缩放/布局存取）、`Widgets`（22 个模块的绘制与默认布局）、`Snapshot`（遥测帧解析）、`TelemetryClient`（SSE + 触发动作）、`ShipImages`（舰船轮廓下载/缓存/回退剪影）。
 - 构建：需要 **JDK 17 + Android SDK（platform-34、build-tools 34）**，执行 `powershell -ExecutionPolicy Bypass -File android\build.ps1` 即可重新出包（aapt2 → javac → d8 → zipalign → apksigner）。脚本按 `SC_JDK` / `JAVA_HOME` 找 JDK，按 `ANDROID_HOME` / `ANDROID_SDK_ROOT` 找 SDK；签名密钥可用 `SC_KEYSTORE` 指定，找不到时会用 keytool 自动生成 `android/scmfd-release.keystore`（已在 `.gitignore`，仅本地自签用途）。产物在 `android/out/StarBox.apk` 并自动复制到项目根目录。
@@ -629,3 +629,22 @@ CIG 于 2026-12-18 随 Telemetry / StarDeck 一并发布了 **Star Citizen Devel
 - APK `16.4.2 / versionCode 22`，230,246 字节（224.8 KB），v2/v3 签名通过，SHA-256
   `84b84afaee9a513271407885e25febd077f0fb92516a781f25afe58ab6897271`；`aapt2 dump badging` 已核实版本，
   APK 内 `res/raw/sfx_click.mp3` 与源文件哈希一致。点击音效仍未上手机真机试听。
+
+### 9. 自毁长按修复 + 断电冷舰一键启动（v16.4.3，versionCode 23）
+
+- **自毁/弹射长按“未执行”修复**：官方动作清单中 `v_self_destruct`、`v_eject` 为 `holdable: false`
+  （不接受 `hold_ms`），此前长按满 1.5 s 下发 `holdMs` 被返回 `HOLD_NOT_ALLOWED`。
+  现在这两种键的长按只是**客户端本地防误触确认**，到时按普通点击（不带 `holdMs`）下发；
+  仅 `v_invoke_ping` / `v_scanning_trigger_scan`（真正 holdable 的动作）继续使用 API 长按。
+  `server.js` 额外兜底：已知非 holdable 的动作自动丢弃 `holdMs`，若游戏仍返回 `HOLD_NOT_ALLOWED` 自动按普通点击重试一次。
+- **主电源实时检测**：`Snapshot.powerOn()` 同时参考主电源告警 `annunciators.pwr` 与 `power.powerplants`：
+  告警明确为 `OFF` 时一律视为断电（冷舰刚进船时 `powerplants` 可能残留为 true）；无 `power` 块时由告警兜底。
+  能量页主电源键、状态面板的“电力”行同步这一判定。
+- **冷舰显示并可按「一键启动」**：速度表位置在 `!powerOn()` 时始终绘制「一键启动」，
+  点击热区不再要求 `hasPower`；按下后下发真正的主电源开启指令 `v_power_set_on`（不可用时回退
+  `v_power_toggle`），不再依赖冷舰上可能被拒绝的 `v_flightready`。
+- 预览自检：新增 `PreviewActions.java`，12 项断言全过（自毁/弹射长按按点击下发、冷舰/残留 true/无 power 块
+  均显示且可点一键启动、通电后恢复速度表、`annEffective("pwr")` 一致）；截图 `cold-start.png`。
+- APK `16.4.3 / versionCode 23`，230,246 字节（224.8 KB），v2/v3 签名通过，SHA-256
+  `bbe3aece1497a4d2dff2e6e919f406694a8e3fe8ac9acf354120c26cc0853fa0`；`aapt2 dump badging` 已核实版本。
+  详见 HANDOFF §7.2l。

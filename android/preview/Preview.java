@@ -269,6 +269,9 @@ public class Preview {
         // v16.4.1: emote drag / favourite toggle on the health box (screenshots + touch checks)
         PreviewDrag.run(w, h, dir);
 
+        // v16.4.3: self-destruct hold-to-confirm fires a tap; cold ship shows / accepts one-key start
+        PreviewActions.run(w, h, dir);
+
         // real link loss (telemetry stream gone) — the only case that shows 已断开连接
         Snapshot lost = sample();
         lost.bridgeStatus = "offline";

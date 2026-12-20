@@ -1567,7 +1567,9 @@ public class CockpitView extends View {
         for (Btn b : sideL.get(page)) if (!b.empty) hits.add(new Hit(b.id, b.r[0], b.r[1], b.r[2], b.r[3]));
         for (Btn b : sideR.get(page)) if (!b.empty) hits.add(new Hit(b.id, b.r[0], b.r[1], b.r[2], b.r[3]));
         hits.add(new Hit(K_MODE, modeR[0], modeR[1], modeR[2], modeR[3]));
-        if (snap != null && snap.hasPower && !snap.powerOn()) {
+        // the start button is drawn whenever main power is off, even before a power block arrives:
+        // it must stay tappable in that state too
+        if (snap != null && !snap.powerOn()) {
             hits.add(new Hit(K_START, speedoR[0], speedoR[1], speedoR[2], speedoR[3]));
         }
         hits.add(new Hit(atc.id, atcR[0], atcR[1], atcR[2], atcR[3]));
@@ -3153,7 +3155,8 @@ public class CockpitView extends View {
                     } else b.value = "—";
                     break;
                 }
-                case "v_power_toggle": setPower(b, hasP, hasP && s.pwPwr); break;
+                case "v_power_toggle":
+                    setPower(b, hasV && (s.hasPower || !s.annPwr.isEmpty()), hasV && s.powerOn()); break;
                 case "v_power_toggle_weapons": setPower(b, hasP, hasP && s.pwWpn); break;
                 case "v_power_toggle_thrusters": setPower(b, hasP, hasP && s.pwThr); break;
                 case "v_power_toggle_shields": setPower(b, hasP, hasP && s.pwShld); break;
@@ -3559,8 +3562,13 @@ public class CockpitView extends View {
             haptic(20);
             bootStart = now();
             if (listener != null) {
-                boolean fr = avail == null || avail.contains("v_flightready");
-                listener.onFireAction(fr ? "v_flightready" : "v_power_set_on");
+                // main power is off here: a cold ship needs the power command first, v_flightready
+                // only arms flight systems and can be rejected while the main switch is still off
+                String act;
+                if (avail == null || avail.contains("v_power_set_on")) act = "v_power_set_on";
+                else if (avail.contains("v_power_toggle")) act = "v_power_toggle";
+                else act = "v_flightready";
+                listener.onFireAction(act);
             }
             rebuildHits();
             invalidate();
@@ -3689,6 +3697,12 @@ public class CockpitView extends View {
         return xformLocal;
     }
 
+    private static boolean apiHoldAction(String id) {
+        // only these are listed as holdable by the telemetry API; the other hold keys (self-destruct,
+        // eject) are local hold-to-confirm gestures and must be fired as a plain tap on release
+        return "v_invoke_ping".equals(id) || "v_scanning_trigger_scan".equals(id);
+    }
+
     /** Called from onDraw so the long-press progress bar animates. */
     private void tickHold() {
         if (holdBtn == null) return;
@@ -3697,7 +3711,10 @@ public class CockpitView extends View {
         if (p >= 1f && !holdFired) {
             holdFired = true;
             haptic(28);
-            if (listener != null) listener.onFireActionHold(holdBtn.id, (int) HOLD_MS);
+            if (listener != null) {
+                if (apiHoldAction(holdBtn.id)) listener.onFireActionHold(holdBtn.id, (int) HOLD_MS);
+                else listener.onFireAction(holdBtn.id);
+            }
         }
     }
 }
