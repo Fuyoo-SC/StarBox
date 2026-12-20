@@ -1,12 +1,15 @@
 # Renders the real CockpitView drawing code on the desktop (Java2D shim) so the layout can be checked
-# without a phone.  Usage:  & 'D:\StarCitizen\StarBox\android\preview\preview.ps1' [width] [outDir]
-param([int]$Width = 2000, [string]$Out = 'D:\StarCitizen\StarBox\android\preview\out')
+# without a phone.  Usage:  powershell -ExecutionPolicy Bypass -File android\preview\preview.ps1 [-Width 2000] [-Out <dir>]
+param([int]$Width = 2000, [string]$Out = '')
 
 $ErrorActionPreference = 'Stop'
-$JDK = 'D:\AndroidDev\jdk17\jdk-17.0.21.1+2'
-$root = 'D:\StarCitizen\StarBox\android'
-$pv = Join-Path $root 'preview'
+$pv = Split-Path -Parent $MyInvocation.MyCommand.Path
+$root = Split-Path -Parent $pv
+if (-not $Out) { $Out = Join-Path $pv 'out' }
 $build = Join-Path $pv 'build'
+$candJdk = @($env:SC_JDK, $env:JAVA_HOME, 'D:\AndroidDev\jdk17\jdk-17.0.21.1+2') | Where-Object { $_ -and (Test-Path (Join-Path $_ 'bin\javac.exe')) }
+$JDK = ($candJdk | Select-Object -First 1)
+if (-not $JDK) { throw 'JDK 17 not found. Set JAVA_HOME or SC_JDK.' }
 
 if (Test-Path $build) { Remove-Item $build -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $build | Out-Null

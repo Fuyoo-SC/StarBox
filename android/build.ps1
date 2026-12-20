@@ -1,18 +1,33 @@
-# Builds the native SC-MFD Android APK using only the Android SDK command line tools + JDK 17.
-# Usage:  powershell -ExecutionPolicy Bypass -File D:\StarCitizen\Deck\android\build.ps1
+# Builds the native StarBox Android APK (pure Java + Canvas) using only the Android SDK
+# command line tools + JDK 17.  Usage:  powershell -ExecutionPolicy Bypass -File android\build.ps1
+#
+# Toolchain discovery (first match wins):
+#   JDK  : $env:SC_JDK, $env:JAVA_HOME, D:\AndroidDev\jdk17\jdk-17.0.21.1+2
+#   SDK  : $env:ANDROID_HOME, $env:ANDROID_SDK_ROOT, D:\AndroidDev\sdk, %LOCALAPPDATA%\Android\Sdk
+#   Key  : $env:SC_KEYSTORE, D:\AndroidDev\scmfd-release.keystore, android\scmfd-release.keystore
+# A missing keystore is generated on the fly with keytool (same throwaway password, local signing only).
 $ErrorActionPreference = 'Stop'
 
-$JDK = 'D:\AndroidDev\jdk17\jdk-17.0.21.1+2'
-$SDK = 'D:\AndroidDev\sdk'
-$BT = Join-Path $SDK 'build-tools-34'
-$ANDROID_JAR = Join-Path $SDK 'android-34\android.jar'
 $PROJ = Split-Path -Parent $MyInvocation.MyCommand.Path
+
+$candJdk = @($env:SC_JDK, $env:JAVA_HOME, 'D:\AndroidDev\jdk17\jdk-17.0.21.1+2') | Where-Object { $_ -and (Test-Path (Join-Path $_ 'bin\javac.exe')) }
+$JDK = ($candJdk | Select-Object -First 1)
+if (-not $JDK) { throw 'JDK 17 not found. Install JDK 17 and set JAVA_HOME (or SC_JDK) to its folder.' }
+
+$candSdk = @($env:SC_SDK, $env:ANDROID_HOME, $env:ANDROID_SDK_ROOT, 'D:\AndroidDev\sdk', (Join-Path $env:LOCALAPPDATA 'Android\Sdk')) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -Unique
+$SDK = $null; $ANDROID_JAR = $null; $BT = $null
+foreach ($s in $candSdk) {
+    # standard SDK layout (platforms\android-34 + build-tools\34.0.0) or a flattened portable layout
+    $jar = @((Join-Path $s 'platforms\android-34\android.jar'), (Join-Path $s 'android-34\android.jar')) | Where-Object { Test-Path $_ } | Select-Object -First 1
+    $bt = @((Join-Path $s 'build-tools\34.0.0'), (Join-Path $s 'build-tools-34')) | Where-Object { Test-Path (Join-Path $_ 'aapt2.exe') } | Select-Object -First 1
+    if ($jar -and $bt) { $SDK = $s; $ANDROID_JAR = $jar; $BT = $bt; break }
+}
+if (-not $SDK) { throw 'Android SDK (platform-34 + build-tools 34) not found. Install "platforms;android-34" and "build-tools;34.0.0" via sdkmanager and set ANDROID_HOME (or ANDROID_SDK_ROOT / SC_SDK).' }
+
 $BUILD = Join-Path $PROJ 'build'
 $OUT = Join-Path $PROJ 'out'
-$KS = 'D:\AndroidDev\scmfd-release.keystore'
-
-if (-not (Test-Path $ANDROID_JAR)) { throw "android.jar not found: $ANDROID_JAR" }
-if (-not (Test-Path "$JDK\bin\javac.exe")) { throw "JDK not found: $JDK" }
+$localKs = Join-Path $PROJ 'scmfd-release.keystore'
+$KS = if ($env:SC_KEYSTORE) { $env:SC_KEYSTORE } elseif (Test-Path 'D:\AndroidDev\scmfd-release.keystore') { 'D:\AndroidDev\scmfd-release.keystore' } else { $localKs }
 
 if (Test-Path $BUILD) { Remove-Item $BUILD -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $BUILD, $OUT | Out-Null

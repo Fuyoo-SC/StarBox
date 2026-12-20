@@ -36,8 +36,17 @@ const PORT = Number(process.env.PORT || (DEMO ? 8788 : 8787));
 const GAME_ENDPOINT = process.env.SC_TELEMETRY_HOST || '127.0.0.1:2942';
 const PROTO_DIR = path.join(__dirname, '..', 'proto');
 const PUBLIC_DIR = path.join(__dirname, 'public');
-const ATTRIBUTES_XML = process.env.SC_ATTRIBUTES ||
-  'D:\\StarCitizen\\StarCitizen\\LIVE\\user\\client\\0\\Profiles\\default\\attributes.xml';
+const ATTRIBUTES_XML = process.env.SC_ATTRIBUTES || '';
+// The game profile can live in several places depending on where the RSI launcher installed the
+// game; check the usual locations in order. SC_ATTRIBUTES overrides everything.
+const ATTRIBUTES_CANDIDATES = [
+  ATTRIBUTES_XML,
+  'D:\\StarCitizen\\StarCitizen\\LIVE\\user\\client\\0\\Profiles\\default\\attributes.xml',
+  (process.env.ProgramFiles || 'C:\\Program Files') + '\\Roberts Space Industries\\StarCitizen\\LIVE\\user\\client\\0\\Profiles\\default\\attributes.xml',
+  'C:\\Roberts Space Industries\\StarCitizen\\LIVE\\user\\client\\0\\Profiles\\default\\attributes.xml',
+  'D:\\Roberts Space Industries\\StarCitizen\\LIVE\\user\\client\\0\\Profiles\\default\\attributes.xml',
+  'E:\\Roberts Space Industries\\StarCitizen\\LIVE\\user\\client\\0\\Profiles\\default\\attributes.xml',
+].filter(Boolean);
 
 // ---------------------------------------------------------------------------
 // gRPC client
@@ -54,11 +63,13 @@ const proto = grpc.loadPackageDefinition(packageDef).sc.game.telemetry.v1;
 const TelemetryClient = proto.GameTelemetryService;
 
 function readPassphraseFromProfile() {
-  try {
-    const xml = fs.readFileSync(ATTRIBUTES_XML, 'utf8');
-    const m = xml.match(/name="GameTelemetryPassphrase"\s+value="([^"]*)"/);
-    if (m && m[1]) return m[1];
-  } catch (_) { /* ignore, fall back */ }
+  for (const file of ATTRIBUTES_CANDIDATES) {
+    try {
+      const xml = fs.readFileSync(file, 'utf8');
+      const m = xml.match(/name="GameTelemetryPassphrase"\s+value="([^"]*)"/);
+      if (m && m[1]) return m[1];
+    } catch (_) { /* try the next location */ }
+  }
   return '';
 }
 // Runtime overrides set from the phone app ("telemetry interface" page): another player can point
@@ -741,6 +752,7 @@ server.listen(PORT, '0.0.0.0', () => {
   if (!DEMO && !getPassphrase()) {
     console.log('[sc-mfd] 警告：没有找到游戏遥测口令。请在游戏里打开 Game Telemetry，');
     console.log('[sc-mfd]       或用 SC_PASSPHRASE=... node server.js 手动指定。');
+    console.log('[sc-mfd]       游戏不在默认目录时，可用 SC_ATTRIBUTES=<attributes.xml 完整路径> 指定配置文件。');
   }
   console.log('[sc-mfd] 非官方工具 · 与 RSI / CIG 无关 · Unofficial fan tool, not affiliated with RSI or CIG');
   console.log('');

@@ -15,19 +15,18 @@
 
 ## 快速使用
 
-1. 电脑上保持桥接服务运行（现在已在运行；以后重启电脑后双击 `start-mfd.bat`，或手动执行 `cd app && node server.js`）。
-   窗口里会打印一个 **6 位配对码**，手机第一次连接时需要它（保存在 `app\.pairing`，重启不变）。
-2. 打开《星际公民》，确认 **选项 → 通讯 / FOIP / VR 与头部追踪** 中 `Game Telemetry`、`Game Telemetry Actions`、`Game Telemetry Debug Info` 均为"是"（桥接会自动从游戏配置读取口令，代码里不保存任何口令）。
-3. 手机连电脑热点（或与电脑同一 Wi-Fi），**横屏**打开浏览器访问：
-   - 连电脑热点：`http://192.168.137.1:8787/`
-   - 同一 Wi-Fi：`http://192.168.31.13:8787/`
-     首次打开会提示输入配对码。
-4. 做成手机 App 打开：页面已带 `manifest.webmanifest` + Service Worker + 应用图标（横屏、全屏）。在 Chrome 里点菜单 **⋮ → 添加到主屏幕 → 安装/创建快捷方式**，桌面会出现 "SC-MFD" 图标，点开即全屏仪表盘。注：手机 Chrome 只在 HTTPS/localhost 下才会弹出自动安装横幅和启用 Service Worker；经局域网 `http://192.168.x.x` 访问时用上述菜单手动添加即可，功能不受影响。
-5. 在游戏里**坐上飞船驾驶座**后，仪表盘会自动点亮；在舰内步行时会显示"未在驾驶座 · 上船就座后显示飞船仪表"。
+**准备**：Windows 10/11 + Node.js 18 及以上（仅电脑端桥接需要，给出 Node.js 安装包：<https://nodejs.org/zh-cn>）；Android 7.0+ 手机（原生 App），或直接用手机浏览器。游戏《星际公民》需按第 2 步打开官方 Telemetry。
 
-> **原生安卓 App**：安装包是项目根目录的 `StarBox.apk`（`android\build.ps1` 签名后自动复制到根目录）。
-> 手机浏览器打开 `http://<电脑IP>:8787/StarBox.apk`（旧地址 `/app.apk` 同样可用）即可下载安装。
-> 面向使用者的完整说明见 [`使用说明.md`](使用说明.md)。
+1. **启动电脑端桥接**：双击 `start-mfd.bat`（或 `一键桥接.bat`），保持黑窗口开着；也可以命令行 `cd app && npm install && node server.js` 运行（macOS / Linux 同样适用）。
+   首次运行会自动安装依赖；窗口会打印 **6 位配对码**和本机局域网地址（配对码首次启动自动生成，保存在 `app/.pairing`，重启不变）。
+2. 打开《星际公民》→ **选项 → 通讯 / FOIP / VR 与头部追踪**，把 `Game Telemetry`、`Game Telemetry Actions`、`Game Telemetry Debug Info` 三项全设为"是"。桥接会自动从游戏配置 `attributes.xml` 读取口令（默认安装位置都能自动找到）；如果游戏装在非默认目录或提示找不到口令，用 `SC_ATTRIBUTES=<attributes.xml 完整路径>` 或 `SC_PASSPHRASE=<口令>` 环境变量指定即可。
+3. 手机连电脑的**同一 Wi-Fi**（或电脑热点），**横屏**打开桥接窗口 "LAN:" 行给出的地址（形如 `http://192.168.x.x:8787/`；连电脑热点一般是 `http://192.168.137.1:8787/`）。首次打开会提示输入配对码。连不上时，先确认 Windows 防火墙放行了 Node.js（首次启动弹出提示时勾选「专用网络」允许即可，或放行 TCP 8787）。
+4. 做成手机 App 打开：页面已带 `manifest.webmanifest` + Service Worker + 应用图标（横屏、全屏）。在 Chrome 里点菜单 **⋮ → 添加到主屏幕 → 安装/创建快捷方式**，桌面会出现 "SC-MFD" 图标，点开即全屏仪表盘。注：手机 Chrome 只在 HTTPS/localhost 下才会弹出自动安装横幅和启用 Service Worker；经局域网 `http://192.168.x.x` 访问时用上述菜单手动添加即可，功能不受影响。
+5. 在游戏里**坐上飞船驾驶座**后，仪表盘会自动点亮；在舰内步行时会显示步行面板（表情、手电、头盔等）。
+
+> **原生 Android App（推荐）**：安装包在 [Releases · v16.4.1](https://github.com/Fuyoo-SC/StarBox/releases/tag/v16.4.1) 的 `StarBox.apk`；或下载 `StarBox.zip` 解压，内含 APK、桥接源码与全部文档（解压后直接双击 `start-mfd.bat` 即可，无需 `npm install`）。
+> 直接 `git clone` 源码的话仓库里不含 APK：可以下载 Release 的 APK 放进项目根目录，然后手机浏览器打开 `http://<电脑IP>:8787/StarBox.apk` 下载安装（旧地址 `/app.apk` 同样可用）。
+> 面向使用者的完整说明见 [`使用说明.md`](使用说明.md)，最简步骤见 [`0-先看这里-快速上手.txt`](0-先看这里-快速上手.txt)。
 
 ## 界面显示内容（对照参考照片）
 
@@ -52,23 +51,29 @@
 ## 目录结构
 
 ```
-D:\StarCitizen\StarBox\
-├─ start-mfd.bat          双击启动桥接（自动打开 server.js）
+StarBox/
+├─ start-mfd.bat / 一键桥接.bat   双击启动桥接（Windows）
 ├─ preview.png            仪表盘界面预览（演示数据）
-├─ proto\                 官方 Star Citizen SDK 5.0.4 的遥测 proto（api.proto / types.proto）
-└─ app\
-   ├─ server.js           Node 桥接：gRPC→SSE，含触发动作代理、自动重连、自动读取口令
-   ├─ public\             手机端网页（index.html / style.css / app.js）
-   ├─ demo-frame.json     演示数据（--demo 预览用）
-   ├─ probe.js / actions.js  调试脚本：验证遥测流 / 列出可触发动作
-   └─ node_modules\       @grpc/grpc-js、@grpc/proto-loader
+├─ proto/                 官方 Star Citizen SDK 5.0.4 的遥测 proto（api.proto / types.proto）
+├─ app/                   Node.js 桥接 + 手机网页
+│  ├─ server.js           gRPC→SSE，配对鉴权、触发动作代理、自动重连、自动读取口令
+│  ├─ public/             手机端网页（index.html / style.css / app.js / sw.js）
+│  ├─ ship-index.json     256 款舰船索引（FleetYards 图库）
+│  ├─ probe.js / probe2.js / actions.js / frame.js / game-auth.js   调试脚本
+│  └─ package.json        依赖：@grpc/grpc-js、@grpc/proto-loader
+├─ android/               原生 Android 客户端（纯 Java + Canvas，无第三方库）
+│  ├─ java/com/scmfd/app/ 客户端源码（MainActivity / CockpitView / Lang …）
+│  ├─ lang/ res/          15 种语言词表（gen.js 生成 Lang.java）与资源
+│  ├─ build.ps1           构建签名 APK（JDK 17 + Android SDK 34）
+│  └─ preview/            桌面渲染预览 + 交互自检（Java2D shim，无需模拟器）
+└─ 使用说明.md / README.md / HANDOFF.md / 0-先看这里-快速上手.txt
 ```
 
 ## 技术要点
 
 - 数据源：CIG 官方 **Star Citizen SDK 5.0.4 Telemetry API**（gRPC，`127.0.0.1:2942`，metadata `authorization: Bearer <passphrase>`），三接口 `TelemetryStream`（20Hz）、`ListTriggerableActions`、`TriggerGameAction`。
 - 口令自动从 `D:\StarCitizen\StarCitizen\LIVE\user\client\0\Profiles\default\attributes.xml` 的 `GameTelemetryPassphrase` 读取，改口令后无需改代码；也可用环境变量 `SC_PASSPHRASE` 覆盖。**口令不写进代码或文档**，读不到时桥接会在启动日志里警告。
-- 桥接监听 `0.0.0.0:8787`（HTTP + SSE），Windows 防火墙已放行 `TCP 8787`（仅本地子网，规则名 `SC-MFD Phone Dashboard (TCP 8787)`）。
+- 桥接监听 `0.0.0.0:8787`（HTTP + SSE），Windows 防火墙需放行 `TCP 8787`（首次启动弹窗勾选「专用网络」即可；手机打不开页面时优先排查这里和是否同 Wi-Fi）。
 - **配对码鉴权**：桥接首次启动生成 6 位数字配对码，存在 `app\.pairing`（已进 `.gitignore`），并打印在控制台。
   `/events`、`/api/actions`、`/api/trigger`、`/api/session`、`/api/ship-info`、`/api/ship-image` 全部要求
   `X-MFD-Token: <配对码>` 请求头（SSE 用 `?token=`）；未配对的设备只会拿到 `/api/status` 的最小发现信息
@@ -82,10 +87,10 @@ D:\StarCitizen\StarBox\
 
 ## 手机 App（原生 Android APK，不是网页）
 
-- 安装包：`android\out\SC-MFD.apk`（包名 `com.scmfd.app`，版本 2.0.0，minSdk 24 / targetSdk 34，约 57 KB）。手机连电脑热点后，浏览器打开 `http://192.168.137.1:8787/app.apk` 下载安装（需允许“安装未知应用”）。
+- 安装包：`StarBox.apk`（包名 `com.scmfd.app`，当前 **v16.4.1 / versionCode 21**，minSdk 24（Android 7.0）/ targetSdk 34，约 225 KB）。从 [Releases](https://github.com/Fuyoo-SC/StarBox/releases/tag/v16.4.1) 下载，或解压 `StarBox.zip`；也可在桥接运行时用手机浏览器打开 `http://<电脑IP>:8787/StarBox.apk` 下载（需先把 APK 放到项目根目录，需允许"安装未知应用"）。
 - 源码：`android\java\com\scmfd\app\`（纯 Java + Canvas 自绘，无第三方库、无 WebView）：
   `MainActivity`（全屏沉浸、横屏、常亮、编排工具条）、`MfdView`（绘制 + 触摸/拖拽/缩放/布局存取）、`Widgets`（22 个模块的绘制与默认布局）、`Snapshot`（遥测帧解析）、`TelemetryClient`（SSE + 触发动作）、`ShipImages`（舰船轮廓下载/缓存/回退剪影）。
-- 构建：`D:\AndroidDev` 下有 JDK 17 与 Android SDK（platform-34、build-tools 34），执行 `& D:\StarCitizen\StarBox\android\build.ps1` 即可重新出包（aapt2 → javac → d8 → zipalign → apksigner，签名密钥 `D:\AndroidDev\scmfd-release.keystore`）。
+- 构建：需要 **JDK 17 + Android SDK（platform-34、build-tools 34）**，执行 `powershell -ExecutionPolicy Bypass -File android\build.ps1` 即可重新出包（aapt2 → javac → d8 → zipalign → apksigner）。脚本按 `SC_JDK` / `JAVA_HOME` 找 JDK，按 `ANDROID_HOME` / `ANDROID_SDK_ROOT` 找 SDK；签名密钥可用 `SC_KEYSTORE` 指定，找不到时会用 keytool 自动生成 `android/scmfd-release.keystore`（已在 `.gitignore`，仅本地自签用途）。产物在 `android/out/StarBox.apk` 并自动复制到项目根目录。
 - 模块（均可在编排模式里移动 / 改大小 / 换色 / 隐藏 / 增删）：飞船视图（当前座驾真实俯视轮廓）、电力分配面板、连接状态、系统状态、飞行模式、量子航行、燃料、告警、合约通告、速度表、反制措施、武器、护盾条、船体条、推力储备、控制按钮（耦合/起落架/巡航/垂直起降/SCM）、高度、G 力、航向、垂直速度、位置管辖、性能统计、UTC 时钟。
 - 默认不再显示护盾条与船体条（可在“模块”里重新勾选显示）；飞船视图移除了护盾环，只保留实时飞船轮廓。
 - **电力分配面板**：仿驾驶座电力 MFD —— 左侧三角为 武器 / 引擎 / 护盾，实时显示在线/离线，**点击节点即可开关**（调用 `v_power_toggle_weapons / _thrusters / _shields`，已实测游戏内生效）；右侧为本舰其他系统实时状态（发电机、冷却器、生命维持、重力发生器、传感器、护盾发射器，来自 `vehicle.power` 的 9 组布尔值）。官方遥测不提供三路电力“分配比例/百分比”，除武器/引擎/护盾/主电源外也没有其它组件的开关动作，所以这些行只显示实时状态、不可点。

@@ -25,6 +25,9 @@ StarBox.apk
 # 工作区记忆（本地笔记，不随项目分发）
 .workbuddy/
 
+# 本地签名密钥
+*.keystore
+
 # 系统 / 编辑器
 .DS_Store
 Thumbs.db
