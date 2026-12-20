@@ -86,7 +86,7 @@ public class Snapshot {
 
     // weapons
     public boolean hasWeapons = false;
-    public int wpnReady = 0, wpnTotal = 0;
+    public int wpnReady = 0, wpnTotal = 0, wpnPowered = 0;
     public boolean hasDecoy = false, hasNoise = false;
     public int decoy = 0, noise = 0;
     public String wpnPreset = "";
@@ -318,7 +318,9 @@ public class Snapshot {
                 int presetCount = 0;
                 for (int i = 0; i < wa.length(); i++) {
                     JSONObject o = wa.optJSONObject(i);
-                    if (o != null && o.optBoolean("containedInPreset", false)) presetCount++;
+                    if (o == null) continue;
+                    if (o.optBoolean("containedInPreset", false)) presetCount++;
+                    if (o.optBoolean("isPowered", false)) s.wpnPowered++;
                 }
                 for (int i = 0; i < wa.length(); i++) {
                     JSONObject o = wa.optJSONObject(i);
@@ -481,12 +483,10 @@ public class Snapshot {
         String raw = annRaw(key);
         if ("pwr".equals(key)) {
             // keep the main-power row consistent with powerOn(): the annunciator can tell us the
-            // ship is powered down even while the reactor group flag still reads true
-            if (!raw.isEmpty() && !"ANNUNCIATOR_STATE_UNSPECIFIED".equals(raw)
-                    && !"ANNUNCIATOR_STATE_OFF".equals(raw)) return raw;
-            if (!hasPower && "ANNUNCIATOR_STATE_UNSPECIFIED".equals(raw)) {
-                return "ANNUNCIATOR_STATE_UNSPECIFIED";
-            }
+            // ship is powered down even while the reactor group flag still reads true, but a
+            // NOMINAL lamp on a frame without any power block is not proof of main power
+            if ("ANNUNCIATOR_STATE_OFF".equals(raw)) return "ANNUNCIATOR_STATE_OFF";
+            if (!raw.isEmpty() && !"ANNUNCIATOR_STATE_UNSPECIFIED".equals(raw) && powerOn()) return raw;
             return powerOn() ? "ANNUNCIATOR_STATE_NOMINAL" : "ANNUNCIATOR_STATE_OFF";
         }
         Boolean pw = powerFlag(key);
@@ -544,9 +544,40 @@ public class Snapshot {
      * power block at all, the annunciator alone decides.
      */
     public boolean powerOn() {
-        boolean annOff = "ANNUNCIATOR_STATE_OFF".equals(annPwr);
-        if (hasPower) return pwPwr && !annOff;
-        return !annPwr.isEmpty() && !"ANNUNCIATOR_STATE_UNSPECIFIED".equals(annPwr) && !annOff;
+        // an explicit OFF annunciator always wins (a stale reactor flag can survive a power-down)
+        if ("ANNUNCIATOR_STATE_OFF".equals(annPwr)) return false;
+        if (hasPower) {
+            int g = powerGroupCount();
+            if (g == 0) return false;                     // every group reported off
+            // reactor + another system live (or just several systems live) = definitely powered
+            if (g >= 2) return true;
+            // only one group flag is on: trust it only when other telemetry proves the ship is running
+            return powerCorroborated();
+        }
+        // No power block yet. A freshly boarded, powered-down ship can omit it while the warning
+        // panel still reports "no fault" (NOMINAL) or nothing at all — that is not a power switch.
+        // Without a power block only live evidence of a running ship counts as powered on.
+        return powerCorroborated();
+    }
+
+    /** Number of the nine vehicle power groups currently reported on. */
+    public int powerGroupCount() {
+        int g = 0;
+        if (pwPwr) g++; if (pwWpn) g++; if (pwThr) g++; if (pwShld) g++; if (pwCool) g++;
+        if (pwRadr) g++; if (pwLife) g++; if (pwGrav) g++; if (pwEmit) g++;
+        return g;
+    }
+
+    /**
+     * Independent evidence that the ship is powered and alive: a weapon actually powered / ready
+     * to fire, shields holding a charge, or the ship moving. HUD preferences and IFCS toggles are
+     * deliberately ignored — they can persist on a freshly boarded, still cold ship.
+     */
+    private boolean powerCorroborated() {
+        if (hasWeapons && (wpnPowered > 0 || wpnReady > 0)) return true;
+        if (hasShield && shieldLevel > 0.001f) return true;
+        if (hasSpeed && speed > 0.5f) return true;
+        return false;
     }
 
     /** Shield faces reported by the game: 1 = bubble, 2 = front/back, 4 = quadrant. */

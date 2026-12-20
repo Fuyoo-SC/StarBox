@@ -60,6 +60,10 @@ public class CockpitView extends View {
         void onInputRequested(String field, String current);
         /** The user pressed 连接: apply bridge host + telemetry passphrase. */
         void onLinkApply(String host, String passphrase, String token);
+        /** The user tapped 检测新版本 in the language panel: check for a newer release now. */
+        void onCheckUpdate();
+        /** The user answered the update prompt: true → open {@code url}; false → remember {@code version}. */
+        void onUpdateChoice(boolean update, String version, String url);
     }
 
     /** Design height of the cockpit canvas; taller screens grow DH instead of squeezing the width. */
@@ -84,6 +88,10 @@ public class CockpitView extends View {
     private static final String K_CUST_CLOSE = "__custclose";
     private static final String K_LANG = "__lang";
     private static final String K_LANG_CLOSE = "__langclose";
+    /** "检测新版本" button inside the language panel + the update prompt answers. */
+    private static final String K_CHECK_UPDATE = "__checkupdate";
+    private static final String K_UPDATE_YES = "__upyes";
+    private static final String K_UPDATE_NO = "__upno";
     private static final String K_START = "__start";
     private static final String K_MODE = "mode:toggle";
     private static final String K_APPLY = "__apply";
@@ -441,10 +449,16 @@ public class CockpitView extends View {
     private final float[] waterR = new float[4], healthR = new float[4], hungerR = new float[4];
     private final float[] setCloseR = new float[4];
     private final float[] langR = new float[4], langPanelR = new float[4], langCloseR = new float[4];
+    private final float[] langCheckR = new float[4];
     private boolean langOpen = false;
     private long langAt = 0;
     private final List<float[]> langBtnR = new ArrayList<>();
     private final List<String> langBtnId = new ArrayList<>();
+    // ---- update prompt (drawn above every other layer, modal)
+    private final float[] updatePanelR = new float[4], updateYesR = new float[4], updateNoR = new float[4];
+    private boolean updateOpen = false;
+    private long updateAt = 0;
+    private String updateVer = "", updateApk = "", updatePage = "";
 
     private String pressedKey = null;
     private boolean lpFired = false;
@@ -647,6 +661,22 @@ public class CockpitView extends View {
         fillPanels(snap);
         rebuildHits(); invalidate();
         if (listener != null) listener.onLanguageChanged(Lang.code());
+    }
+
+    // ---- update prompt
+    public boolean isUpdateOpen() { return updateOpen; }
+    public void setUpdateOpen(boolean b) {
+        if (updateOpen == b) return;
+        updateOpen = b; updateAt = now(); pressedKey = null;
+        rebuildHits(); invalidate();
+    }
+    /** Show the modal "new version v{version} — install?" prompt above every other layer. */
+    public void promptUpdate(String version, String pageUrl, String apkUrl) {
+        updateVer = version == null ? "" : version.trim();
+        updatePage = pageUrl == null ? "" : pageUrl.trim();
+        updateApk = apkUrl == null ? "" : apkUrl.trim();
+        updateOpen = true; updateAt = now(); pressedKey = null;
+        rebuildHits(); invalidate();
     }
 
     /** Chinese label of a button id (used for feedback messages). */
@@ -1123,6 +1153,7 @@ public class CockpitView extends View {
         float lx = (W - lw) / 2f, ly = (DH - lh) / 2f;
         set(langPanelR, lx, ly, lw, lh);
         set(langCloseR, lx + lw - 176f - 26f, ly + 18f, 176f, 58f);
+        set(langCheckR, langCloseR[0] - 14f - 236f, langCloseR[1], 236f, 58f);
         langBtnR.clear(); langBtnId.clear();
         int lcols = 4;
         float lbw = (lw - 72f - (lcols - 1) * G) / lcols, lbh = 74f;
@@ -1132,6 +1163,14 @@ public class CockpitView extends View {
             langBtnR.add(new float[]{x, y, x + lbw, y + lbh});
             langBtnId.add(Lang.LANGS[i][0]);
         }
+
+        // ---- update prompt: centred modal, 是 / 否 at the bottom right
+        float uw = Math.min(W - 240f, 880f), uh = Math.min(DH - 200f, 430f);
+        float ux = (W - uw) / 2f, uy = (DH - uh) / 2f;
+        set(updatePanelR, ux, uy, uw, uh);
+        float ubw = 230f, ubh = 84f;
+        set(updateYesR, ux + uw - 40f - ubw, uy + uh - 40f - ubh, ubw, ubh);
+        set(updateNoR, updateYesR[0] - 20f - ubw, updateYesR[1], ubw, ubh);
 
         layoutEmotes();
         layoutCust();
@@ -1430,8 +1469,9 @@ public class CockpitView extends View {
                 c.save();
                 c.rotate(wob, x + w / 2f, y + h / 2f);
                 bevel(c, x, y, x + w, y + h, 16f, C.al(C.MINT, 100), C.lighten(C.MINT, 0.3f), 3f);
-                textC(c, fit(labelOf(custDragId), 28f, true, true, w - 24f), x + w / 2f, y + h * 0.62f, 28f,
-                        C.CREAM, Paint.Align.CENTER, true);
+                String dragLabel = labelOf(custDragId);
+                float dragSz = squeeze(Lang.t(dragLabel), fitSize(dragLabel, 28f, 18f, true, true, w - 24f), true, true, w - 24f);
+                textC(c, dragLabel, x + w / 2f, y + h * 0.62f, dragSz, C.CREAM, Paint.Align.CENTER, true);
                 c.restore();
             }
         }
@@ -1508,6 +1548,11 @@ public class CockpitView extends View {
         hits.clear();
         topHits.clear();
 
+        if (updateOpen) {
+            hits.add(new Hit(K_UPDATE_YES, updateYesR[0], updateYesR[1], updateYesR[2], updateYesR[3]));
+            hits.add(new Hit(K_UPDATE_NO, updateNoR[0], updateNoR[1], updateNoR[2], updateNoR[3]));
+            return;
+        }
         if (overlay) {
             hits.add(new Hit(K_CLOSE, ovCloseR[0], ovCloseR[1], ovCloseR[2], ovCloseR[3]));
             for (int i = 0; i < LINK_FIELDS.length; i++) {
@@ -1527,6 +1572,7 @@ public class CockpitView extends View {
         }
         if (langOpen) {
             hits.add(new Hit(K_LANG_CLOSE, langCloseR[0], langCloseR[1], langCloseR[2], langCloseR[3]));
+            hits.add(new Hit(K_CHECK_UPDATE, langCheckR[0], langCheckR[1], langCheckR[2], langCheckR[3]));
             for (int i = 0; i < langBtnR.size(); i++) {
                 float[] r = langBtnR.get(i);
                 hits.add(new Hit("lang:" + langBtnId.get(i), r[0], r[1], r[2], r[3]));
@@ -1718,34 +1764,37 @@ public class CockpitView extends View {
     private float measure(String s, float size, boolean bold, boolean cond) {
         return measureRaw(Lang.t(s), size, bold, cond);
     }
-    private String fit(String s, float size, boolean bold, boolean cond, float maxW) {
-        if (s == null) return "";
-        String tr = Lang.t(s);
-        if (measureRaw(tr, size, bold, cond) <= maxW) return tr;
-        String cut = tr;
-        while (cut.length() > 1 && measureRaw(cut + "…", size, bold, cond) > maxW) cut = cut.substring(0, cut.length() - 1);
-        return cut + "…";
-    }
-    /** Shrink the font (down to minSize) until the text fits maxW, so information is never cut to "…" when it can fit smaller. */
+    /** Hard floor for font shrinking; below this text stops being readable. */
+    private static final float MIN_FONT = 6.5f;
+    /**
+     * Shrink the font so the text fits maxW. {@code minSize} is only the preferred floor: if the
+     * string still does not fit (narrow tablet / foldable panels, long translations) it keeps
+     * shrinking down to {@link #MIN_FONT} so the full text is shown instead of "…"-truncated.
+     */
     private float fitSize(String s, float size, float minSize, boolean bold, boolean cond, float maxW) {
         String tr = Lang.t(s);
         float sz = size, w = measureRaw(tr, sz, bold, cond);
-        for (int i = 0; i < 4 && w > maxW && sz > minSize && w > 0f; i++) {
-            sz = Math.max(minSize, sz * maxW / w * 0.985f);
+        float floor = Math.min(minSize, MIN_FONT);
+        for (int i = 0; i < 12 && w > maxW && sz > floor && w > 0f; i++) {
+            sz = Math.max(floor, sz * maxW / w * 0.985f);
             w = measureRaw(tr, sz, bold, cond);
         }
         return sz;
     }
+    /** Final emergency scale when even MIN_FONT is slightly too wide (never falls back to "…"). */
+    private float squeeze(String tr, float sz, boolean bold, boolean cond, float maxW) {
+        float w = measureRaw(tr, sz, bold, cond);
+        if (w > maxW && w > 0f) sz = Math.max(5f, sz * maxW / w * 0.985f);
+        return sz;
+    }
     private void textMShrink(Canvas c, String s, float x, float y, float size, float minSize, int color, Paint.Align align, boolean bold, float maxW) {
         String tr = Lang.t(s);
-        float sz = fitSize(tr, size, minSize, bold, false, maxW);
-        if (measureRaw(tr, sz, bold, false) > maxW) tr = fit(s, sz, bold, false, maxW);
+        float sz = squeeze(tr, fitSize(tr, size, minSize, bold, false, maxW), bold, false, maxW);
         textM(c, tr, x, y, sz, color, align, bold);
     }
     private void textCShrink(Canvas c, String s, float x, float y, float size, float minSize, int color, Paint.Align align, boolean bold, float maxW) {
         String tr = Lang.t(s);
-        float sz = fitSize(tr, size, minSize, bold, true, maxW);
-        if (measureRaw(tr, sz, bold, true) > maxW) tr = fit(s, sz, bold, true, maxW);
+        float sz = squeeze(tr, fitSize(tr, size, minSize, bold, true, maxW), bold, true, maxW);
         textC(c, tr, x, y, sz, color, align, bold);
     }
     private void rr(Canvas c, float l, float t, float r, float b, float rad, int color) {
@@ -1920,6 +1969,12 @@ public class CockpitView extends View {
         // over the health box the box itself shows the emote name, so the floating ghost would only cover it
         if (dragging && !inHealthDrop(dragX, dragY)) drawDragGhost(canvas, t);
         if (custOpen) drawCust(canvas, t);
+        if (updateOpen) {
+            float a = clamp01((t - updateAt) / (float) XFADE_MS);
+            boolean l = layer(canvas, a);
+            drawUpdateDialog(canvas, t);
+            if (l) canvas.restore();
+        }
         canvas.restore();
         postInvalidateOnAnimation();
     }
@@ -2395,6 +2450,7 @@ public class CockpitView extends View {
         textM(c, "LANGUAGE", l + 24f + measure("选择语言", 30f, true, true) + 16f, tp + 52f, 13f,
                 C.al(C.DIM, 230), Paint.Align.LEFT, false);
         drawCloseBtn(c, langCloseR, K_LANG_CLOSE, "关闭");
+        drawCloseBtn(c, langCheckR, K_CHECK_UPDATE, "检测新版本");
 
         for (int i = 0; i < langBtnR.size(); i++) {
             float[] q = langBtnR.get(i);
@@ -2409,6 +2465,40 @@ public class CockpitView extends View {
                     Paint.Align.CENTER, false);
             if (on) dot(c, q[2] - 16f, q[1] + 16f, 5f, C.al(C.MINT, 245));
         }
+    }
+
+    /**
+     * Update prompt: modal card above the whole cockpit, showing the new version number (and the
+     * current one) with a clear 是 / 否 choice. 否 is remembered by the activity so the same
+     * version is not offered again on the next launch.
+     */
+    private void drawUpdateDialog(Canvas c, long t) {
+        rr(c, 0, 0, W, DH, 0, C.al(C.BG, 210));
+        float l = updatePanelR[0], tp = updatePanelR[1], r = updatePanelR[2], b = updatePanelR[3];
+        bevel(c, l, tp, r, b, 22f, C.al(C.PANEL, 252), C.al(C.MINT, 170), 2f);
+        brackets(c, l + 14f, tp + 14f, r - 14f, b - 14f, 22f, C.al(C.MINT, 170), 1.6f);
+        line(c, l + 30f, tp + 1.2f, l + 92f, tp + 1.2f, C.al(C.MINT, 225), 3f);
+
+        textC(c, "发现新版本", l + 36f, tp + 70f, 34f, C.CREAM, Paint.Align.LEFT, true);
+        textM(c, "UPDATE", l + 36f + measure("发现新版本", 34f, true, true) + 16f, tp + 66f, 14f,
+                C.al(C.DIM, 220), Paint.Align.LEFT, false);
+
+        textC(c, "v" + updateVer, l + 36f, tp + 178f, 64f, C.MINT, Paint.Align.LEFT, true);
+        textC(c, Lang.f("当前版本 v{0}", BuildInfo.VERSION), l + 36f, tp + 232f, 22f,
+                C.al(C.DIM, 235), Paint.Align.LEFT, true);
+        textC(c, "是否更新到新版本？", l + 36f, tp + 288f, 25f, C.CREAM, Paint.Align.LEFT, true);
+
+        boolean py = K_UPDATE_YES.equals(pressedKey);
+        bevel(c, updateYesR[0], updateYesR[1], updateYesR[2], updateYesR[3], 14f,
+                py ? C.al(C.MINT, 255) : C.al(C.MINT, 215), C.lighten(C.MINT, 0.25f), py ? 2.6f : 2f);
+        textC(c, "是，更新", (updateYesR[0] + updateYesR[2]) / 2f, updateYesR[1] + 53f, 24f,
+                C.BG, Paint.Align.CENTER, true);
+
+        boolean pn = K_UPDATE_NO.equals(pressedKey);
+        bevel(c, updateNoR[0], updateNoR[1], updateNoR[2], updateNoR[3], 14f,
+                pn ? C.al(C.PANEL2, 255) : C.al(C.PANEL2, 215), C.al(C.LINE2, 235), pn ? 2.6f : 1.8f);
+        textC(c, "否", (updateNoR[0] + updateNoR[2]) / 2f, updateNoR[1] + 53f, 24f,
+                C.CREAM, Paint.Align.CENTER, true);
     }
 
     private void drawStatus(Canvas c, Snapshot s, long t) {
@@ -2744,19 +2834,17 @@ public class CockpitView extends View {
                 Row row = p.rows.get(i);
                 float mid = y0 + i * rh + rh / 2f;
                 float ts = Math.min(rh * 0.50f, 26f);
-                // narrow panels: shrink label + value together (down to 11) so both stay complete
                 String kTxt = Lang.t(row.k), vTxt = Lang.t(row.v);
                 float kw = measureRaw(kTxt, ts, true, true), vw = measureRaw(vTxt, ts, true, true);
-                for (int k = 0; k < 6 && kw + vw > maxTxt && ts > 11f && kw + vw > 0f; k++) {
-                    ts = Math.max(11f, ts * maxTxt / (kw + vw) * 0.985f);
+                // narrow panels (tablets / foldables / long translations): shrink label + value
+                // together without an ellipsis, down to MIN_FONT and a final squeeze if needed —
+                // every character of the information stays on screen
+                for (int k = 0; k < 12 && kw + vw > maxTxt && ts > MIN_FONT && kw + vw > 0f; k++) {
+                    ts = Math.max(MIN_FONT, ts * maxTxt / (kw + vw) * 0.985f);
                     kw = measureRaw(kTxt, ts, true, true); vw = measureRaw(vTxt, ts, true, true);
                 }
-                if (kw + vw > maxTxt) {
-                    // only cut when even the minimum font cannot fit: short labels stay whole and the
-                    // remaining width goes to the value instead of a fixed 42% column
-                    float lMax = Math.min(kw, maxTxt * 0.40f);
-                    if (kw > lMax) { kTxt = fit(kTxt, ts, true, true, lMax); kw = lMax; }
-                    vTxt = fit(vTxt, ts, true, true, Math.max(30f, maxTxt - kw - 4f));
+                if (kw + vw > maxTxt && kw + vw > 0f) {
+                    ts = Math.max(5f, ts * maxTxt / (kw + vw) * 0.985f);
                 }
                 textC(c, kTxt, l, mid + ts * 0.36f, ts, C.al(C.CREAM, 232), Paint.Align.LEFT, true);
                 textC(c, vTxt, rt, mid + ts * 0.36f, ts, row.col, Paint.Align.RIGHT, true);
@@ -2858,9 +2946,8 @@ public class CockpitView extends View {
             }
             boolean placeholder = shown.startsWith("点击输入");
             float fMax = fr[2] - fr[0] - 46f;
-            float fsz = fitSize(shown, 26f, 16f, true, true, fMax);
             String draw = Lang.t(shown);
-            if (measureRaw(draw, fsz, true, true) > fMax) draw = fit(shown, fsz, true, true, fMax);
+            float fsz = squeeze(draw, fitSize(draw, 26f, 16f, true, true, fMax), true, true, fMax);
             textC(c, draw, fr[0] + 22f, fr[1] + 94f, fsz,
                     placeholder ? C.al(C.DIM, 235) : C.al(C.MINT, 245), Paint.Align.LEFT, true);
             if (editing && ((t / 500) % 2 == 0)) {
@@ -3546,6 +3633,26 @@ public class CockpitView extends View {
     }
 
     private void fire(String k) {
+        if (K_UPDATE_YES.equals(k)) {
+            haptic(20);
+            String v = updateVer;
+            String u = updateApk == null || updateApk.isEmpty() ? updatePage : updateApk;
+            setUpdateOpen(false);
+            if (listener != null) listener.onUpdateChoice(true, v, u);
+            return;
+        }
+        if (K_UPDATE_NO.equals(k)) {
+            haptic(12);
+            String v = updateVer;
+            setUpdateOpen(false);
+            if (listener != null) listener.onUpdateChoice(false, v, "");
+            return;
+        }
+        if (K_CHECK_UPDATE.equals(k)) {
+            haptic(12);
+            if (listener != null) listener.onCheckUpdate();
+            return;
+        }
         if (K_LANG.equals(k)) { haptic(12); setLangOpen(!langOpen); return; }
         if (K_LANG_CLOSE.equals(k)) { haptic(12); setLangOpen(false); return; }
         if (k.startsWith("lang:")) {

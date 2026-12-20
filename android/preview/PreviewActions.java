@@ -54,10 +54,10 @@ public class PreviewActions {
 
         // --- 2. powered-down ship shows and accepts one-key start
         Snapshot cold = sample();
+        makeCold(cold);
         cold.pwPwr = false; cold.pwWpn = false; cold.pwThr = false; cold.pwShld = false;
         cold.pwCool = false; cold.pwLife = false; cold.pwGrav = false; cold.pwRadr = false; cold.pwEmit = false;
         cold.annPwr = "ANNUNCIATOR_STATE_OFF";
-        cold.speed = 0f;
 
         CockpitView s = shipView(w, h);
         Cap sc = new Cap();
@@ -75,6 +75,7 @@ public class PreviewActions {
 
         // stale reactor flag: power.powerplants still true but the main-power annunciator says OFF
         Snapshot stale = sample();
+        makeCold(stale);
         stale.annPwr = "ANNUNCIATOR_STATE_OFF";
         check("stale reactor flag + pwr OFF counts as powered down", !stale.powerOn());
         s.setSnapshot(stale);
@@ -85,8 +86,8 @@ public class PreviewActions {
 
         // no power block in the frame at all: still draw / accept start
         Snapshot none = sample();
+        makeCold(none);
         none.hasPower = false;
-        none.pwPwr = false;
         none.annPwr = "";
         check("frame without power block counts as powered down", !none.powerOn());
         s.setSnapshot(none);
@@ -95,18 +96,105 @@ public class PreviewActions {
         touch(s, MotionEvent.ACTION_UP, sx, sy);
         check("no power block: start button tappable", sc.taps == 3 && "v_power_set_on".equals(sc.tap));
 
+        // v16.5.0 — exactly what the game sends the first time you board a cold ship:
+        //   (a) no power block yet, warning panel says NOMINAL (no fault) and HUD settings linger
+        Snapshot firstBoard = sample();
+        makeCold(firstBoard);
+        firstBoard.hasPower = false;
+        firstBoard.annPwr = "ANNUNCIATOR_STATE_NOMINAL";
+        for (String k : firstBoard.setEnabled.keySet()) firstBoard.setActive.put(k, true);
+        firstBoard.nightVision = true;
+        check("first board (no power block, pwr NOMINAL, HUD prefs on): powered down", !firstBoard.powerOn());
+        firstBoard.shipMaker = "firstBoard";        // force a mode-independent state change
+        s.setSnapshot(firstBoard);
+        Thread.sleep(260);
+        float[] sr2 = (float[]) get(s, "speedoR");
+        touch(s, MotionEvent.ACTION_DOWN, (sr2[0] + sr2[2]) / 2f, (sr2[1] + sr2[3]) / 2f);
+        touch(s, MotionEvent.ACTION_UP, (sr2[0] + sr2[2]) / 2f, (sr2[1] + sr2[3]) / 2f);
+        check("first board: one-key start shows and sends power set on", sc.taps == 4 && "v_power_set_on".equals(sc.tap));
+
+        //   (b) power block present but only the reactor flag lingers true (the old false-positive)
+        Snapshot firstBoard2 = sample();
+        makeCold(firstBoard2);
+        firstBoard2.pwPwr = true; firstBoard2.pwWpn = false; firstBoard2.pwThr = false;
+        firstBoard2.pwShld = false; firstBoard2.pwCool = false; firstBoard2.pwRadr = false;
+        firstBoard2.pwLife = false; firstBoard2.pwGrav = false; firstBoard2.pwEmit = false;
+        firstBoard2.annPwr = "ANNUNCIATOR_STATE_NOMINAL";
+        check("first board (stale reactor flag only, pwr NOMINAL): powered down", !firstBoard2.powerOn());
+        check("annunciator pwr reports OFF while powered down",
+                "ANNUNCIATOR_STATE_OFF".equals(firstBoard2.annEffective("pwr")));
+        s.setSnapshot(firstBoard2);
+        Thread.sleep(260);
+        touch(s, MotionEvent.ACTION_DOWN, (sr2[0] + sr2[2]) / 2f, (sr2[1] + sr2[3]) / 2f);
+        touch(s, MotionEvent.ACTION_UP, (sr2[0] + sr2[2]) / 2f, (sr2[1] + sr2[3]) / 2f);
+        check("first board (stale reactor): one-key start tappable", sc.taps == 5 && "v_power_set_on".equals(sc.tap));
+
+        // reactor + one more group really on = powered even before weapons/shields come up
+        Snapshot groups = sample();
+        makeCold(groups);
+        groups.pwWpn = false; groups.pwThr = true; groups.pwShld = false; groups.pwCool = false;
+        groups.pwLife = false; groups.pwGrav = false; groups.pwRadr = false; groups.pwEmit = false;
+        groups.annPwr = "ANNUNCIATOR_STATE_NOMINAL";
+        check("reactor + engines on: powered", groups.powerOn());
+
         // power restored: speedometer returns, tapping the slot no longer starts anything
         Snapshot on = sample();
         s.setSnapshot(on);
         Thread.sleep(300);
         touch(s, MotionEvent.ACTION_DOWN, sx, sy);
         touch(s, MotionEvent.ACTION_UP, sx, sy);
-        check("power on: slot is the speedometer again (tap sends nothing)", sc.taps == 3);
+        check("power on: slot is the speedometer again (tap sends nothing)", sc.taps == 5);
         check("annunciator pwr follows main power", "ANNUNCIATOR_STATE_NOMINAL".equals(on.annEffective("pwr"))
                 && "ANNUNCIATOR_STATE_OFF".equals(stale.annEffective("pwr")));
 
+        // --- 3. update prompt + language panel "检测新版本" button
+        Cap uc = new Cap();
+        s.setListener(uc);
+        s.setSnapshot(sample());
+        s.setLangOpen(true);
+        Thread.sleep(260);
+        write(s, w, h, new File(dir, "lang-update.png"));
+        float[] cr = (float[]) get(s, "langCheckR");
+        touch(s, MotionEvent.ACTION_DOWN, (cr[0] + cr[2]) / 2f, (cr[1] + cr[3]) / 2f);
+        touch(s, MotionEvent.ACTION_UP, (cr[0] + cr[2]) / 2f, (cr[1] + cr[3]) / 2f);
+        check("language panel check button calls onCheckUpdate", uc.checks == 1);
+
+        s.promptUpdate("16.6.0", "https://example.test/release", "https://example.test/StarBox.apk");
+        check("promptUpdate opens the modal", s.isUpdateOpen());
+        Thread.sleep(260);
+        write(s, w, h, new File(dir, "update-prompt.png"));
+        float[] yr = (float[]) get(s, "updateYesR"), nr = (float[]) get(s, "updateNoR");
+        touch(s, MotionEvent.ACTION_DOWN, (nr[0] + nr[2]) / 2f, (nr[1] + nr[3]) / 2f);
+        touch(s, MotionEvent.ACTION_UP, (nr[0] + nr[2]) / 2f, (nr[1] + nr[3]) / 2f);
+        check("update 否 closes and reports skip", !s.isUpdateOpen() && uc.updateCalls == 1
+                && !uc.updateYes && "16.6.0".equals(uc.updateVer));
+        check("update 否 leaves the language panel open", s.isLangOpen());
+
+        s.promptUpdate("16.6.0", "https://example.test/release", "");
+        Thread.sleep(120);
+        yr = (float[]) get(s, "updateYesR");
+        touch(s, MotionEvent.ACTION_DOWN, (yr[0] + yr[2]) / 2f, (yr[1] + yr[3]) / 2f);
+        touch(s, MotionEvent.ACTION_UP, (yr[0] + yr[2]) / 2f, (yr[1] + yr[3]) / 2f);
+        check("update 是 opens the release page when there is no APK asset", uc.updateCalls == 2
+                && uc.updateYes && "https://example.test/release".equals(uc.updateUrl));
+        s.promptUpdate("16.6.0", "https://example.test/release", "https://example.test/StarBox.apk");
+        yr = (float[]) get(s, "updateYesR");
+        touch(s, MotionEvent.ACTION_DOWN, (yr[0] + yr[2]) / 2f, (yr[1] + yr[3]) / 2f);
+        touch(s, MotionEvent.ACTION_UP, (yr[0] + yr[2]) / 2f, (yr[1] + yr[3]) / 2f);
+        check("update 是 prefers the direct APK link", uc.updateCalls == 3
+                && "https://example.test/StarBox.apk".equals(uc.updateUrl));
+
         System.out.println("action checks: " + pass + " passed, " + fail + " failed");
         if (fail > 0) throw new AssertionError(fail + " action check(s) failed");
+    }
+
+    /** Strip the powered-flight evidence from the sample snapshot to model a cold, just-boarded ship. */
+    private static void makeCold(Snapshot s) {
+        s.hasShield = true; s.shieldLevel = 0f; s.shieldFaces = new float[]{0f};
+        s.hasSpeed = true; s.speed = 0f;
+        s.hasWeapons = true; s.wpnReady = 0; s.wpnTotal = 4; s.wpnPowered = 0;
+        for (String k : s.setEnabled.keySet()) s.setActive.put(k, false);
+        s.nightVision = false; s.advHudScm = false; s.advHudNav = false;
     }
 
     // ---------------------------------------------------------------- helpers
@@ -124,6 +212,15 @@ public class PreviewActions {
         public void onLanguageChanged(String code) {}
         public void onInputRequested(String field, String current) {}
         public void onLinkApply(String host, String passphrase, String token) {}
+        int checks = 0, updateCalls = 0;
+        boolean updateYes = false;
+        String updateVer = "", updateUrl = "";
+        public void onCheckUpdate() { checks++; }
+        public void onUpdateChoice(boolean update, String version, String url) {
+            updateCalls++; updateYes = update;
+            updateVer = version == null ? "" : version;
+            updateUrl = url == null ? "" : url;
+        }
     }
 
     private static Snapshot sample() throws Exception {

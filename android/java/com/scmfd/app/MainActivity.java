@@ -1,8 +1,10 @@
 package com.scmfd.app;
 
 import android.app.Activity;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -49,6 +51,8 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
     /** Last discovered-but-unconfirmed bridge address and when it was offered, for notification throttling. */
     private String offeredHost = "";
     private long offeredAt = 0;
+    /** True while an explicit (manually requested) update check is in flight. */
+    private boolean updateChecking = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -136,6 +140,44 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
 
         // the saved bridge address may belong to another network (hotspot vs. Wi-Fi): look for the bridge
         autoDiscover(true);
+
+        // silent update check on every launch; a version the user declined ("否") is not offered again
+        silentUpdateCheck();
+    }
+
+    // ----------------------------------------------------------- updates
+    /**
+     * Quiet launch check: asks the bridge (or GitHub directly) for the newest release, and only
+     * shows the prompt when it is newer than this build and the user has not declined that very
+     * version before. Any failure stays silent.
+     */
+    private void silentUpdateCheck() {
+        UpdateChecker.check(view.getHost(), info -> main.post(() -> {
+            if (info == null || !UpdateChecker.isNewer(info.version, BuildInfo.VERSION)) return;
+            String skip = prefs.getString("update_skip_version", "");
+            if (!skip.isEmpty() && UpdateChecker.sameVersion(skip, info.version)) return;
+            if (view.isUpdateOpen() || updateChecking) return;
+            view.promptUpdate(info.version, info.pageUrl, info.apkUrl);
+        }));
+    }
+
+    /** Explicit check from the language panel button: always reports the outcome. */
+    private void manualUpdateCheck() {
+        if (updateChecking) return;
+        updateChecking = true;
+        view.notify(Lang.t("正在检测新版本…"), true);
+        UpdateChecker.check(view.getHost(), info -> main.post(() -> {
+            updateChecking = false;
+            if (info == null) {
+                view.notify(Lang.t("检测新版本失败 · 请检查网络"), false);
+                return;
+            }
+            if (UpdateChecker.isNewer(info.version, BuildInfo.VERSION)) {
+                view.promptUpdate(info.version, info.pageUrl, info.apkUrl);
+            } else {
+                view.notify(Lang.f("已是最新版本 v{0}", BuildInfo.VERSION), true);
+            }
+        }));
     }
 
     /**
@@ -207,6 +249,7 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
                     lastShipClass = "";
                     lastMode = -1;
                     refreshActions();
+                    silentUpdateCheck();     // the bridge address changed: ask the real bridge now
                     view.notify(Lang.f("已自动找到桥接 {0}", first), true);
                     if (!pass0.isEmpty()) {
                         client.setSession(pass0, (ok2, msg) -> {
@@ -358,6 +401,34 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
         applyLink(target, pw, tk);
     }
 
+    @Override
+    public void onCheckUpdate() {
+        manualUpdateCheck();
+    }
+
+    @Override
+    public void onUpdateChoice(boolean update, String version, String url) {
+        if (!update) {
+            // "否": remember this version so later launches stay quiet until an even newer one appears
+            if (version != null && !version.isEmpty()) {
+                prefs.edit().putString("update_skip_version", version).apply();
+            }
+            return;
+        }
+        if (url == null || url.trim().isEmpty()) {
+            view.notify(Lang.t("未找到可用的下载链接"), false);
+            return;
+        }
+        try {
+            Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(url.trim()));
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+            view.notify(Lang.t("已打开下载页面 · 安装新版本即可完成更新"), true);
+        } catch (Exception e) {
+            view.notify(Lang.t("未找到可用的下载链接"), false);
+        }
+    }
+
     /** Store the link credentials, hand them to the client and re-connect the game session. */
     private void applyLink(final String h, final String pw, final String tk) {
         prefs.edit().putString("passphrase", pw).putString("token", tk).apply();
@@ -433,6 +504,10 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
 
     @Override
     public void onBackPressed() {
+        if (view != null && view.isUpdateOpen()) {
+            view.setUpdateOpen(false);
+            return;
+        }
         if (view != null && view.isLangOpen()) {
             view.setLangOpen(false);
             return;

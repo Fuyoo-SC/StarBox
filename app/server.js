@@ -23,6 +23,7 @@
 'use strict';
 
 const http = require('http');
+const https = require('https');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
@@ -30,7 +31,7 @@ const crypto = require('crypto');
 const grpc = require('@grpc/grpc-js');
 const protoLoader = require('@grpc/proto-loader');
 
-const VERSION = '1.5.0';
+const VERSION = '1.5.1';
 const DEMO = process.argv.includes('--demo') || process.env.MFD_DEMO === '1';
 const PORT = Number(process.env.PORT || (DEMO ? 8788 : 8787));
 const GAME_ENDPOINT = process.env.SC_TELEMETRY_HOST || '127.0.0.1:2942';
@@ -563,6 +564,53 @@ function serveStatic(req, res, urlPath) {
   });
 }
 
+// ---------------------------------------------------------------------------
+// App update check (public, read-only): the Android app asks the bridge first so an update can
+// be found even on a LAN without internet; the bridge proxies GitHub's latest release.
+// ---------------------------------------------------------------------------
+const UPDATE_REPO = 'Fuyoo-SC/StarBox';
+let updateCache = { at: 0, data: null };
+function fetchLatestRelease(cb) {
+  const now = Date.now();
+  if (updateCache.data && now - updateCache.at < 5 * 60 * 1000) { cb(updateCache.data); return; }
+  let done = false;
+  const finish = (d) => { if (done) return; done = true; cb(d); };
+  const req = https.get({
+    hostname: 'api.github.com',
+    path: `/repos/${UPDATE_REPO}/releases/latest`,
+    headers: { 'User-Agent': 'StarBoxBridge/' + VERSION, 'Accept': 'application/vnd.github+json' },
+  }, (r) => {
+    let body = '';
+    r.setEncoding('utf8');
+    r.on('data', (c) => { body += c; if (body.length > 512 * 1024) { try { req.destroy(); } catch (_) {} } });
+    r.on('end', () => {
+      if (r.statusCode < 200 || r.statusCode >= 300) { finish(null); return; }
+      try {
+        const j = JSON.parse(body);
+        const tag = String(j.tag_name || '').trim();
+        const latest = tag.replace(/^v/i, '');
+        if (!latest) { finish(null); return; }
+        let apkUrl = '';
+        for (const a of (j.assets || [])) {
+          if (String(a.name || '').toLowerCase() === 'starbox.apk') { apkUrl = a.browser_download_url || ''; break; }
+        }
+        const data = {
+          ok: true,
+          latest,
+          tag: tag || ('v' + latest),
+          htmlUrl: j.html_url || `https://github.com/${UPDATE_REPO}/releases/latest`,
+          apkUrl,
+          notes: String(j.body || '').slice(0, 2000),
+        };
+        updateCache = { at: Date.now(), data };
+        finish(data);
+      } catch (_) { finish(null); }
+    });
+  });
+  req.setTimeout(6000, () => { try { req.destroy(); } catch (_) {} finish(null); });
+  req.on('error', () => finish(null));
+}
+
 const server = http.createServer((req, res) => {
   const u = new URL(req.url, 'http://localhost');
   const p = u.pathname;
@@ -570,8 +618,9 @@ const server = http.createServer((req, res) => {
   // Everything that exposes telemetry or can trigger a game action needs the pairing secret.
   // /api/status stays reachable without it, but only returns the discovery stub.
   // /api/hello only answers an HMAC challenge, /api/pair trades the pairing code for the device token.
+  // /api/update only proxies the public GitHub release feed (no telemetry, no secrets).
   const authed = authorized(req, u);
-  const publicApi = p === '/api/status' || p === '/api/hello' || p === '/api/pair';
+  const publicApi = p === '/api/status' || p === '/api/hello' || p === '/api/pair' || p === '/api/update';
   if ((p === '/events' || p.startsWith('/api/')) && !publicApi && !authed) {
     sendJson(res, { ok: false, error: 'unauthorized', authRequired: true }, 401);
     return;
@@ -598,6 +647,11 @@ const server = http.createServer((req, res) => {
   }
 
   if (p === '/api/status') { sendJson(res, authed ? publicStatus() : discoveryStatus()); return; }
+
+  if (p === '/api/update') {
+    fetchLatestRelease((d) => sendJson(res, d || { ok: false, error: 'update check failed' }));
+    return;
+  }
 
   // Challenge-response: a phone proves a candidate address is this bridge by checking the HMAC
   // of a fresh nonce — no secret is sent. Only the real bridge knows the 128-bit device token.

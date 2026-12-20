@@ -21,7 +21,8 @@ $srcs += @(
     "$root\java\com\scmfd\app\Theme.java",
     "$root\java\com\scmfd\app\Snapshot.java",
     "$root\java\com\scmfd\app\Notif.java",
-    "$root\java\com\scmfd\app\Lang.java"
+    "$root\java\com\scmfd\app\Lang.java",
+    "$root\java\com\scmfd\app\BuildInfo.java"
 )
 $out = & "$JDK\bin\javac.exe" -encoding UTF-8 -nowarn -d $build @srcs 2>&1
 if ($LASTEXITCODE -ne 0) { $out | Write-Host; throw 'javac failed' }

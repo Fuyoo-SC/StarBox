@@ -17,6 +17,15 @@
   // or triggers a game action answers without it.
   const TOKEN_KEY = 'scmfd.token';
   let token = (localStorage.getItem(TOKEN_KEY) || '').trim();
+  // ?token=123456 once (handy on iPhone / iPad where typing is awkward): remember it, clean the URL
+  try {
+    const urlToken = (new URLSearchParams(location.search).get('token') || '').trim();
+    if (urlToken) {
+      token = urlToken;
+      localStorage.setItem(TOKEN_KEY, token);
+      try { history.replaceState(null, '', location.pathname + location.hash); } catch (_) {}
+    }
+  } catch (_) {}
 
   function authHeaders(extra) {
     const h = Object.assign({}, extra || {});
@@ -28,31 +37,82 @@
     o.headers = authHeaders(o.headers);
     return fetch(path, o);
   }
-  function askToken() {
-    const entered = window.prompt('请输入桥接控制台打印的 6 位配对码', token || '');
-    if (entered === null) return false;
-    token = entered.trim();
-    if (!token) { localStorage.removeItem(TOKEN_KEY); return false; }
-    localStorage.setItem(TOKEN_KEY, token);
-    return true;
-  }
 
+  // ---- in-page pairing dialog (iOS standalone web apps do not support window.prompt reliably)
+  const pairModal = $('pairModal'), pairInput = $('pairInput'), pairErr = $('pairErr');
+  let pairResolve = null;
+  /** Resolves with the entered code, or null when the user cancels. */
+  function askToken(invalid) {
+    return new Promise((resolve) => {
+      if (pairResolve) { const old = pairResolve; pairResolve = null; old(null); }
+      pairResolve = resolve;
+      pairErr.hidden = !invalid;
+      pairInput.value = '';
+      pairModal.hidden = false;
+      setTimeout(() => { try { pairInput.focus(); } catch (_) {} }, 80);
+    });
+  }
+  function finishPair(value) {
+    pairModal.hidden = true;
+    try { pairInput.blur(); } catch (_) {}
+    const r = pairResolve; pairResolve = null;
+    if (!r) return;
+    if (value === null) { r(null); return; }
+    token = String(value).trim();
+    if (!token) { localStorage.removeItem(TOKEN_KEY); r(null); return; }
+    localStorage.setItem(TOKEN_KEY, token);
+    r(token);
+  }
+  $('pairCancel').addEventListener('click', () => finishPair(null));
+  $('pairOk').addEventListener('click', () => {
+    const v = pairInput.value.trim();
+    if (!v) { pairErr.hidden = false; pairInput.focus(); return; }
+    finishPair(v);
+  });
+  pairInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); $('pairOk').click(); }
+  });
+  pairModal.addEventListener('click', (e) => { if (e.target === pairModal) finishPair(null); });
+
+  // ---- viewport fit: design canvas scaled into the safe area (iPhone notch / home indicator)
+  function safeInsets() {
+    const p = $('safeProbe');
+    if (!p) return { t: 0, r: 0, b: 0, l: 0 };
+    const cs = getComputedStyle(p);
+    return {
+      t: parseFloat(cs.paddingTop) || 0,
+      r: parseFloat(cs.paddingRight) || 0,
+      b: parseFloat(cs.paddingBottom) || 0,
+      l: parseFloat(cs.paddingLeft) || 0,
+    };
+  }
   function fit() {
-    const vw = window.innerWidth, vh = window.innerHeight;
+    const vv = window.visualViewport;
+    const vw = Math.round((vv && vv.width) ? vv.width : window.innerWidth);
+    const vh = Math.round((vv && vv.height) ? vv.height : window.innerHeight);
+    const ins = safeInsets();
+    const aw = Math.max(200, vw - ins.l - ins.r);
+    const ah = Math.max(200, vh - ins.t - ins.b);
     const designW = 1280, designH = 900;
-    let s = Math.min(vw / designW, vh / designH);
+    let s = Math.min(aw / designW, ah / designH);
     let w = designW;
-    if (vw / vh > designW / designH) {
+    if (aw / ah > designW / designH) {
       // Wider than the design (e.g. a phone in landscape): scale by height and let the
       // flexible columns fill the extra width instead of leaving black side bars.
-      s = vh / designH;
-      w = Math.ceil(vw / s);
+      s = ah / designH;
+      w = Math.ceil(aw / s);
     }
+    stage.style.left = Math.round(ins.l + aw / 2) + 'px';
+    stage.style.top = Math.round(ins.t + ah / 2) + 'px';
     stage.style.width = w + 'px';
     stage.style.setProperty('--s', Math.max(0.2, s).toFixed(4));
   }
   window.addEventListener('resize', fit);
-  window.addEventListener('orientationchange', () => setTimeout(fit, 120));
+  window.addEventListener('orientationchange', () => { setTimeout(fit, 100); setTimeout(fit, 350); });
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', fit);
+    window.visualViewport.addEventListener('scroll', fit);
+  }
   fit();
 
   // ------------------------------------------------------------------ utils
@@ -142,7 +202,8 @@
         if (SHIP.cls !== clsAt || SHIP.name !== nmAt) return;
         SHIP.imgOk = false; img.hidden = true; svg.hidden = false; svg.classList.remove('dim');
       };
-      img.src = '/api/ship-image?cls=' + encodeURIComponent(cls) + '&name=' + encodeURIComponent(nm);
+      img.src = '/api/ship-image?cls=' + encodeURIComponent(cls) + '&name=' + encodeURIComponent(nm)
+        + (token ? '&token=' + encodeURIComponent(token) : '');
     }
     if (SHIP.imgOk) { img.hidden = false; svg.hidden = true; }
     else if (img.hidden) { svg.hidden = false; svg.classList.remove('dim'); }
@@ -339,10 +400,14 @@
     }
   }
 
+  let esRetry = null;
   function connectES() {
+    clearTimeout(esRetry); esRetry = null;
     if (es) { try { es.close(); } catch (_) {} es = null; }
-    es = new EventSource('/events' + (token ? '?token=' + encodeURIComponent(token) : ''));
-    es.addEventListener('frame', (ev) => {
+    const cur = new EventSource('/events' + (token ? '?token=' + encodeURIComponent(token) : ''));
+    es = cur;
+    cur.addEventListener('frame', (ev) => {
+      if (es !== cur) return;
       try {
         const d = JSON.parse(ev.data);
         S.lastFrameAt = Date.now();
@@ -350,19 +415,32 @@
         renderFrame(d.frame);
       } catch (_) { /* ignore malformed */ }
     });
-    es.addEventListener('status', (ev) => {
+    cur.addEventListener('status', (ev) => {
+      if (es !== cur) return;
       try { renderStatus(JSON.parse(ev.data).status); } catch (_) {}
     });
-    es.onerror = () => { renderStatus(null); };
+    cur.onerror = () => {
+      if (es !== cur) return;
+      renderStatus(null);
+      // EventSource retries on its own, but iOS suspends it in the background and may leave it
+      // closed after returning to the app — restart it explicitly.
+      if (cur.readyState === 2) {
+        clearTimeout(esRetry);
+        esRetry = setTimeout(() => {
+          if (document.visibilityState !== 'hidden' && es === cur) connectES();
+        }, 2500);
+      }
+    };
   }
 
   /** Pair first (the bridge answers 401 / authRequired without the code), then open the stream. */
   async function boot() {
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < 5; i++) {
       let j = null;
       try { j = await (await apiFetch('/api/status')).json(); } catch (_) { break; }
-      if (j && !j.authRequired) { renderStatus(j); break; }
-      if (!askToken()) { renderStatus(null); return; }
+      if (j && !j.authRequired) { renderStatus(j); fit(); break; }
+      const entered = await askToken(i > 0);
+      if (!entered) { renderStatus(null); return; }
     }
     connectES();
   }
@@ -386,14 +464,18 @@
       let r = await apiFetch('/api/trigger', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key }),
       });
-      if (r.status === 401 && askToken()) {
-        r = await apiFetch('/api/trigger', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key }),
-        });
-        connectES();
+      if (r.status === 401) {
+        const entered = await askToken(true);
+        if (entered) {
+          r = await apiFetch('/api/trigger', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key }),
+          });
+          connectES();
+        }
       }
       const j = await r.json();
-      if (j && j.ok) toast('已发送：' + (KEY_LABEL[key] || key), false);
+      if (r.status === 401 || (j && j.error === 'unauthorized')) toast('配对码无效 · 点击左上角状态重新配对', true);
+      else if (j && j.ok) toast('已发送：' + (KEY_LABEL[key] || key), false);
       else toast('未执行：' + (KEY_LABEL[key] || key) + (j && j.status ? ' · ' + String(j.status).replace('TRIGGER_GAME_ACTION_STATUS_', '') : ''), true);
     } catch (_) { toast('桥接未响应', true); }
   }
@@ -412,7 +494,7 @@
   }, 1000);
 
   // -------------------------------------------------------------- PWA extras
-  // 作为手机 App 使用：Service Worker（离线缓存外壳）、安装提示、屏幕常亮、横屏锁定
+  // 作为手机 App 使用：Service Worker（离线缓存外壳）、安装提示、屏幕常亮、iOS 主屏幕引导
   if ('serviceWorker' in navigator) {
     window.addEventListener('load', () => { navigator.serviceWorker.register('/sw.js').catch(() => {}); });
   }
@@ -423,34 +505,74 @@
         wakeLock = await navigator.wakeLock.request('screen');
         wakeLock.addEventListener('release', () => { wakeLock = null; });
       }
-    } catch (_) { /* not supported / denied */ }
+    } catch (_) { /* not supported / denied — iOS Safari without Screen Wake Lock */ }
   }
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') requestWakeLock(); });
   requestWakeLock();
+
   let oriented = false;
   document.addEventListener('pointerdown', () => {
     requestWakeLock();
     if (!oriented) {
       oriented = true;
+      // Android Chrome can lock landscape; iOS Safari has no such API (the CSS hint covers portrait)
       try { if (screen.orientation && screen.orientation.lock) screen.orientation.lock('landscape').catch(() => {}); } catch (_) {}
     }
   }, { passive: true });
   document.addEventListener('contextmenu', (e) => e.preventDefault());
+  // iOS long-press callout / text selection guard (inputs stay editable)
+  document.addEventListener('selectstart', (e) => {
+    const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
+    if (tag !== 'input' && tag !== 'textarea') e.preventDefault();
+  });
 
-  let deferredPrompt = null;
+  const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent)
+    || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const isStandalone = !!(window.matchMedia && (window.matchMedia('(display-mode: standalone)').matches
+    || window.matchMedia('(display-mode: fullscreen)').matches)) || window.navigator.standalone === true;
   const installBtn = $('installBtn');
-  const isStandalone = (window.matchMedia && (window.matchMedia('(display-mode: standalone)').matches || window.matchMedia('(display-mode: fullscreen)').matches)) || window.navigator.standalone === true;
+  const iosHint = $('iosHint');
+  if (isIOS && !isStandalone) {
+    // iOS never fires beforeinstallprompt: offer a manual "Share → Add to Home Screen" guide
+    installBtn.textContent = '添加到主屏幕';
+    installBtn.hidden = false;
+    installBtn.addEventListener('click', () => { iosHint.hidden = false; });
+    $('iosHintClose').addEventListener('click', () => { iosHint.hidden = true; });
+    iosHint.addEventListener('click', (e) => { if (e.target === iosHint) iosHint.hidden = true; });
+  }
+  let deferredPrompt = null;
   window.addEventListener('beforeinstallprompt', (e) => {
     e.preventDefault(); deferredPrompt = e;
-    if (!isStandalone) installBtn.hidden = false;
+    if (!isStandalone) { installBtn.textContent = '安装到手机桌面'; installBtn.hidden = false; }
   });
-  installBtn.addEventListener('click', async () => {
-    if (!deferredPrompt) { installBtn.hidden = true; return; }
-    installBtn.hidden = true;
-    try { deferredPrompt.prompt(); await deferredPrompt.userChoice; } catch (_) {}
-    deferredPrompt = null;
-  });
+  if (!isIOS) {
+    installBtn.addEventListener('click', async () => {
+      if (!deferredPrompt) { installBtn.hidden = true; return; }
+      installBtn.hidden = true;
+      try { deferredPrompt.prompt(); await deferredPrompt.userChoice; } catch (_) {}
+      deferredPrompt = null;
+    });
+  }
   window.addEventListener('appinstalled', () => { installBtn.hidden = true; });
+
+  // iOS suspends timers / SSE while in the background: refit + reconnect when coming back
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      requestWakeLock();
+      fit();
+      if (!es || es.readyState !== 1 || (S.lastFrameAt && Date.now() - S.lastFrameAt > 4000)) {
+        if (token) connectES(); else boot();
+      }
+    }
+  });
+  window.addEventListener('pageshow', (e) => {
+    if (e.persisted) { fit(); if (token) connectES(); else boot(); }
+  });
+  window.addEventListener('online', () => { if (token) connectES(); else boot(); });
+  // tap the status pill when disconnected to enter / re-enter the pairing code
+  $('conn').addEventListener('click', async () => {
+    if (S.status && S.status.status === 'live') return;
+    if (await askToken(false)) boot();
+  });
 
   // initial paint (placeholders) then pair + connect
   renderFrame(null);

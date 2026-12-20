@@ -29,7 +29,7 @@ for (const f of files) {
 }
 
 // ---------------------------------------------------------------- coverage check
-const javaFiles = ['CockpitView.java', 'Notif.java', 'MainActivity.java', 'Snapshot.java', 'TelemetryClient.java', 'BridgeFinder.java'];
+const javaFiles = ['CockpitView.java', 'Notif.java', 'MainActivity.java', 'Snapshot.java', 'TelemetryClient.java', 'BridgeFinder.java', 'UpdateChecker.java', 'BuildInfo.java'];
 const used = new Set();
 for (const jf of javaFiles) {
   const src = fs.readFileSync(path.join(SRC, jf), 'utf8');

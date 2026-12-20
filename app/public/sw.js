@@ -1,6 +1,6 @@
 /* SC-MFD service worker: caches the app shell so the dashboard opens instantly
  * (and offline) like a native app. Live endpoints (/events, /api/*) always go to the network. */
-const CACHE = 'sc-mfd-v3';
+const CACHE = 'sc-mfd-v4';
 const SHELL = [
   '/',
   '/index.html',
