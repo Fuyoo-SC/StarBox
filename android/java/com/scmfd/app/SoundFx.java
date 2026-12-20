@@ -5,8 +5,9 @@ import android.media.AudioAttributes;
 import android.media.SoundPool;
 
 /**
- * One short synthesized sci-fi confirm blip for every tap inside the cockpit.
+ * One short click sound (user-supplied MP3, res/raw/sfx_click.mp3) for every tap inside the cockpit.
  * Loaded once into a small SoundPool (4 streams) so rapid taps overlap cleanly and never block the UI.
+ * Playback gain is kept below full scale (0.40) so the click stays subtle.
  */
 final class SoundFx {
     private final SoundPool pool;
@@ -29,7 +30,7 @@ final class SoundFx {
 
     void play() {
         if (!ready || pool == null) return;
-        pool.play(clickId, 0.55f, 0.55f, 1, 0, 1f);
+        pool.play(clickId, 0.40f, 0.40f, 1, 0, 1f);
     }
 
     void release() {

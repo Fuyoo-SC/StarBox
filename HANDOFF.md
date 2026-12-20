@@ -5,7 +5,7 @@
 > 不读内存、不改游戏文件、不注入进程、无宏无自动化；完全免费、无广告、无付费。
 >
 > 写给下一个接手的 AI / 开发者。本文包含：项目现状、架构、文件位置、构建与调试方法、已交付内容、**尚未实现的需求**、已知卡点与用户硬约束。
-> 最后更新：2026-12-20（**v16.4.1 已交付**，见 §7.2j；仍然没做的两项见 §7.3）。
+> 最后更新：2026-12-20（**v16.4.2 已交付**，见 §7.2k；仍然没做的两项见 §7.3）。
 
 ---
 
@@ -387,6 +387,18 @@ node D:\StarCitizen\StarBox\app\frame.js transformation
   `B951C636EAB7A82CEBA9C14251586E375A3A7E67EE675A3691ED05D6FAC4D014`。未上真机。
 - 文档：`使用说明.md`（§七 表情收藏新交互、版本/大小、未验证项）、`README.md` §7、`0-先看这里`（v16.4.1）、
   本表。`StarBox.zip` 已用新 APK 与文档重打。
+
+### 7.2k v16.4.2（versionCode 22）点击音效替换为用户提供的 MP3（音量调低）
+
+- 需求：把点击音效换成 `D:\微软下载\音效.mp3`，音量稍微小一点。
+- 资源：`android/res/raw/sfx_click.mp3`（2541 字节，ID3v2.4 + MPEG1 Layer III 48 kHz 单声道 64 kbps，约 0.3 秒），
+  删除旧 `sfx_click.wav`；资源名仍为 `R.raw.sfx_click`，`SoundFx.java` 逻辑不变。
+- 音量：`SoundFx.play()` 左右声道增益 `0.55f → 0.40f`（约 −2.8 dB），`USAGE_GAME` 走媒体音量、最多 4 路并发不变。
+- 构建：APK `v16.4.2 / versionCode 22`，230,246 字节（224.8 KB），v2/v3 签名通过，SHA-256
+  `84b84afaee9a513271407885e25febd077f0fb92516a781f25afe58ab6897271`；`aapt2 dump badging` 核实版本，
+  APK 内 `res/raw/sfx_click.mp3` 与源文件哈希一致。未上手机真机试听。
+- 文档：`使用说明.md` §6.7 / 版本号 / 未验证项，`README.md` 顶部与 v16.4.2 小节，`0-先看这里-快速上手.txt`。
+- 发布：GitHub `Fuyoo-SC/StarBox` 推送 main，新增 tag/Release `v16.4.2`，附件 `StarBox.apk` 与重打的 `StarBox.zip`。
 
 ### 7.3 仍然没做
 1. **系统页右列三个自选键（切换舱门 / 端口全锁 / 端口全解）** —— 用户 2026-12-20 明确回复「**没让你删，别动**」。
