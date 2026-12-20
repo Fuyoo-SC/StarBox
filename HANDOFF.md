@@ -5,7 +5,7 @@
 > 不读内存、不改游戏文件、不注入进程、无宏无自动化；完全免费、无广告、无付费。
 >
 > 写给下一个接手的 AI / 开发者。本文包含：项目现状、架构、文件位置、构建与调试方法、已交付内容、**尚未实现的需求**、已知卡点与用户硬约束。
-> 最后更新：2026-12-20（**v16.4.5 已交付**，见 §7.2n；仍然没做的两项见 §7.3）。
+> 最后更新：2026-12-20（**v16.4.6 已交付**，见 §7.2o；仍然没做的两项见 §7.3）。
 
 ---
 
@@ -472,6 +472,17 @@ node D:\StarCitizen\StarBox\app\frame.js transformation
 - 构建：APK `16.4.5 / versionCode 25`，226,083 字节（220.8 KB），v2/v3 签名通过，`aapt2 dump badging` 核实版本，SHA-256
   `adb384191152ac76a8871ce88bfa9729a3eccd9b0439f47a771528382e2fe500`；APK 无 `res/raw`。
   文档 `使用说明.md`（§1 列表、§4.1、§6.7 改为屏幕适配、§10 未验证项）、`README.md` §11、快速上手。仍未上真机。
+
+### 7.2o v16.4.6（versionCode 26）撤销刘海 / 挖孔内边距
+
+- 用户要求：「别自动给刘海 / 挖孔让出内边距，撤销，无视刘海/挖孔情况」。
+- `MainActivity`：删除根 `FrameLayout` 的 `setOnApplyWindowInsetsListener`（v16.4.5 加入的按 `displayCutout` 安全区 padding）；
+  删除 `rootView` 字段、`onConfigurationChanged` 里 `rootView.requestApplyInsets()`，以及 `android.graphics.Insets`、`android.view.DisplayCutout` 导入。
+  `onConfigurationChanged` 仍调 `hideSystemBars()`。`layoutInDisplayCutoutMode = SHORT_EDGES` 保留 → 整屏铺满、无视刘海/挖孔。
+- 其余 v16.4.5 的自适应画布、文字缩放、预览自检（`touch()` 乘 `scale`）均未改动；未改 Java 逻辑以外代码，未重跑预览（`CockpitView` 未变）。
+- 构建：APK `16.4.6 / versionCode 26`，226,083 字节（220.8 KB），v2/v3 签名通过，`aapt2 dump badging` 核实版本，SHA-256
+  `9484b51e230adc44ad9307b3bed158ab8cc675a2812f5e3a75a909b31e7620c5`。
+  文档同步：`README.md` §12、`使用说明.md` §6.7 / 包信息 / 未验证项、快速上手标题。
 
 ### 7.3 仍然没做
 1. **系统页右列三个自选键（切换舱门 / 端口全锁 / 端口全解）** —— 用户 2026-12-20 明确回复「**没让你删，别动**」。
