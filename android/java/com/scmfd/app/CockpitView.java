@@ -56,15 +56,16 @@ public class CockpitView extends View {
         void onSlotsChanged(String shipCsv, String playerCsv);
         /** The user picked another UI language. */
         void onLanguageChanged(String code);
-        /** Start / stop the sci-fi charge-up sound while a progress bar fills (rate 1.0 = 1.5 s). */
-        void onProgressSound(boolean start, float rate);
         /** The user tapped a field of the game-link panel: show the soft keyboard with {@code current}. */
         void onInputRequested(String field, String current);
         /** The user pressed 连接: apply bridge host + telemetry passphrase. */
         void onLinkApply(String host, String passphrase, String token);
     }
 
-    public static final float DH = 900f;
+    /** Design height of the cockpit canvas; taller screens grow DH instead of squeezing the width. */
+    private static final float BASE_H = 900f;
+    /** Narrowest virtual canvas: keeps four columns + the bottom speedometer readable on tablets / foldables. */
+    private static final float MIN_W = 1500f;
     public static final int PAGES = 4;
     /** Slots per side column (left 0-3, right 4-7). */
     public static final int SIDE_SLOTS = 8;
@@ -424,7 +425,7 @@ public class CockpitView extends View {
     private int page = 0;
     private Set<String> avail = null;
 
-    private float scale = 1f, W = 1600f;
+    private float scale = 1f, W = 1600f, DH = BASE_H;
     private float topH = 96f, rowH = 135f, rowY = 751f, midT = 122f, midB = 739f;
     private float bh = 146f, bw = 365f;
     private float logoSize = 320f, logoCx = 800f, logoCy = 433f;
@@ -453,7 +454,6 @@ public class CockpitView extends View {
     private long holdStart = 0;
     private boolean holdFired = false;
     private long bootStart = 0;
-    private boolean bootProgressSfx = false;
     private boolean turretOpen = false;
     /** Remote turret the player is currently operating (0 = not in one); the button cycles 1 → 2 → 3 → exit. */
     private int turretIdx = 0;
@@ -1064,9 +1064,10 @@ public class CockpitView extends View {
         midT = M + topH + G;
         midB = rowY - G;
 
-        logoSize = clamp(Math.min(midB - midT - 2f * 110f, W * 0.19f), 240f, 320f);
+        float midH = midB - midT;
+        logoSize = clamp(Math.min(midH - 2f * 110f, Math.max(W * 0.19f, Math.min(midH * 0.26f, 320f))), 240f, 320f);
         float outer = logoSize + 52f;              // emblem + shield ring
-        float infoMin = 176f;
+        float infoMin = 260f;                      // keep both info panels wide enough for their rows
         float maxBw = (W - 2f * M - 4f * G - outer - 2f * infoMin) / 2f;
         bh = (midB - midT - 3f * G) / 4f;
         bw = Math.min(bh * 2.5f, maxBw);
@@ -1443,10 +1444,10 @@ public class CockpitView extends View {
         int fill = dragging ? C.al(C.MINT, 60) : (b.available ? C.al(C.PANEL2, 238) : C.al(C.PANEL, 170));
         int stroke = dragging ? C.lighten(C.MINT, 0.3f) : (used ? C.al(C.MINT, 215) : C.al(C.LINE2, 215));
         bevel(c, l, tp, r, bt, 14f, fill, stroke, dragging ? 2.8f : 1.6f);
-        textC(c, fit(b.cn, 22f, true, true, (r - l) - 26f), (l + r) / 2f, tp + 38f, 22f,
-                b.available ? C.CREAM : C.DIM2, Paint.Align.CENTER, true);
-        textM(c, fit(Lang.tEn(b.en), 11.5f, false, false, (r - l) - 22f), (l + r) / 2f, bt - 12f, 11.5f,
-                C.al(C.DIM, 205), Paint.Align.CENTER, false);
+        textCShrink(c, b.cn, (l + r) / 2f, tp + 38f, 22f, 15f,
+                b.available ? C.CREAM : C.DIM2, Paint.Align.CENTER, true, (r - l) - 26f);
+        textMShrink(c, Lang.tEn(b.en), (l + r) / 2f, bt - 12f, 11.5f, 8.5f,
+                C.al(C.DIM, 205), Paint.Align.CENTER, false, (r - l) - 22f);
         if (used) dot(c, r - 18f, tp + 18f, 5f, C.al(C.MINT, 240));
     }
 
@@ -1621,8 +1622,15 @@ public class CockpitView extends View {
     protected void onSizeChanged(int w, int h, int oldw, int oldh) {
         super.onSizeChanged(w, h, oldw, oldh);
         if (w <= 0 || h <= 0) return;
-        scale = Math.max(0.05f, h / DH);
-        W = Math.max(900f, w / scale);
+        // Fit the 900-high design to the screen height; when that would leave less than MIN_W of
+        // virtual width (tablets 4:3 / 16:10, unfolded foldables) fit the width instead and let the
+        // canvas grow taller (DH) so every column keeps its readable size.
+        float s = h / BASE_H;
+        float wv = w / s;
+        if (wv < MIN_W) { s = w / MIN_W; wv = MIN_W; }
+        scale = Math.max(0.05f, s);
+        W = Math.max(900f, wv);
+        DH = Math.max(BASE_H, h / scale);
         bgShaderW = -1f;
         layout();
     }
@@ -1717,6 +1725,28 @@ public class CockpitView extends View {
         String cut = tr;
         while (cut.length() > 1 && measureRaw(cut + "…", size, bold, cond) > maxW) cut = cut.substring(0, cut.length() - 1);
         return cut + "…";
+    }
+    /** Shrink the font (down to minSize) until the text fits maxW, so information is never cut to "…" when it can fit smaller. */
+    private float fitSize(String s, float size, float minSize, boolean bold, boolean cond, float maxW) {
+        String tr = Lang.t(s);
+        float sz = size, w = measureRaw(tr, sz, bold, cond);
+        for (int i = 0; i < 4 && w > maxW && sz > minSize && w > 0f; i++) {
+            sz = Math.max(minSize, sz * maxW / w * 0.985f);
+            w = measureRaw(tr, sz, bold, cond);
+        }
+        return sz;
+    }
+    private void textMShrink(Canvas c, String s, float x, float y, float size, float minSize, int color, Paint.Align align, boolean bold, float maxW) {
+        String tr = Lang.t(s);
+        float sz = fitSize(tr, size, minSize, bold, false, maxW);
+        if (measureRaw(tr, sz, bold, false) > maxW) tr = fit(s, sz, bold, false, maxW);
+        textM(c, tr, x, y, sz, color, align, bold);
+    }
+    private void textCShrink(Canvas c, String s, float x, float y, float size, float minSize, int color, Paint.Align align, boolean bold, float maxW) {
+        String tr = Lang.t(s);
+        float sz = fitSize(tr, size, minSize, bold, true, maxW);
+        if (measureRaw(tr, sz, bold, true) > maxW) tr = fit(s, sz, bold, true, maxW);
+        textC(c, tr, x, y, sz, color, align, bold);
     }
     private void rr(Canvas c, float l, float t, float r, float b, float rad, int color) {
         fp.reset(); fp.setAntiAlias(true); fp.setStyle(Paint.Style.FILL); fp.setColor(color);
@@ -1815,10 +1845,6 @@ public class CockpitView extends View {
         float grow = splash ? easeOut(clamp01(intro / 900f)) : 1f;
 
         tickHold();
-        if (bootProgressSfx && (bootStart <= 0 || t - bootStart >= BOOT_MS)) {
-            bootProgressSfx = false;
-            if (listener != null) listener.onProgressSound(false, 0f);
-        }
 
         boolean danger = mode == MODE_SHIP && s != null && s.hasHealth && s.powerOn() && s.health < 0.3f;
         if (danger) drawDanger(canvas, t);
@@ -2300,10 +2326,9 @@ public class CockpitView extends View {
                 : ("offline".equals(bs) ? "游戏未运行或遥测未开启"
                 : ("stale".equals(bs) ? "遥测数据停更" : "未连接电脑桥接")));
         textM(c, tag, W / 2f, cy + 72f, 17f, C.al(live ? C.MINT : C.RED, 235), Paint.Align.CENTER, true);
-        textC(c, fit(why, 24f, true, true, W * 0.8f), W / 2f, cy + 108f, 24f, C.al(C.CREAM, 235),
-                Paint.Align.CENTER, true);
-        textM(c, fit("右上角「游戏连接」可填写桥接地址与遥测口令", 14f, false, false, W * 0.8f),
-                W / 2f, cy + 140f, 14f, C.al(C.DIM, 235), Paint.Align.CENTER, false);
+        textCShrink(c, why, W / 2f, cy + 108f, 24f, 16f, C.al(C.CREAM, 235), Paint.Align.CENTER, true, W * 0.8f);
+        textMShrink(c, "右上角「游戏连接」可填写桥接地址与遥测口令", W / 2f, cy + 140f, 14f, 10f,
+                C.al(C.DIM, 235), Paint.Align.CENTER, false, W * 0.8f);
         if (live) {
             // 等待中 keeps its audio-spectrum waveform under the headline (连接断开 stays static)
             drawSpectrum(c, W / 2f, cy + 250f, Math.min(W * 0.62f, 920f), t);
@@ -2407,8 +2432,8 @@ public class CockpitView extends View {
         String sub = !live ? ("auth_error".equals(bs) ? "口令被拒" : ("stale".equals(bs) ? "数据停更" : "等待游戏"))
                 : (mode == MODE_SHIP ? Theme.brandCn() : (mode == MODE_PLAYER ? "步行 · 表情" : "未在驾驶位"));
         if (hasPing) sub = Lang.f("延迟 {0} ms · {1}", Math.round(s.ping), Lang.t(sub));
-        textM(c, fit(sub, 12.5f, false, false, (sr - sl) - 34f), sl + 20f, sb - 13f, 12.5f,
-                hasPing ? C.al(C.MINT, 235) : C.al(C.DIM, 215), Paint.Align.LEFT, false);
+        textMShrink(c, sub, sl + 20f, sb - 13f, 12.5f, 9f,
+                hasPing ? C.al(C.MINT, 235) : C.al(C.DIM, 215), Paint.Align.LEFT, false, (sr - sl) - 34f);
     }
 
     private void drawLinkBtn(Canvas c, Snapshot s, long t) {
@@ -2480,7 +2505,7 @@ public class CockpitView extends View {
                 pressed ? 3.2f : (newest ? 2.4f : 1.6f));
         line(c, l + 18f, tp + 16f, l + 18f, b - 16f, col, 6f);
         float w = r - l;
-        textC(c, fit(it.text, 32f, true, true, w - 250f), l + 40f, tp + (b - tp) * 0.50f, 32f, C.CREAM, Paint.Align.LEFT, true);
+        textCShrink(c, it.text, l + 40f, tp + (b - tp) * 0.50f, 32f, 21f, C.CREAM, Paint.Align.LEFT, true, w - 250f);
         String hint = notifExpand ? "点击收起 · 长按红叉清空全部"
                 : (notifs.size() > 1 ? Lang.f("点击展开全部 {0} 条", notifs.size()) : "点击展开");
         textM(c, Notif.clock(it.at) + "  ·  " + Lang.t(typeCn(it.type)) + "  ·  " + Lang.t(hint), l + 40f, b - 14f, 12.5f,
@@ -2605,12 +2630,14 @@ public class CockpitView extends View {
         String sp = s.hasSpeed ? num(s.speed, 0) : "—";
         float numSize = Math.min((b - tp) * 0.58f, 86f);
         float nw = measure(sp, numSize, true, true);
+        float maxNumW = Math.max(120f, (r - l) * 0.42f);
+        if (nw > maxNumW) { numSize *= maxNumW / nw; nw = measure(sp, numSize, true, true); }
         textM(c, "速度 SPEED", l + 24f, tp + 26f, 12f, C.al(C.DIM, 215), Paint.Align.LEFT, false);
         textC(c, sp, l + 24f, tp + (b - tp) * 0.70f, numSize, boost ? C.HOT : C.CREAM, Paint.Align.LEFT, true);
         textM(c, "m/s", l + 30f + nw, tp + (b - tp) * 0.70f, 20f, C.al(boost ? C.HOT : C.MINT, 235), Paint.Align.LEFT, true);
 
         // segmented bar
-        float bx0 = l + 24f + Math.max(nw + 80f, (r - l) * 0.36f);
+        float bx0 = l + 24f + Math.max(nw + 54f, (r - l) * 0.32f);
         float bx1 = r - 24f;
         float by = tp + (b - tp) * 0.52f;
         float cells = 34f;
@@ -2662,13 +2689,13 @@ public class CockpitView extends View {
         float aT = aboveR[1], aB = aboveR[3], aCx = (aboveR[0] + aboveR[2]) / 2f;
         String title = s.shipName == null ? "" : s.shipName.replace("\n", "  ·  ");
         float ty = aT + (aB - aT) * 0.46f;
-        textC(c, fit(title, 27f, true, true, logoSize + 60f), aCx, ty, 27f, C.CREAM, Paint.Align.CENTER, true);
+        textCShrink(c, title, aCx, ty, 27f, 17f, C.CREAM, Paint.Align.CENTER, true, logoSize + 60f);
         String subT = (s.shipMaker == null ? "" : s.shipMaker)
                 + (s.shipClass == null || s.shipClass.isEmpty() ? "" : "  ·  " + s.shipClass);
-        textM(c, fit(subT, 12f, false, false, logoSize + 60f), aCx, ty + 22f, 12f, C.al(C.DIM, 225), Paint.Align.CENTER, false);
+        textMShrink(c, subT, aCx, ty + 22f, 12f, 8.5f, C.al(C.DIM, 225), Paint.Align.CENTER, false, logoSize + 60f);
         String shieldKind = s.shieldFaceCount() == 1 ? "泡泡盾" : (s.shieldFaceCount() == 2 ? "前后盾" : (s.shieldFaceCount() >= 4 ? "四面盾" : ""));
         if (!shieldKind.isEmpty() && s.powerOn()) {
-            textM(c, shieldKind, aCx, ty + 40f, 11.5f, C.al(C.SKY, 215), Paint.Align.CENTER, false);
+            textMShrink(c, shieldKind, aCx, ty + 40f, 11.5f, 8.5f, C.al(C.SKY, 215), Paint.Align.CENTER, false, logoSize + 60f);
         }
 
         float bT = belowR[1], bB = belowR[3], bCx = (belowR[0] + belowR[2]) / 2f;
@@ -2710,14 +2737,29 @@ public class CockpitView extends View {
         int n = p.rows.size();
         if (n > 0) {
             float avail = b - tp;
-            float rh = Math.min(avail / n, 68f);
+            float rh = Math.min(avail / n, 68f * clamp(DH / BASE_H, 1f, 1.35f));
             float y0 = tp + Math.max(0f, (avail - rh * n) / 2f);
+            float maxTxt = Math.max(40f, w - 8f);
             for (int i = 0; i < n; i++) {
                 Row row = p.rows.get(i);
                 float mid = y0 + i * rh + rh / 2f;
                 float ts = Math.min(rh * 0.50f, 26f);
-                textC(c, fit(row.k, ts, true, true, w * 0.58f), l, mid + ts * 0.36f, ts, C.al(C.CREAM, 232), Paint.Align.LEFT, true);
-                textC(c, fit(row.v, ts, true, true, w * 0.40f), rt, mid + ts * 0.36f, ts, row.col, Paint.Align.RIGHT, true);
+                // narrow panels: shrink label + value together (down to 11) so both stay complete
+                String kTxt = Lang.t(row.k), vTxt = Lang.t(row.v);
+                float kw = measureRaw(kTxt, ts, true, true), vw = measureRaw(vTxt, ts, true, true);
+                for (int k = 0; k < 6 && kw + vw > maxTxt && ts > 11f && kw + vw > 0f; k++) {
+                    ts = Math.max(11f, ts * maxTxt / (kw + vw) * 0.985f);
+                    kw = measureRaw(kTxt, ts, true, true); vw = measureRaw(vTxt, ts, true, true);
+                }
+                if (kw + vw > maxTxt) {
+                    // only cut when even the minimum font cannot fit: short labels stay whole and the
+                    // remaining width goes to the value instead of a fixed 42% column
+                    float lMax = Math.min(kw, maxTxt * 0.40f);
+                    if (kw > lMax) { kTxt = fit(kTxt, ts, true, true, lMax); kw = lMax; }
+                    vTxt = fit(vTxt, ts, true, true, Math.max(30f, maxTxt - kw - 4f));
+                }
+                textC(c, kTxt, l, mid + ts * 0.36f, ts, C.al(C.CREAM, 232), Paint.Align.LEFT, true);
+                textC(c, vTxt, rt, mid + ts * 0.36f, ts, row.col, Paint.Align.RIGHT, true);
                 if (i < n - 1) line(c, l, y0 + (i + 1) * rh, rt, y0 + (i + 1) * rh, C.al(C.LINE, 150), 1f);
             }
         }
@@ -2752,8 +2794,8 @@ public class CockpitView extends View {
             boolean pr = ("ntog:" + ty.id).equals(pressedKey);
             bevel(c, r[0], r[1], r[2], r[3], 12f, pr ? C.al(C.PANEL2, 255) : C.al(C.PANEL, 235),
                     on ? C.al(C.MINT, 200) : C.al(C.LINE2, 190), on ? 2f : 1.4f);
-            textC(c, fit(ty.cn, 20f, true, true, (r[2] - r[0]) - 84f), r[0] + 16f, r[1] + 41f, 20f,
-                    on ? C.CREAM : C.al(C.DIM, 235), Paint.Align.LEFT, true);
+            textCShrink(c, ty.cn, r[0] + 16f, r[1] + 41f, 20f, 13f,
+                    on ? C.CREAM : C.al(C.DIM, 235), Paint.Align.LEFT, true, (r[2] - r[0]) - 84f);
             // square toggle
             float bx = r[2] - 56f, by = r[1] + 11f, bs = 42f;
             rr(c, bx, by, bx + bs, by + bs, 5f, on ? C.al(C.MINT, 235) : C.al(C.PANEL2, 235));
@@ -2782,8 +2824,8 @@ public class CockpitView extends View {
                 : ("stale".equals(bs) || "offline".equals(bs)) ? C.HOT : C.DIM;
         String ship = s != null && s.hasVehicle && s.shipName != null ? s.shipName.replace("\n", " ") : "";
         dot(c, l + 44f, tp + 108f, 6f, bsCol);
-        textM(c, fit(Lang.f("状态 {0}", Lang.t(bsCn)) + (ship.isEmpty() ? "" : "  ·  " + ship), 15f, false, false, r - l - 90f),
-                l + 62f, tp + 114f, 15f, C.al(C.CREAM, 230), Paint.Align.LEFT, false);
+        textMShrink(c, Lang.f("状态 {0}", Lang.t(bsCn)) + (ship.isEmpty() ? "" : "  ·  " + ship),
+                l + 62f, tp + 114f, 15f, 10f, C.al(C.CREAM, 230), Paint.Align.LEFT, false, r - l - 90f);
         textM(c, "填这台电脑的遥测口令即可控制它的星际公民；另一台电脑请同时改桥接地址",
                 l + 36f, tp + 148f, 14f, C.al(C.DIM, 230), Paint.Align.LEFT, false);
 
@@ -2815,11 +2857,14 @@ public class CockpitView extends View {
                         : i == 1 ? "点击输入口令（留空 = 本机配置）" : "点击输入配对码";
             }
             boolean placeholder = shown.startsWith("点击输入");
-            String draw = fit(shown, 26f, true, true, fr[2] - fr[0] - 46f);
-            textC(c, draw, fr[0] + 22f, fr[1] + 94f, 26f,
+            float fMax = fr[2] - fr[0] - 46f;
+            float fsz = fitSize(shown, 26f, 16f, true, true, fMax);
+            String draw = Lang.t(shown);
+            if (measureRaw(draw, fsz, true, true) > fMax) draw = fit(shown, fsz, true, true, fMax);
+            textC(c, draw, fr[0] + 22f, fr[1] + 94f, fsz,
                     placeholder ? C.al(C.DIM, 235) : C.al(C.MINT, 245), Paint.Align.LEFT, true);
             if (editing && ((t / 500) % 2 == 0)) {
-                float cx = fr[0] + 22f + measure(draw, 26f, true, true) + 5f;
+                float cx = fr[0] + 22f + measureRaw(draw, fsz, true, true) + 5f;
                 line(c, cx, fr[1] + 68f, cx, fr[1] + 100f, C.CREAM, 3f);
             }
         }
@@ -2830,8 +2875,8 @@ public class CockpitView extends View {
                 C.lighten(C.MINT, 0.2f), pa ? 3.2f : 2.4f);
         textC(c, "连接并保存口令", (ar[0] + ar[2]) / 2f, ar[1] + 64f, 32f, C.CREAM, Paint.Align.CENTER, true);
 
-        textM(c, fit(Lang.t("非官方工具 · 与 RSI / CIG 无关"), 13f, false, false, r - l - 72f),
-                (l + r) / 2f, b - 24f, 13f, C.al(C.DIM, 200), Paint.Align.CENTER, false);
+        textMShrink(c, "非官方工具 · 与 RSI / CIG 无关", (l + r) / 2f, b - 24f, 13f, 10f,
+                C.al(C.DIM, 200), Paint.Align.CENTER, false, r - l - 72f);
     }
 
     // ---- player (on foot) mode
@@ -2862,10 +2907,10 @@ public class CockpitView extends View {
             float cx = (b.r[0] + b.r[2]) / 2f, w = b.r[2] - b.r[0], h = b.r[3] - b.r[1];
             if (fav) textC(c, "★", b.r[2] - 20f, b.r[1] + 28f, 20f, C.al(C.MINT, 240), Paint.Align.CENTER, true);
             float ls = Math.min(w * 0.13f, Math.min(h * 0.32f, 44f));
-            textC(c, fit(b.cn, ls, true, true, w - 20f), cx, b.r[1] + h * 0.52f, ls,
-                    b.available ? C.CREAM : C.DIM2, Paint.Align.CENTER, true);
-            textM(c, fit(Lang.tEn(b.en), Math.min(w * 0.05f, 13f), false, false, w - 16f), cx, b.r[3] - 14f,
-                    Math.min(w * 0.05f, 13f), C.al(C.DIM, 195), Paint.Align.CENTER, false);
+            textCShrink(c, b.cn, cx, b.r[1] + h * 0.52f, ls, ls * 0.62f,
+                    b.available ? C.CREAM : C.DIM2, Paint.Align.CENTER, true, w - 20f);
+            float ens = Math.min(w * 0.05f, 13f);
+            textMShrink(c, Lang.tEn(b.en), cx, b.r[3] - 14f, ens, ens * 0.78f, C.al(C.DIM, 195), Paint.Align.CENTER, false, w - 16f);
         }
 
         // page indicator: "第 N 页" above a horizontal row of dots, same style as the ship pages
@@ -2963,11 +3008,11 @@ public class CockpitView extends View {
         }
         float cx = (l + r) / 2f, w = r - l, h = b - tp;
         float bs = Math.min(h * 0.44f, 42f);
-        textC(c, fit(big, bs, true, true, w - 40f), cx, tp + h * 0.50f, bs,
-                hot ? C.CREAM : C.al(col, 245), Paint.Align.CENTER, true);
+        textCShrink(c, big, cx, tp + h * 0.50f, bs, bs * 0.62f,
+                hot ? C.CREAM : C.al(col, 245), Paint.Align.CENTER, true, w - 40f);
         float ss = Math.min(h * 0.19f, 18f);
-        textM(c, fit(sub, ss, false, false, w - 40f), cx, b - 22f, ss,
-                hot ? C.al(col, 250) : C.al(col, 205), Paint.Align.CENTER, false);
+        textMShrink(c, sub, cx, b - 22f, ss, ss * 0.72f,
+                hot ? C.al(col, 250) : C.al(col, 205), Paint.Align.CENTER, false, w - 40f);
     }
 
     private void drawDragGhost(Canvas c, long t) {
@@ -3037,14 +3082,14 @@ public class CockpitView extends View {
         float enS = Math.min(w * 0.045f, 14f);
         if (b.square) enS = Math.min(w * 0.10f, 13f);
         float yLabel = hasVal ? tp + h * 0.44f : tp + h * 0.52f;
-        textC(c, fit(b.cn, ls, true, true, w - 20f), cx, yLabel, ls, textCol, Paint.Align.CENTER, true);
+        textCShrink(c, b.cn, cx, yLabel, ls, ls * 0.64f, textCol, Paint.Align.CENTER, true, w - 20f);
         if (hasVal) {
-            textC(c, fit(val, vs, true, true, w - 20f), cx, tp + h * 0.70f, vs, valCol, Paint.Align.CENTER, true);
+            textCShrink(c, val, cx, tp + h * 0.70f, vs, vs * 0.68f, valCol, Paint.Align.CENTER, true, w - 20f);
         } else if (b.oneShot && !b.hold) {
             chevrons(c, cx, tp + h * 0.68f, 1, 3, vs * 0.32f, C.al(valCol, 185), Math.max(2f, vs * 0.13f));
         }
         int enCol = lit ? C.al(C.BG, 170) : (b.primary && b.available ? C.al(C.HOT, 235) : C.al(C.DIM, 195));
-        textM(c, fit(Lang.tEn(b.en), enS, false, false, w - 18f), cx, bt - 12f, enS, enCol, Paint.Align.CENTER, false);
+        textMShrink(c, Lang.tEn(b.en), cx, bt - 12f, enS, enS * 0.74f, enCol, Paint.Align.CENTER, false, w - 18f);
 
         if (b.hold && b.progress > 0f) {
             rr(c, l + 10f, bt - 26f, l + 10f + (w - 20f) * b.progress, bt - 18f, 3f, C.al(C.RED, 240));
@@ -3430,11 +3475,7 @@ public class CockpitView extends View {
                     handler.postDelayed(longPress, pressedKey.startsWith("emote:") ? 420 : 650);
                 }
                 Btn b = pressedKey == null ? null : findBtn(pressedKey);
-                if (b != null && b.hold) {
-                    holdBtn = b; holdStart = now(); b.progress = 0f;
-                    // charge-up sweep runs for the whole 1.5 s hold (sfx_progress.wav is 1.5 s)
-                    if (listener != null) listener.onProgressSound(true, 1f);
-                }
+                if (b != null && b.hold) { holdBtn = b; holdStart = now(); b.progress = 0f; }
                 else if (b != null && !b.empty && slotIndexOf(mode(snap), pressedKey) >= 0) {
                     handler.postDelayed(longPress, 650);      // long-press a slot → button customiser
                 }
@@ -3484,10 +3525,7 @@ public class CockpitView extends View {
                 String k = pressedKey;
                 pressedKey = null;
                 if (holdBtn != null) {
-                    if (!holdFired) {
-                        holdBtn.progress = 0f;
-                        if (listener != null) listener.onProgressSound(false, 0f);
-                    }
+                    if (!holdFired) { holdBtn.progress = 0f; }
                     holdBtn = null;
                     invalidate();
                     return true;
@@ -3498,10 +3536,7 @@ public class CockpitView extends View {
             }
             case MotionEvent.ACTION_CANCEL:
                 handler.removeCallbacks(longPress);
-                if (holdBtn != null) {
-                    holdBtn.progress = 0f; holdBtn = null;
-                    if (listener != null) listener.onProgressSound(false, 0f);
-                }
+                if (holdBtn != null) { holdBtn.progress = 0f; holdBtn = null; }
                 dragging = false; dragId = null; pressedKey = null;
                 invalidate();
                 return true;
@@ -3578,10 +3613,7 @@ public class CockpitView extends View {
         if (K_START.equals(k)) {
             haptic(20);
             bootStart = now();
-            bootProgressSfx = true;
             if (listener != null) {
-                // speed the 1.5 s sweep up to BOOT_MS so the lock-on blip lands with the ring
-                listener.onProgressSound(true, HOLD_MS / (float) BOOT_MS);
                 // main power is off here: a cold ship needs the power command first, v_flightready
                 // only arms flight systems and can be rejected while the main switch is still off
                 String act;

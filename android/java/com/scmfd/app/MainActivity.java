@@ -2,6 +2,8 @@ package com.scmfd.app;
 
 import android.app.Activity;
 import android.content.SharedPreferences;
+import android.content.res.Configuration;
+import android.graphics.Insets;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -9,6 +11,7 @@ import android.os.Looper;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
+import android.view.DisplayCutout;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -33,8 +36,8 @@ import java.util.Set;
  */
 public class MainActivity extends Activity implements CockpitView.Listener, TelemetryClient.Listener {
     private CockpitView view;
+    private FrameLayout rootView;
     private TelemetryClient client;
-    private SoundFx fx;
     private SharedPreferences prefs;
     private EditText input;                 // invisible field that only carries the soft keyboard
     private boolean inputInternal = false;
@@ -54,7 +57,6 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         prefs = getSharedPreferences("scmfd", MODE_PRIVATE);
-        fx = new SoundFx(this);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if (Build.VERSION.SDK_INT >= 28) {
             WindowManager.LayoutParams lp = getWindow().getAttributes();
@@ -63,6 +65,26 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
         }
 
         FrameLayout root = new FrameLayout(this);
+        rootView = root;
+        root.setBackgroundColor(C.BG);
+        // keep the cockpit clear of camera cutouts / notches in landscape on every phone & tablet
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
+            int l = 0, t = 0, r = 0, b = 0;
+            if (Build.VERSION.SDK_INT >= 30) {
+                Insets cut = insets.getInsets(WindowInsets.Type.displayCutout());
+                l = cut.left; t = cut.top; r = cut.right; b = cut.bottom;
+            } else if (Build.VERSION.SDK_INT >= 28) {
+                DisplayCutout dc = insets.getDisplayCutout();
+                if (dc != null) {
+                    l = dc.getSafeInsetLeft(); t = dc.getSafeInsetTop();
+                    r = dc.getSafeInsetRight(); b = dc.getSafeInsetBottom();
+                }
+            }
+            if (v.getPaddingLeft() != l || v.getPaddingTop() != t || v.getPaddingRight() != r || v.getPaddingBottom() != b) {
+                v.setPadding(l, t, r, b);
+            }
+            return insets;
+        });
         view = new CockpitView(this);
         view.setListener(this);
         root.addView(view, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
@@ -311,11 +333,6 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
         prefs.edit().putString("lang", code).apply();
     }
 
-    @Override
-    public void onProgressSound(boolean start, float rate) {
-        if (fx == null) return;
-        if (start) fx.startProgress(rate); else fx.stopProgress();
-    }
 
     @Override
     public void onInputRequested(String field, String current) {
@@ -430,6 +447,13 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
     }
 
     @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        hideSystemBars();
+        if (rootView != null) rootView.requestApplyInsets();
+    }
+
+    @Override
     public void onBackPressed() {
         if (view != null && view.isLangOpen()) {
             view.setLangOpen(false);
@@ -450,14 +474,6 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
     @Override
     protected void onDestroy() {
         if (client != null) client.stop();
-        if (fx != null) fx.release();
         super.onDestroy();
-    }
-
-    /** Every touch that lands anywhere in the cockpit gets the short sci-fi click. */
-    @Override
-    public boolean dispatchTouchEvent(MotionEvent ev) {
-        if (ev.getActionMasked() == MotionEvent.ACTION_DOWN && fx != null) fx.play();
-        return super.dispatchTouchEvent(ev);
     }
 }

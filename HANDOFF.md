@@ -5,7 +5,7 @@
 > 不读内存、不改游戏文件、不注入进程、无宏无自动化；完全免费、无广告、无付费。
 >
 > 写给下一个接手的 AI / 开发者。本文包含：项目现状、架构、文件位置、构建与调试方法、已交付内容、**尚未实现的需求**、已知卡点与用户硬约束。
-> 最后更新：2026-12-20（**v16.4.4 已交付**，见 §7.2m；仍然没做的两项见 §7.3）。
+> 最后更新：2026-12-20（**v16.4.5 已交付**，见 §7.2n；仍然没做的两项见 §7.3）。
 
 ---
 
@@ -447,6 +447,31 @@ node D:\StarCitizen\StarBox\app\frame.js transformation
   SHA-256 `84d0dfb27ba95f95458cc32645a57452c7fddb4642b2369252720ddddbb48804`；
   APK 内两个 WAV 与 `res/raw` 文件哈希一致。文档 `使用说明.md` §6.7/版本/未验证项、`README.md` §10、快速上手。
   仍未上手机真机试听。
+
+### 7.2n v16.4.5（versionCode 25）全终端适配 + 删除全部音效
+
+- 用户需求：①平板打开会怎样；②适配所有移动终端；③让信息显示完全，不要大量 "XX…"，可按屏幕大小缩小字体和 UI；④删除所有音效。
+- 删除音效：删 `SoundFx.java`、`res/raw/sfx_click.wav`、`res/raw/sfx_progress.wav`、`android/tools/gen_sfx.py`；
+  `CockpitView.Listener` 去掉 `onProgressSound`，删除 ACTION_DOWN/UP/CANCEL、K_START、onDraw 中的音效回调与 `bootProgressSfx`；
+  `MainActivity` 去掉 `SoundFx fx`、初始化、`onDestroy` 释放与 `dispatchTouchEvent` 播放；`PreviewActions` 去掉音效断言（回到 12 项）；
+  `gen_sfx.py` 随之删除。APK 内无 `res/raw`，dex 无 `SoundFx`。
+- 自适应画布：`CockpitView.DH` 由 `public static final 900f` 改为实例字段（默认 900）；`onSizeChanged`：先 `s=h/900`，
+  若 `w/s < 1500` 则 `s=w/1500`、`W=1500`；`DH=Math.max(900,h/s)`。效果：4:3 平板 1500×1125，16:10 1500×937，1.11:1 折叠屏 1500×1350，
+  16:9 1600×900，20:9 2000×900，超宽 2400×900（手机布局不变）。
+- `layout()`：`infoMin 176→260`；`logoSize = clamp(min(midH-220, max(W*0.19, min(midH*0.26,320))),240,320)`；
+  其余分区全部沿 `DH` 推导，无需改。
+- `drawPanel`：行高上限 `68*clamp(DH/900,1,1.35)`；每行按 `measureRaw` 循环缩 ts（26→最低 11）直到 标签+数值 ≤ 面板宽-8，
+  仍超才截断且短标签保留完整、剩余宽度给数值列（修复 "位置 Area18 · Riker Memorial Spaceport" 被截成 "Area18 · Rik…"）。
+- 新辅助：`fitSize / textMShrink / textCShrink`（命中不了不缩小，按比例一次或多次缩到 minSize，仍超再 `fit()`）。
+  已替换：状态栏副标题、飞船名/厂商型号/护盾类型、通知卡正文、通知设置项、连接面板状态行与输入值/占位/页脚、按钮中英文标签、表情格、
+  自定义按钮卡片、拖拽提示主副文案、等待页主副文案。`fit()` 仅剩拖拽浮标等极少处。
+- `MainActivity`：根 `rootView` 设 `setOnApplyWindowInsetsListener`，API30+ `getInsets(displayCutout())`、API28–29 `getDisplayCutout()` 的 safe inset
+  作为 padding；新增 `onConfigurationChanged` 调 `hideSystemBars()` + `rootView.requestApplyInsets()`；root 背景 `C.BG`。
+- 预览自检：`PreviewDrag` / `PreviewActions` 新增 `touch()`（虚拟坐标×`scale` 后构造 MotionEvent，因 `onTouchEvent` 会除 `scale`）。
+  在 1200/1440/1600/2000/2400 五档宽度跑 Preview：Drag 12 项、Actions 12 项全过；逐张核对 page0–3、player、等待页、cust、lang、link、notif、turret 截图无截断/重叠。
+- 构建：APK `16.4.5 / versionCode 25`，226,083 字节（220.8 KB），v2/v3 签名通过，`aapt2 dump badging` 核实版本，SHA-256
+  `adb384191152ac76a8871ce88bfa9729a3eccd9b0439f47a771528382e2fe500`；APK 无 `res/raw`。
+  文档 `使用说明.md`（§1 列表、§4.1、§6.7 改为屏幕适配、§10 未验证项）、`README.md` §11、快速上手。仍未上真机。
 
 ### 7.3 仍然没做
 1. **系统页右列三个自选键（切换舱门 / 端口全锁 / 端口全解）** —— 用户 2026-12-20 明确回复「**没让你删，别动**」。

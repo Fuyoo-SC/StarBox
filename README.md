@@ -10,7 +10,7 @@
 把《星际公民》的实时遥测数据投到手机浏览器里，做成一块和参考照片同风格的便携 MFD 仪表盘（PC 端桥接 + 手机端网页，无需 Stream Deck）。
 
 > **GitHub 仓库：** <https://github.com/Fuyoo-SC/StarBox>
-> **下载成品（Android APK / 完整分发包）：** [Releases · v16.4.4](https://github.com/Fuyoo-SC/StarBox/releases/tag/v16.4.4)
+> **下载成品（Android APK / 完整分发包）：** [Releases · v16.4.5](https://github.com/Fuyoo-SC/StarBox/releases/tag/v16.4.5)
 > 源码运行只需 Node.js 18+：`cd app && npm install && node server.js`（详见下方）。
 
 ## 快速使用
@@ -24,7 +24,7 @@
 4. 做成手机 App 打开：页面已带 `manifest.webmanifest` + Service Worker + 应用图标（横屏、全屏）。在 Chrome 里点菜单 **⋮ → 添加到主屏幕 → 安装/创建快捷方式**，桌面会出现 "SC-MFD" 图标，点开即全屏仪表盘。注：手机 Chrome 只在 HTTPS/localhost 下才会弹出自动安装横幅和启用 Service Worker；经局域网 `http://192.168.x.x` 访问时用上述菜单手动添加即可，功能不受影响。
 5. 在游戏里**坐上飞船驾驶座**后，仪表盘会自动点亮；在舰内步行时会显示步行面板（表情、手电、头盔等）。
 
-> **原生 Android App（推荐）**：安装包在 [Releases · v16.4.4](https://github.com/Fuyoo-SC/StarBox/releases/tag/v16.4.4) 的 `StarBox.apk`；或下载 `StarBox.zip` 解压，内含 APK、桥接源码与全部文档（解压后直接双击 `start-mfd.bat` 即可，无需 `npm install`）。
+> **原生 Android App（推荐）**：安装包在 [Releases · v16.4.5](https://github.com/Fuyoo-SC/StarBox/releases/tag/v16.4.5) 的 `StarBox.apk`；或下载 `StarBox.zip` 解压，内含 APK、桥接源码与全部文档（解压后直接双击 `start-mfd.bat` 即可，无需 `npm install`）。
 > 直接 `git clone` 源码的话仓库里不含 APK：可以下载 Release 的 APK 放进项目根目录，然后手机浏览器打开 `http://<电脑IP>:8787/StarBox.apk` 下载安装（旧地址 `/app.apk` 同样可用）。
 > 面向使用者的完整说明见 [`使用说明.md`](使用说明.md)，最简步骤见 [`0-先看这里-快速上手.txt`](0-先看这里-快速上手.txt)。
 
@@ -87,7 +87,7 @@ StarBox/
 
 ## 手机 App（原生 Android APK，不是网页）
 
-- 安装包：`StarBox.apk`（包名 `com.scmfd.app`，当前 **v16.4.4 / versionCode 24**，minSdk 24（Android 7.0）/ targetSdk 34，约 373 KB）。从 [Releases](https://github.com/Fuyoo-SC/StarBox/releases/tag/v16.4.4) 下载，或解压 `StarBox.zip`；也可在桥接运行时用手机浏览器打开 `http://<电脑IP>:8787/StarBox.apk` 下载（需先把 APK 放到项目根目录，需允许"安装未知应用"）。
+- 安装包：`StarBox.apk`（包名 `com.scmfd.app`，当前 **v16.4.5 / versionCode 25**，minSdk 24（Android 7.0）/ targetSdk 34，约 221 KB）。从 [Releases](https://github.com/Fuyoo-SC/StarBox/releases/tag/v16.4.5) 下载，或解压 `StarBox.zip`；也可在桥接运行时用手机浏览器打开 `http://<电脑IP>:8787/StarBox.apk` 下载（需先把 APK 放到项目根目录，需允许"安装未知应用"）。
 - 源码：`android\java\com\scmfd\app\`（纯 Java + Canvas 自绘，无第三方库、无 WebView）：
   `MainActivity`（全屏沉浸、横屏、常亮、编排工具条）、`MfdView`（绘制 + 触摸/拖拽/缩放/布局存取）、`Widgets`（22 个模块的绘制与默认布局）、`Snapshot`（遥测帧解析）、`TelemetryClient`（SSE + 触发动作）、`ShipImages`（舰船轮廓下载/缓存/回退剪影）。
 - 构建：需要 **JDK 17 + Android SDK（platform-34、build-tools 34）**，执行 `powershell -ExecutionPolicy Bypass -File android\build.ps1` 即可重新出包（aapt2 → javac → d8 → zipalign → apksigner）。脚本按 `SC_JDK` / `JAVA_HOME` 找 JDK，按 `ANDROID_HOME` / `ANDROID_SDK_ROOT` 找 SDK；签名密钥可用 `SC_KEYSTORE` 指定，找不到时会用 keytool 自动生成 `android/scmfd-release.keystore`（已在 `.gitignore`，仅本地自签用途）。产物在 `android/out/StarBox.apk` 并自动复制到项目根目录。
@@ -661,3 +661,21 @@ CIG 于 2026-12-18 随 Telemetry / StarDeck 一并发布了 **Star Citizen Devel
 - APK `16.4.4 / versionCode 24`，381,868 字节（372.9 KB），v2/v3 签名通过，SHA-256
   `84d0dfb27ba95f95458cc32645a57452c7fddb4642b2369252720ddddbb48804`；APK 内 `res/raw/sfx_click.wav`、
   `res/raw/sfx_progress.wav` 与生成文件哈希一致。音效仍未上手机真机试听。
+
+### 11. 全终端适配 + 删除全部音效（v16.4.5，versionCode 25）
+
+- **删除全部音效**：移除了 `SoundFx.java`、`res/raw/sfx_click.wav`、`res/raw/sfx_progress.wav`、`android/tools/gen_sfx.py`
+  以及 `CockpitView.Listener.onProgressSound`、`MainActivity` 的 SoundPool 初始化/释放/触摸播放与相关预览断言；APK 内不再含 `res/raw`。
+- **适配所有移动终端**（手机 / 平板 / 折叠屏 / 超宽屏）：
+  - 虚拟画布由固定 900 高改为自适应：默认高度 900 等比缩放；当按高度缩放后虚拟宽度不足 **1500**（16:10、4:3 平板，方屏折叠屏）时改为按宽度适配，
+    虚拟宽度保持 1500、画布高度 `DH` 随屏幕变高（如 4:3 → 1500×1125，折叠屏 1.11:1 → 1500×1350），布局分区按 `DH` 计算。
+  - 左右信息面板最小宽度由 176 提到 **260**，Logo 尺寸随中间区域高度增长（上限 320），底部速度表按宽度自动缩数字/条形起点并重新分配间距。
+  - **文字自适应**：新增 `fitSize / textMShrink / textCShrink`，面板行、状态副标题、飞船名/副标题、按钮中英文、通知正文、设置项、连接面板字段、
+    等待页文案等在超宽时会先把字号等比缩到最小（面板行 26→11，其余约 60%–78%），仍放不下才截断；面板行回退时把剩余宽度让给数值列，
+    示例 "Area18 · Riker Memorial Spaceport" 在 1500 宽下完整显示。
+  - **安全区**：`MainActivity` 给根布局设置 `OnApplyWindowInsetsListener`，按 `displayCutout` 安全边距加 padding（API 30+ 用 `WindowInsets.Type.displayCutout()`，
+    API 28–29 用 `DisplayCutout`），并处理 `onConfigurationChanged`（折叠屏展开/分屏时重新请求 insets 与沉浸式）。
+  - 预览自检的 `PreviewDrag` / `PreviewActions` 触摸坐标改为乘以 `scale`，在任意宽高比下可跑；已在 4:3(1200)、16:10(1440)、16:9(1600)、20:9(2000)、超宽(2400)
+    五档宽度运行 Preview：**PreviewDrag 12 项、PreviewActions 12 项全部通过**，并逐张核对了 page0–3、player、等待页、通知、语言、连接、自定义面板截图。
+- APK `16.4.5 / versionCode 25`，226,083 字节（220.8 KB），v2/v3 签名通过，`aapt2 dump badging` 已核实版本，无 `res/raw`，SHA-256
+  `adb384191152ac76a8871ce88bfa9729a3eccd9b0439f47a771528382e2fe500`。

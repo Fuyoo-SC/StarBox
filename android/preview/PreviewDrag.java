@@ -74,9 +74,9 @@ public class PreviewDrag {
 
         // 6. holding an emote enters drag mode (health value replaced by the drop hint) until cancel
         float[] r = emoteRect(v, "emote_agree");
-        v.onTouchEvent(new MotionEvent(MotionEvent.ACTION_DOWN, (r[0] + r[2]) / 2f, (r[1] + r[3]) / 2f));
+        touch(v, MotionEvent.ACTION_DOWN, (r[0] + r[2]) / 2f, (r[1] + r[3]) / 2f);
         check("press starts drag", Boolean.TRUE.equals(get(v, "dragging")) && get(v, "dragId") != null);
-        v.onTouchEvent(new MotionEvent(MotionEvent.ACTION_CANCEL, (r[0] + r[2]) / 2f, (r[1] + r[3]) / 2f));
+        touch(v, MotionEvent.ACTION_CANCEL, (r[0] + r[2]) / 2f, (r[1] + r[3]) / 2f);
         check("cancel ends drag", !Boolean.TRUE.equals(get(v, "dragging")) && get(v, "dragId") == null);
 
         System.out.println("drag checks: " + pass + " passed, " + fail + " failed");
@@ -96,6 +96,12 @@ public class PreviewDrag {
         v.setSnapshot(foot);
         v.onSizeChanged(w, h, 0, 0);
         return v;
+    }
+
+    /** Touch coordinates are given in virtual canvas units; MotionEvent arrives in screen pixels. */
+    private static void touch(CockpitView v, int action, float x, float y) throws Exception {
+        float sc = (Float) get(v, "scale");
+        v.onTouchEvent(new MotionEvent(action, x * sc, y * sc));
     }
 
     private static Object get(Object o, String name) throws Exception {
@@ -135,23 +141,23 @@ public class PreviewDrag {
     private static void drag(CockpitView v, String emoteId, float x, float y) throws Exception {
         float[] r = emoteRect(v, emoteId);
         float cx = (r[0] + r[2]) / 2f, cy = (r[1] + r[3]) / 2f;
-        v.onTouchEvent(new MotionEvent(MotionEvent.ACTION_DOWN, cx, cy));
-        v.onTouchEvent(new MotionEvent(MotionEvent.ACTION_MOVE, (cx + x) / 2f, (cy + y) / 2f));
-        v.onTouchEvent(new MotionEvent(MotionEvent.ACTION_MOVE, x, y));
-        v.onTouchEvent(new MotionEvent(MotionEvent.ACTION_UP, x, y));
+        touch(v, MotionEvent.ACTION_DOWN, cx, cy);
+        touch(v, MotionEvent.ACTION_MOVE, (cx + x) / 2f, (cy + y) / 2f);
+        touch(v, MotionEvent.ACTION_MOVE, x, y);
+        touch(v, MotionEvent.ACTION_UP, x, y);
     }
 
     private static void dragShot(CockpitView v, int w, int h, File f, String emoteId, float x, float y) throws Exception {
         float[] r = emoteRect(v, emoteId);
         float cx = (r[0] + r[2]) / 2f, cy = (r[1] + r[3]) / 2f;
-        v.onTouchEvent(new MotionEvent(MotionEvent.ACTION_DOWN, cx, cy));
-        v.onTouchEvent(new MotionEvent(MotionEvent.ACTION_MOVE, (cx + x) / 2f, (cy + y) / 2f));
-        v.onTouchEvent(new MotionEvent(MotionEvent.ACTION_MOVE, x, y));
+        touch(v, MotionEvent.ACTION_DOWN, cx, cy);
+        touch(v, MotionEvent.ACTION_MOVE, (cx + x) / 2f, (cy + y) / 2f);
+        touch(v, MotionEvent.ACTION_MOVE, x, y);
         Thread.sleep(40);
         BufferedImage img = new BufferedImage(w, h, BufferedImage.TYPE_INT_ARGB);
         v.onDraw(new Canvas(img));
         ImageIO.write(img, "png", f);
-        v.onTouchEvent(new MotionEvent(MotionEvent.ACTION_CANCEL, x, y));
+        touch(v, MotionEvent.ACTION_CANCEL, x, y);
     }
 
     private static String lastNotif(CockpitView v) {
