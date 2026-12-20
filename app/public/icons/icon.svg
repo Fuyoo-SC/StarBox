@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="36%" r="78%">
+      <stop offset="0" stop-color="#112b2d"/>
+      <stop offset="0.6" stop-color="#081516"/>
+      <stop offset="1" stop-color="#030808"/>
+    </radialGradient>
+    <linearGradient id="ring" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2fd9a8"/>
+      <stop offset="0.55" stop-color="#7df5c9"/>
+      <stop offset="1" stop-color="#c9ffec"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" fill="url(#bg)"/>
+  <circle cx="256" cy="256" r="190" fill="none" stroke="#123632" stroke-width="22"/>
+  <circle cx="256" cy="256" r="190" fill="none" stroke="url(#ring)" stroke-width="22" stroke-linecap="round"
+          stroke-dasharray="1010 184" transform="rotate(-112 256 256)"/>
+  <circle cx="256" cy="256" r="164" fill="none" stroke="rgba(125,245,201,.28)" stroke-width="3" stroke-dasharray="2 14"/>
+  <g transform="translate(256 258) scale(1.26) translate(-110 -110)" fill="#f3efe4">
+    <path d="M110 10 C114 10 117 18 118 30 L121 66 L128 92 L127 150 L119 182 L110 176 L101 182 L93 150 L92 92 L99 66 L102 30 C103 18 106 10 110 10 Z"/>
+    <path d="M96 74 L58 108 L20 138 L16 152 L40 146 L64 133 L92 121 Z"/>
+    <path d="M124 74 L162 108 L200 138 L204 152 L180 146 L156 133 L128 121 Z"/>
+    <path d="M28 140 L10 143 L10 148 L30 145 Z"/>
+    <path d="M192 140 L210 143 L210 148 L190 145 Z"/>
+    <path d="M95 146 L72 170 L70 180 L88 172 L100 160 Z"/>
+    <path d="M125 146 L148 170 L150 180 L132 172 L120 160 Z"/>
+    <ellipse cx="110" cy="62" rx="5.5" ry="17" fill="#0b1315"/>
+    <path d="M104 128h12v22h-12z" fill="#0b1315" opacity=".85"/>
+    <circle cx="110" cy="166" r="7" fill="#0b1315"/>
+    <circle cx="110" cy="166" r="3" fill="#7df5c9"/>
+  </g>
+</svg>

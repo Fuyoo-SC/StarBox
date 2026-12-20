@@ -1,0 +1,36 @@
+# 依赖
+node_modules/
+
+# 密钥 / 本地凭据 —— 绝不入库
+app/.pairing
+app/.device-token
+
+# 运行时产物
+app/cache/
+app/actions-cache.json
+app/*.log
+app/demo-frame.json
+
+# 构建产物
+android/out/
+android/build/
+android/build.log
+android/preview/out/
+android/preview/out16/
+android/preview/build/
+android/preview/build2/
+android/preview/compile.log
+StarBox.apk
+
+# 工作区记忆（本地笔记，不随项目分发）
+.workbuddy/
+
+# 系统 / 编辑器
+.DS_Store
+Thumbs.db
+*.swp
+.vscode/
+.idea/
+
+# 分发包（作为 Release 附件，不入库）
+StarBox.zip

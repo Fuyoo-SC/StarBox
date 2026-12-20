@@ -1,0 +1,758 @@
+/*
+ * StarCitizen phone MFD — local bridge server.
+ *
+ * - Connects to the game's local gRPC Telemetry service (127.0.0.1:2942)
+ *   using the passphrase stored in the game profile (attributes.xml).
+ * - Re-broadcasts the newest telemetry frame to phones / tablets on the LAN
+ *   through Server-Sent Events (SSE), and serves the dashboard web app.
+ * - Proxies game actions (TriggerGameAction / ListTriggerableActions) so the
+ *   touch tiles on the dashboard can send commands back to the game.
+ *
+ * Usage:  node server.js [--demo]
+ *         SC_PASSPHRASE=... node server.js   (override passphrase)
+ *
+ * Unofficial fan tool. Not affiliated with, endorsed by or supported by Roberts Space Industries
+ * or Cloud Imperium Games. The game telemetry passphrase is never stored in this repository: it is
+ * read from the local game profile at run time, or supplied through SC_PASSPHRASE.
+ *
+ * Every telemetry / action endpoint is protected by a pairing secret that is generated on first
+ * start, kept in app/.pairing and app/.device-token (never committed); the six-digit pairing code is
+ * printed in the console. GET /api/hello answers an HMAC challenge so a phone can verify that an
+ * address really is this bridge before switching to it automatically.
+ */
+'use strict';
+
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+const crypto = require('crypto');
+const grpc = require('@grpc/grpc-js');
+const protoLoader = require('@grpc/proto-loader');
+
+const VERSION = '1.5.0';
+const DEMO = process.argv.includes('--demo') || process.env.MFD_DEMO === '1';
+const PORT = Number(process.env.PORT || (DEMO ? 8788 : 8787));
+const GAME_ENDPOINT = process.env.SC_TELEMETRY_HOST || '127.0.0.1:2942';
+const PROTO_DIR = path.join(__dirname, '..', 'proto');
+const PUBLIC_DIR = path.join(__dirname, 'public');
+const ATTRIBUTES_XML = process.env.SC_ATTRIBUTES ||
+  'D:\\StarCitizen\\StarCitizen\\LIVE\\user\\client\\0\\Profiles\\default\\attributes.xml';
+
+// ---------------------------------------------------------------------------
+// gRPC client
+// ---------------------------------------------------------------------------
+const packageDef = protoLoader.loadSync('sc/game/telemetry/v1/api.proto', {
+  includeDirs: [PROTO_DIR],
+  keepCase: false,
+  longs: String,
+  enums: String,
+  defaults: true,
+  oneofs: true,
+});
+const proto = grpc.loadPackageDefinition(packageDef).sc.game.telemetry.v1;
+const TelemetryClient = proto.GameTelemetryService;
+
+function readPassphraseFromProfile() {
+  try {
+    const xml = fs.readFileSync(ATTRIBUTES_XML, 'utf8');
+    const m = xml.match(/name="GameTelemetryPassphrase"\s+value="([^"]*)"/);
+    if (m && m[1]) return m[1];
+  } catch (_) { /* ignore, fall back */ }
+  return '';
+}
+// Runtime overrides set from the phone app ("telemetry interface" page): another player can point
+// this bridge at their own game passphrase without touching this machine's profile.
+let passphraseOverride = null;
+let endpointOverride = null;
+
+function gameEndpoint() { return endpointOverride || GAME_ENDPOINT; }
+function passphraseSource() {
+  if (passphraseOverride) return 'override';
+  if (process.env.SC_PASSPHRASE) return 'env';
+  return 'profile';
+}
+function getPassphrase() {
+  return passphraseOverride || process.env.SC_PASSPHRASE || readPassphraseFromProfile();
+}
+function authMeta() {
+  const meta = new grpc.Metadata();
+  meta.set('authorization', 'Bearer ' + getPassphrase());
+  return meta;
+}
+
+// ---------------------------------------------------------------------------
+// Pairing code — the only thing that lets a phone on the LAN read telemetry or
+// trigger game actions. Generated once, kept in app/.pairing, printed on start.
+// ---------------------------------------------------------------------------
+const PAIRING_FILE = path.join(__dirname, '.pairing');
+
+function loadOrCreatePairing() {
+  try {
+    const v = fs.readFileSync(PAIRING_FILE, 'utf8').trim();
+    if (/^\d{6}$/.test(v)) return v;
+  } catch (_) { /* first run */ }
+  const code = String(crypto.randomInt(100000, 1000000));
+  try { fs.writeFileSync(PAIRING_FILE, code, { mode: 0o600 }); } catch (_) {}
+  return code;
+}
+const PAIRING_CODE = /^\d{6}$/.test(process.env.MFD_PAIRING || '') ? process.env.MFD_PAIRING : loadOrCreatePairing();
+
+function requestToken(req, u) {
+  const h = req.headers['x-mfd-token'];
+  if (typeof h === 'string' && h.trim()) return h.trim();
+  const q = u.searchParams.get('token');
+  return q ? q.trim() : '';
+}
+function tokenEquals(given, expected) {
+  const a = Buffer.from(String(given || ''), 'utf8');
+  const b = Buffer.from(String(expected || ''), 'utf8');
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+// ---------------------------------------------------------------------------
+// Device token — a 128-bit secret handed to a device that proves it knows the
+// pairing code (POST /api/pair). Kept in app/.device-token. It is the HMAC key
+// behind GET /api/hello, so a phone can verify a bridge address without ever
+// sending its secret across the LAN; the pairing code itself is still accepted
+// for older builds and the web dashboard.
+// ---------------------------------------------------------------------------
+const DEVICE_TOKEN_FILE = path.join(__dirname, '.device-token');
+function loadOrCreateDeviceToken() {
+  try {
+    const v = fs.readFileSync(DEVICE_TOKEN_FILE, 'utf8').trim();
+    if (/^[0-9a-f]{32}$/.test(v)) return v;
+  } catch (_) { /* first run */ }
+  const t = crypto.randomBytes(16).toString('hex');
+  try { fs.writeFileSync(DEVICE_TOKEN_FILE, t, { mode: 0o600 }); } catch (_) {}
+  return t;
+}
+const DEVICE_TOKEN = loadOrCreateDeviceToken();
+
+function helloProof(nonce) {
+  return crypto.createHmac('sha256', DEVICE_TOKEN).update(String(nonce)).digest('hex');
+}
+
+// Per-IP throttle for /api/pair: a six-digit code must not be brute-forceable online.
+const pairFailures = new Map();
+function pairBlocked(ip) {
+  const e = pairFailures.get(ip);
+  if (!e) return false;
+  if (Date.now() > e.until) { pairFailures.delete(ip); return false; }
+  return e.n >= 8;
+}
+function notePairFailure(ip) {
+  const now = Date.now();
+  const e = pairFailures.get(ip) || { n: 0, until: now + 60000 };
+  e.n += 1;
+  e.until = now + 60000;
+  pairFailures.set(ip, e);
+  if (pairFailures.size > 256) {
+    for (const [k, v] of pairFailures) if (now > v.until) pairFailures.delete(k);
+  }
+}
+
+function authorized(req, u) {
+  const t = requestToken(req, u);
+  if (!t) return false;
+  return tokenEquals(t, DEVICE_TOKEN) || tokenEquals(t, PAIRING_CODE);
+}
+
+// ---------------------------------------------------------------------------
+// Ship silhouette library (FleetYards fleet-chart top views, cached locally)
+// ---------------------------------------------------------------------------
+const SHIP_INDEX_FILE = path.join(__dirname, 'ship-index.json');
+const SHIP_CACHE_DIR = path.join(__dirname, 'cache', 'ships');
+let shipIndex = {};
+let shipBySig = {};
+const shipMatchCache = new Map();
+
+function tokenSig(s) {
+  return String(s || '').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).sort().join(':');
+}
+function loadShipIndex() {
+  try {
+    shipIndex = JSON.parse(fs.readFileSync(SHIP_INDEX_FILE, 'utf8'));
+    shipBySig = {};
+    for (const id of Object.keys(shipIndex)) {
+      const s = tokenSig(id);
+      if (s && !shipBySig[s]) shipBySig[s] = id;
+    }
+    console.log(`[sc-mfd] ship silhouette index: ${Object.keys(shipIndex).length} models`);
+  } catch (e) { shipIndex = {}; shipBySig = {}; }
+}
+function findShip(cls, name) {
+  const cacheKey = String(cls || '').toLowerCase() + '|' + String(name || '').toLowerCase();
+  if (shipMatchCache.has(cacheKey)) return shipMatchCache.get(cacheKey);
+  let result = null;
+  const lower = String(cls || '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+  if (lower && shipIndex[lower]) result = Object.assign({ id: lower }, shipIndex[lower]);
+  if (!result && lower) {
+    const sig = tokenSig(lower);
+    if (sig && shipBySig[sig]) result = Object.assign({ id: shipBySig[sig] }, shipIndex[shipBySig[sig]]);
+  }
+  if (!result && lower) {
+    // variant / edition suffixes: "anvl_arrow_...", "anvl_lightning_f8c_exec"
+    const ids = Object.keys(shipIndex).sort((a, b) => b.length - a.length);
+    const hit = ids.find(id => lower.startsWith(id + '_') || lower === id);
+    if (hit) result = Object.assign({ id: hit }, shipIndex[hit]);
+  }
+  if (!result && (name || cls)) {
+    const nm = String(name || '').toLowerCase();
+    const ids = Object.keys(shipIndex);
+    let hit = '';
+    if (nm) {
+      hit = ids.find(id => shipIndex[id].name && shipIndex[id].name.toLowerCase() === nm) || '';
+      if (!hit) hit = ids.find(id => shipIndex[id].name && shipIndex[id].name.length > 2 && nm.includes(shipIndex[id].name.toLowerCase())) || '';
+    }
+    if (!hit) {
+      const srcTokens = tokenSig(nm + ' ' + lower).split(':').filter(t => t.length > 1);
+      let best = '', bestScore = 0;
+      for (const id of ids) {
+        if (!shipIndex[id].image) continue;
+        const ft = tokenSig(id + ' ' + (shipIndex[id].name || '')).split(':').filter(t => t.length > 1);
+        if (!ft.length) continue;
+        const inter = ft.filter(t => srcTokens.includes(t)).length;
+        const score = inter / ft.length;
+        if (score > bestScore) { bestScore = score; best = id; }
+      }
+      if (best && bestScore >= 0.6) hit = best;
+    }
+    if (hit) result = Object.assign({ id: hit }, shipIndex[hit]);
+  }
+  if (result && !result.image) result = null;
+  shipMatchCache.set(cacheKey, result);
+  return result;
+}
+async function fetchShipImage(match) {
+  if (!match || !match.image) return null;
+  fs.mkdirSync(SHIP_CACHE_DIR, { recursive: true });
+  const safe = match.id.replace(/[^a-z0-9_\-]/g, '_');
+  const file = path.join(SHIP_CACHE_DIR, safe + '.png');
+  try {
+    if (fs.existsSync(file) && fs.statSync(file).size > 500) return { file, type: 'image/png', cached: true };
+  } catch (_) {}
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 15000);
+  try {
+    const r = await fetch(match.image, { redirect: 'follow', signal: ctl.signal, headers: { 'User-Agent': 'SC-MFD/1.1' } });
+    if (!r.ok) throw new Error('http ' + r.status);
+    const type = (r.headers.get('content-type') || 'image/png').split(';')[0];
+    if (!/^image\//.test(type)) throw new Error('not an image: ' + type);
+    const buf = Buffer.from(await r.arrayBuffer());
+    if (buf.length < 500) throw new Error('image too small');
+    fs.writeFileSync(file, buf);
+    return { file, type, cached: false };
+  } catch (e) {
+    return null;
+  } finally { clearTimeout(timer); }
+}
+
+// ---------------------------------------------------------------------------
+// Shared state
+// ---------------------------------------------------------------------------
+const state = {
+  connected: false,
+  status: 'connecting',     // connecting | live | stale | offline | auth_error
+  lastError: '',
+  frame: null,
+  frameReceivedAt: 0,
+  seq: 0,
+  hz: 0,
+  frameTimes: [],
+  actionKeys: {},           // logical key -> engine action name
+  actions: [],
+  actionsFetchedAt: 0,
+};
+
+const sseClients = new Set();
+let lastBroadcastAt = 0;
+let pendingBroadcast = false;
+
+function publicStatus() {
+  return {
+    version: VERSION,
+    demo: DEMO,
+    connected: state.connected,
+    status: state.status,
+    lastError: state.lastError,
+    hz: Number(state.hz.toFixed(1)),
+    frameReceivedAt: state.frameReceivedAt,
+    seq: state.seq,
+    actionKeys: state.actionKeys,
+    passphraseSource: passphraseSource(),
+    actionCount: state.actions.length,
+    endpoint: gameEndpoint(),
+    urls: lanUrls(),
+  };
+}
+
+/** What an unpaired device on the LAN may see: just enough for the phone to find the bridge. */
+function discoveryStatus() {
+  return {
+    version: VERSION,
+    demo: DEMO,
+    status: state.status,
+    urls: lanUrls(),
+    authRequired: true,
+  };
+}
+
+function lanUrls() {
+  const urls = [];
+  const ifs = os.networkInterfaces();
+  for (const name of Object.keys(ifs)) {
+    for (const ni of ifs[name] || []) {
+      if (ni.family === 'IPv4' && !ni.internal) {
+        urls.push({ name, address: ni.address, url: `http://${ni.address}:${PORT}/` });
+      }
+    }
+  }
+  return urls;
+}
+
+// ---------------------------------------------------------------------------
+// Frame rate measurement + broadcast (throttled ~12 Hz to the browser)
+// ---------------------------------------------------------------------------
+function onFrame(frame) {
+  const now = Date.now();
+  if (frame && frame.header && frame.header.sequence) {
+    const seq = String(frame.header.sequence);
+    if (seq === state.seq) return;         // repeated frame
+    state.seq = seq;
+  }
+  state.frame = frame;
+  state.frameReceivedAt = now;
+  state.connected = true;
+  state.status = 'live';
+  state.lastError = '';
+  state.frameTimes.push(now);
+  while (state.frameTimes.length > 60) state.frameTimes.shift();
+  if (state.frameTimes.length >= 2) {
+    const dt = state.frameTimes[state.frameTimes.length - 1] - state.frameTimes[0];
+    if (dt > 0) state.hz = (state.frameTimes.length - 1) * 1000 / dt;
+  }
+  scheduleBroadcast();
+}
+
+function scheduleBroadcast() {
+  const now = Date.now();
+  const minGap = 45;                         // ≈20 Hz, same cadence as the game stream
+  if (now - lastBroadcastAt >= minGap) {
+    broadcastNow();
+  } else if (!pendingBroadcast) {
+    pendingBroadcast = true;
+    setTimeout(() => { pendingBroadcast = false; broadcastNow(); }, minGap - (now - lastBroadcastAt));
+  }
+}
+
+function broadcastNow() {
+  if (!state.frame || sseClients.size === 0) return;
+  lastBroadcastAt = Date.now();
+  const payload = JSON.stringify({
+    now: lastBroadcastAt,
+    status: publicStatus(),
+    frame: state.frame,
+  });
+  for (const res of sseClients) {
+    try { res.write('event: frame\ndata: ' + payload + '\n\n'); } catch (_) { /* handled by close */ }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Game stream connection with auto-reconnect
+// ---------------------------------------------------------------------------
+let streamCall = null;
+let reconnectTimer = null;
+
+function scheduleReconnect(delayMs) {
+  if (DEMO) return;
+  if (reconnectTimer) return;
+  reconnectTimer = setTimeout(() => { reconnectTimer = null; connectStream(); }, delayMs);
+}
+
+function connectStream() {
+  if (DEMO) return;
+  if (streamCall) { try { streamCall.cancel(); } catch (_) {} streamCall = null; }
+  const client = new TelemetryClient(gameEndpoint(), grpc.credentials.createInsecure());
+  const call = client.telemetryStream({}, authMeta());
+  streamCall = call;
+  let gotFrame = false;
+
+  call.on('data', (frame) => { gotFrame = true; onFrame(frame); });
+  call.on('error', (err) => {
+    if (streamCall !== call) return;
+    streamCall = null;
+    state.connected = false;
+    state.frameTimes = [];
+    state.hz = 0;
+    state.status = err.code === grpc.status.UNAUTHENTICATED ? 'auth_error' : 'offline';
+    state.lastError = `${err.code} ${err.details || err.message}`;
+    pushStatus();
+    scheduleReconnect(state.status === 'auth_error' ? 5000 : 2000);
+    try { client.close(); } catch (_) {}
+  });
+  call.on('end', () => {
+    if (streamCall !== call) return;
+    streamCall = null;
+    state.connected = false;
+    state.frameTimes = [];
+    state.hz = 0;
+    if (state.status === 'live' || state.status === 'connecting') state.status = 'offline';
+    pushStatus();
+    scheduleReconnect(1500);
+    try { client.close(); } catch (_) {}
+  });
+
+  if (!gotFrame) {
+    // watch for stale data (stream open but game froze)
+    setTimeout(() => {
+      if (streamCall === call && state.status === 'live' && Date.now() - state.frameReceivedAt > 3000) {
+        state.status = 'stale';
+        pushStatus();
+      }
+    }, 3500);
+  }
+}
+
+function pushStatus() {
+  const payload = JSON.stringify({ now: Date.now(), status: publicStatus() });
+  for (const res of sseClients) {
+    try { res.write('event: status\ndata: ' + payload + '\n\n'); } catch (_) {}
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Triggerable actions
+// ---------------------------------------------------------------------------
+function matchActionKeys(actions) {
+  const find = (re) => {
+    const hit = actions.find(a => re.test(a.actionName || ''));
+    return hit ? hit.actionName : '';
+  };
+  return {
+    couple: find(/vector_decoupling_toggle|toggle_coupling/i),
+    cruise: find(/ifcs_toggle_cruise|toggle_cruise/i),
+    gear: find(/landing_system|landing_gear|deploy_landing/i),
+    vtol: find(/vtol_toggle/i),
+    master_scm: find(/master_mode_set_scm/i),
+    master_nav: find(/master_mode_set_nav|master_mode_set_navigation/i),
+    master_stealth: find(/master_mode_set_stealth/i),
+    power_master: find(/^v_power_toggle$/),
+    power_weapons: find(/^v_power_toggle_weapons$/),
+    power_thrusters: find(/^v_power_toggle_thrusters$/),
+    power_shields: find(/^v_power_toggle_shields$/),
+    decoy: find(/countermeasure.*decoy|launch.*decoy|decoy/i),
+    noise: find(/countermeasure.*noise|launch.*noise|chaff/i),
+    ping: find(/invoke_ping/i),
+  };
+}
+
+function refreshActions(cb) {
+  if (DEMO) { if (cb) cb(); return; }
+  const client = new TelemetryClient(gameEndpoint(), grpc.credentials.createInsecure());
+  client.listTriggerableActions({}, authMeta(), { deadline: Date.now() + 4000 }, (err, res) => {
+    try { client.close(); } catch (_) {}
+    if (err) {
+      state.lastError = `actions: ${err.details || err.message}`;
+      if (cb) cb(err);
+      return;
+    }
+    const list = (res.actions || []).map(a => ({
+      actionName: a.actionName, category: a.category, holdable: !!a.holdable,
+    }));
+    state.actions = list;
+    state.actionsFetchedAt = Date.now();
+    state.actionKeys = matchActionKeys(list);
+    try { fs.writeFileSync(path.join(__dirname, 'actions-cache.json'), JSON.stringify({ fetchedAt: state.actionsFetchedAt, keys: state.actionKeys, actions: list }, null, 2)); } catch (_) {}
+    pushStatus();
+    if (cb) cb(null, list);
+  });
+}
+
+function loadActionsCache() {
+  try {
+    const c = JSON.parse(fs.readFileSync(path.join(__dirname, 'actions-cache.json'), 'utf8'));
+    if (c && c.actions) { state.actions = c.actions; state.actionKeys = c.keys || {}; state.actionsFetchedAt = c.fetchedAt || 0; }
+  } catch (_) {}
+}
+
+function triggerAction(actionName, holdMs, cb) {
+  if (DEMO) { cb(null, { status: 'TRIGGER_GAME_ACTION_STATUS_OK', message: 'demo' }); return; }
+  const client = new TelemetryClient(gameEndpoint(), grpc.credentials.createInsecure());
+  const req = { actionName };
+  if (holdMs) req.holdMs = Number(holdMs);
+  client.triggerGameAction(req, authMeta(), { deadline: Date.now() + 4000 }, (err, res) => {
+    try { client.close(); } catch (_) {}
+    if (err) { cb(err); return; }
+    cb(null, res);
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Demo mode (for UI preview without the game running)
+// ---------------------------------------------------------------------------
+function startDemo() {
+  const demoFile = path.join(__dirname, 'demo-frame.json');
+  const frame = JSON.parse(fs.readFileSync(demoFile, 'utf8'));
+  state.connected = true;
+  state.status = 'live';
+  state.actionKeys = { couple: 'v_ifcs_vector_decoupling_toggle', cruise: '', gear: 'v_deploy_landing_system', vtol: 'v_vtol_toggle', master_scm: 'v_master_mode_set_scm', master_nav: 'v_master_mode_set_nav', power_master: 'v_power_toggle', power_weapons: 'v_power_toggle_weapons', power_thrusters: 'v_power_toggle_thrusters', power_shields: 'v_power_toggle_shields' };
+  let seq = 0;
+  setInterval(() => {
+    seq++;
+    frame.header.sequence = String(seq);
+    onFrame(frame);
+  }, 50);
+}
+
+// ---------------------------------------------------------------------------
+// HTTP server
+// ---------------------------------------------------------------------------
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
+  '.webmanifest': 'application/manifest+json',
+};
+
+function sendJson(res, obj, code = 200) {
+  const body = JSON.stringify(obj);
+  res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+  res.end(body);
+}
+
+function serveStatic(req, res, urlPath) {
+  let rel = decodeURIComponent(urlPath.split('?')[0]);
+  if (rel === '/' || rel === '') rel = '/index.html';
+  const filePath = path.normalize(path.join(PUBLIC_DIR, rel));
+  if (!filePath.startsWith(PUBLIC_DIR)) { res.writeHead(403); res.end('forbidden'); return; }
+  fs.readFile(filePath, (err, buf) => {
+    if (err) { res.writeHead(404); res.end('not found'); return; }
+    const ext = path.extname(filePath).toLowerCase();
+    res.writeHead(200, {
+      'Content-Type': MIME[ext] || 'application/octet-stream',
+      'Cache-Control': (ext === '.html' || ext === '.webmanifest' || path.basename(filePath) === 'sw.js') ? 'no-cache' : 'public, max-age=300',
+    });
+    res.end(buf);
+  });
+}
+
+const server = http.createServer((req, res) => {
+  const u = new URL(req.url, 'http://localhost');
+  const p = u.pathname;
+
+  // Everything that exposes telemetry or can trigger a game action needs the pairing secret.
+  // /api/status stays reachable without it, but only returns the discovery stub.
+  // /api/hello only answers an HMAC challenge, /api/pair trades the pairing code for the device token.
+  const authed = authorized(req, u);
+  const publicApi = p === '/api/status' || p === '/api/hello' || p === '/api/pair';
+  if ((p === '/events' || p.startsWith('/api/')) && !publicApi && !authed) {
+    sendJson(res, { ok: false, error: 'unauthorized', authRequired: true }, 401);
+    return;
+  }
+
+  if (p === '/events') {
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      'Connection': 'keep-alive',
+      'X-Accel-Buffering': 'no',
+      'Access-Control-Allow-Origin': '*',
+    });
+    res.write('retry: 1000\n\n');
+    sseClients.add(res);
+    // initial snapshot
+    res.write('event: status\ndata: ' + JSON.stringify({ now: Date.now(), status: publicStatus() }) + '\n\n');
+    if (state.frame) {
+      res.write('event: frame\ndata: ' + JSON.stringify({ now: Date.now(), status: publicStatus(), frame: state.frame }) + '\n\n');
+    }
+    const hb = setInterval(() => { try { res.write(': hb\n\n'); } catch (_) {} }, 15000);
+    req.on('close', () => { clearInterval(hb); sseClients.delete(res); });
+    return;
+  }
+
+  if (p === '/api/status') { sendJson(res, authed ? publicStatus() : discoveryStatus()); return; }
+
+  // Challenge-response: a phone proves a candidate address is this bridge by checking the HMAC
+  // of a fresh nonce — no secret is sent. Only the real bridge knows the 128-bit device token.
+  if (p === '/api/hello') {
+    const nonce = u.searchParams.get('nonce') || '';
+    if (!/^[A-Za-z0-9_-]{8,64}$/.test(nonce)) { sendJson(res, { ok: false, error: 'bad nonce' }, 400); return; }
+    sendJson(res, { mfd: 'starbox', version: VERSION, proof: helloProof(nonce) });
+    return;
+  }
+
+  // Trade the six-digit pairing code for the long-lived device token (throttled per IP).
+  if (p === '/api/pair' && req.method === 'POST') {
+    const ip = (req.socket && req.socket.remoteAddress) || '?';
+    if (pairBlocked(ip)) { sendJson(res, { ok: false, error: 'too many attempts' }, 429); return; }
+    let body = '';
+    req.on('data', (c) => { body += c; if (body.length > 512) req.destroy(); });
+    req.on('end', () => {
+      let code = '';
+      try { code = String(JSON.parse(body || '{}').code || '').trim(); } catch (_) {}
+      if (tokenEquals(code, PAIRING_CODE)) {
+        pairFailures.delete(ip);
+        sendJson(res, { ok: true, token: DEVICE_TOKEN });
+      } else {
+        notePairFailure(ip);
+        sendJson(res, { ok: false, error: 'bad pairing code' }, 401);
+      }
+    });
+    return;
+  }
+
+  // native Android app download (phone browser: http://<PC-IP>:8787/app.apk or /StarBox.apk)
+  // Served straight from the project root, where build.ps1 leaves the signed APK.
+  if (p === '/app.apk' || p === '/StarBox.apk') {
+    const apk = path.join(__dirname, '..', 'StarBox.apk');
+    fs.readFile(apk, (err, buf) => {
+      if (err) { res.writeHead(404); res.end('apk not built yet'); return; }
+      res.writeHead(200, {
+        'Content-Type': 'application/vnd.android.package-archive',
+        'Content-Length': buf.length,
+        'Content-Disposition': 'attachment; filename="StarBox.apk"',
+        'Cache-Control': 'no-cache',
+      });
+      res.end(buf);
+    });
+    return;
+  }
+
+  if (p === '/api/ship-info') {
+    const m = findShip(u.searchParams.get('cls') || '', u.searchParams.get('name') || '');
+    sendJson(res, m ? Object.assign({ ok: true }, m) : { ok: false });
+    return;
+  }
+
+  if (p === '/api/ship-image') {
+    const cls = u.searchParams.get('cls') || '';
+    const name = u.searchParams.get('name') || '';
+    if (!cls && !name) { res.writeHead(404, { 'Content-Type': 'application/json' }); res.end('{"ok":false,"error":"missing cls"}'); return; }
+    const m = findShip(cls, name);
+    if (!m) { res.writeHead(404, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ ok: false, error: 'ship not found' })); return; }
+    fetchShipImage(m).then((got) => {
+      if (!got) { res.writeHead(502, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ ok: false, error: 'image fetch failed', id: m.id })); return; }
+      fs.readFile(got.file, (err, buf) => {
+        if (err) { res.writeHead(500); res.end('read error'); return; }
+        res.writeHead(200, { 'Content-Type': got.type, 'Content-Length': buf.length, 'Cache-Control': 'public, max-age=86400', 'X-Ship-Id': m.id });
+        res.end(buf);
+      });
+    });
+    return;
+  }
+
+  if (p === '/api/actions' && req.method === 'GET') {
+    const fresh = state.actions.length > 0 && Date.now() - state.actionsFetchedAt < 45000;
+    if (fresh) { sendJson(res, { ok: true, keys: state.actionKeys, actions: state.actions, fetchedAt: state.actionsFetchedAt }); return; }
+    refreshActions((err) => {
+      if (err) { sendJson(res, { ok: false, error: String(err.details || err.message), keys: state.actionKeys, actions: state.actions }, 200); return; }
+      sendJson(res, { ok: true, keys: state.actionKeys, actions: state.actions, fetchedAt: state.actionsFetchedAt });
+    });
+    return;
+  }
+
+  // Telemetry interface: switch the passphrase (and optionally the telemetry endpoint) this bridge
+  // uses to talk to the game, then reconnect. Lets one phone drive another player's own game.
+  if (p === '/api/session' && req.method === 'POST') {
+    let body = '';
+    req.on('data', (c) => { body += c; if (body.length > 4096) req.destroy(); });
+    req.on('end', () => {
+      let j = {};
+      try { j = JSON.parse(body || '{}'); } catch (_) {}
+      if (typeof j.passphrase === 'string') passphraseOverride = j.passphrase.trim() || null;
+      if (typeof j.endpoint === 'string') endpointOverride = j.endpoint.trim() || null;
+      if (streamCall) { const c = streamCall; streamCall = null; try { c.cancel(); } catch (_) {} }
+      if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+      state.connected = false;
+      state.frameTimes = [];
+      state.hz = 0;
+      state.status = 'connecting';
+      state.lastError = '';
+      state.actions = [];
+      state.actionsFetchedAt = 0;
+      pushStatus();
+      if (!DEMO) {
+        connectStream();
+        refreshActions(() => pushStatus());
+      }
+      sendJson(res, { ok: true, passphraseSource: passphraseSource(), endpoint: gameEndpoint() }, 200);
+    });
+    return;
+  }
+
+  if (p === '/api/trigger' && req.method === 'POST') {
+    let body = '';
+    req.on('data', (c) => { body += c; if (body.length > 4096) req.destroy(); });
+    req.on('end', () => {
+      let j = {};
+      try { j = JSON.parse(body || '{}'); } catch (_) {}
+      const key = j.key || '';
+      const actionName = j.action || state.actionKeys[key] || '';
+      if (!actionName) { sendJson(res, { ok: false, error: 'no matching action available' }, 200); return; }
+      triggerAction(actionName, j.holdMs || 0, (err, r) => {
+        if (err) { sendJson(res, { ok: false, error: String(err.details || err.message), action: actionName }, 200); return; }
+        sendJson(res, { ok: r.status === 'TRIGGER_GAME_ACTION_STATUS_OK', action: actionName, status: r.status, message: r.message });
+      });
+    });
+    return;
+  }
+
+  serveStatic(req, res, p);
+});
+
+// ---------------------------------------------------------------------------
+// Boot
+// ---------------------------------------------------------------------------
+function printPairingBanner() {
+  console.log('');
+  console.log('  ==================================================');
+  console.log('');
+  console.log(`        配对码 PAIRING CODE :   ${PAIRING_CODE}`);
+  console.log('');
+  console.log('     手机右上角「游戏连接」填入这 6 位数字（重启不变）');
+  console.log('');
+  console.log('  ==================================================');
+  console.log('');
+}
+loadActionsCache();
+loadShipIndex();
+if (DEMO) startDemo();
+server.on('error', (err) => {
+  if (err && err.code === 'EADDRINUSE') {
+    console.log('');
+    console.log(`[sc-mfd] 端口 ${PORT} 已被占用 —— 另一个桥接服务已经在运行，无需重复启动。`);
+    console.log('[sc-mfd] 请直接使用已运行的那个窗口 / 关闭本窗口即可；配对码如下：');
+    printPairingBanner();
+    process.exit(0);
+  }
+  console.error('[sc-mfd] server error:', err);
+  process.exit(1);
+});
+server.listen(PORT, '0.0.0.0', () => {
+  console.log(`[sc-mfd] v${VERSION} listening on http://0.0.0.0:${PORT}  (${DEMO ? 'DEMO' : 'LIVE bridge → ' + GAME_ENDPOINT})`);
+  for (const u of lanUrls()) console.log(`[sc-mfd] LAN: ${u.url}  (${u.name})`);
+  printPairingBanner();
+  if (!DEMO && !getPassphrase()) {
+    console.log('[sc-mfd] 警告：没有找到游戏遥测口令。请在游戏里打开 Game Telemetry，');
+    console.log('[sc-mfd]       或用 SC_PASSPHRASE=... node server.js 手动指定。');
+  }
+  console.log('[sc-mfd] 非官方工具 · 与 RSI / CIG 无关 · Unofficial fan tool, not affiliated with RSI or CIG');
+  console.log('');
+  if (!DEMO) {
+    connectStream();
+    // keep the triggerable action list fresh while connected
+    setInterval(() => {
+      if (state.connected && Date.now() - state.actionsFetchedAt > 30000) refreshActions();
+    }, 5000);
+    // report stale/offline status periodically
+    setInterval(() => {
+      if (state.status === 'live' && Date.now() - state.frameReceivedAt > 3000) { state.status = 'stale'; pushStatus(); }
+    }, 1500);
+  }
+});

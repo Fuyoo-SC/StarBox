@@ -1,0 +1,3703 @@
+package com.scmfd.app;
+
+import android.content.Context;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.RadialGradient;
+import android.graphics.RectF;
+import android.graphics.Shader;
+import android.graphics.Typeface;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.HapticFeedbackConstants;
+import android.view.MotionEvent;
+import android.view.View;
+
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+
+/**
+ * 星盒 v12 — the phone cockpit for Star Citizen.
+ *
+ *   [状态]            [ 通知栏 ]              [游戏连接]
+ *   [左 4 键]   信息   ( 装甲血量 + 护盾环 )   信息   [右 4 键]
+ *   [ <<< ] [申请降落/起飞][船灯][ 速度表 / 一键启动 ][夜视][模式切换] [ >>> ]
+ *
+ * Ship mode shows the hull value in the middle of the radar emblem, four (or two / one) shield bars
+ * around it, four large buttons on each side, and a speedometer in the bottom centre. When the main
+ * power is off the speedometer slot becomes a one-key start button and hull / shields stay hidden.
+ * On foot the screen switches to a 2 × 5 emote grid with the pilot's vitals underneath.
+ *
+ * v10: page / mode switches cross-fade over an untouched background, leaving the seat shows 等待中
+ * until the exit animation is over, and the on-foot buttons reuse the ship button geometry.
+ * v11: the notification stack is back (newest covers the older ones, tap to expand / fold), the
+ * waiting screen is plain text as large as 已断开连接 (no radar circle, spectrum waveform kept under
+ * 等待中), and a lost game / bridge link keeps 已断开连接 on screen instead of a timed splash.
+ * v12: seat transitions are driven by live telemetry (当前不在驾驶位 → 正在离开驾驶位 → 玩家模式,
+ * 正在进入驾驶位 when boarding), the remote-turret picker shows exactly as many turrets as the ship
+ * exposes, wing transformation is commanded explicitly so it cannot drift out of sync, and every
+ * side / on-foot button can be re-assigned through a long-press customiser in the centre area.
+ */
+public class CockpitView extends View {
+    public interface Listener {
+        void onFireAction(String action);
+        void onFireActionHold(String action, int holdMs);
+        /** The player switched seat / turret: the game exposes a different action list, re-fetch it. */
+        void onRefreshActions();
+        void onPageChanged(int page);
+        void onSettingsRequested();
+        void onNotifSettingsChanged(Set<String> enabled);
+        void onFavoritesChanged(List<String> favorites);
+        /** The user re-assigned buttons in the customiser: CSV of the 4×8 ship slots + 4 on-foot slots. */
+        void onSlotsChanged(String shipCsv, String playerCsv);
+        /** The user picked another UI language. */
+        void onLanguageChanged(String code);
+        /** The user tapped a field of the game-link panel: show the soft keyboard with {@code current}. */
+        void onInputRequested(String field, String current);
+        /** The user pressed 连接: apply bridge host + telemetry passphrase. */
+        void onLinkApply(String host, String passphrase, String token);
+    }
+
+    public static final float DH = 900f;
+    public static final int PAGES = 4;
+    /** Slots per side column (left 0-3, right 4-7). */
+    public static final int SIDE_SLOTS = 8;
+    public static final int PLAYER_SLOTS = 4;
+    private static final int EMOTE_COLS = 5, EMOTE_ROWS = 2, EMOTE_PER = 10;
+    /** Maximum number of favourited emotes (one full emote page). */
+    private static final int FAV_MAX = 10;
+
+    private static final String K_SETTINGS = "__settings";
+    private static final String K_LINK = "__link";
+    private static final String K_CLOSE = "__close";
+    private static final String K_PREV = "__prev";
+    private static final String K_NEXT = "__next";
+    private static final String K_NOTIF = "__notif";
+    private static final String K_SET_CLOSE = "__setclose";
+    private static final String K_CUST_CLOSE = "__custclose";
+    private static final String K_LANG = "__lang";
+    private static final String K_LANG_CLOSE = "__langclose";
+    private static final String K_START = "__start";
+    private static final String K_MODE = "mode:toggle";
+    private static final String K_APPLY = "__apply";
+    private static final String K_TURRET = "__turret";
+    /** Split industrial modes: each key enters its own mode; a second tap returns to the master mode. */
+    private static final String K_MINING = "__mining";
+    private static final String K_SALVAGE = "__salvage";
+    /** Action names the game may expose for the life-support / cooler power groups. */
+    private static final String[] LIFE_IDS = {"v_power_toggle_lifesupport", "v_power_set_lifesupport_on", "v_power_set_lifesupport_off"};
+    private static final String[] COOL_IDS = {"v_power_toggle_coolers", "v_power_set_coolers_on", "v_power_set_coolers_off"};
+
+    private static final float M = 14f, G = 12f, CORNER_W = 250f;
+    private static final long SPLASH_MS = 2600L, REVEAL_MS = 1200L, BOOT_MS = 1300L, HOLD_MS = 1500L;
+    /** Page / mode cross-fade: the old scene fades out while the new one fades in, background untouched. */
+    private static final long XFADE_MS = 190L;
+    /** Minimum time the waiting screen stays up after leaving the seat (telemetry may already say on foot). */
+    private static final long EXIT_MIN_MS = 450L;
+    /** Upper bound when the game does not report a locomotion state at all. */
+    private static final long EXIT_MAX_MS = 1200L;
+    /** How long 正在进入驾驶位 may stay up before the seat state decides (ship mode / on foot). */
+    private static final long ENTER_MAX_MS = 4000L;
+    /** Space reserved under the emote grid for the page dots + "第 N 页" line. */
+    private static final float PLAYER_IND_H = 84f;
+
+    private static final int MODE_WAIT = 0, MODE_SHIP = 1, MODE_PLAYER = 2;
+    private static final int ST_NONE = 0, ST_ON = 1, ST_WARN = 2, ST_BUSY = 3;
+
+    // ------------------------------------------------------------------ model
+    private static class Btn {
+        final String id;
+        /** cn / en may be re-labelled at runtime (the mining / salvage switch shows what the ship offers). */
+        String cn, en;
+        final boolean oneShot, primary, square, hold;
+        final float[] r = new float[4];
+        String value = "";
+        int state = ST_NONE;
+        boolean available = true;
+        boolean alwaysAvail = false; // never dimmed by the action list (e.g. the master-mode toggle)
+        boolean solid = false;      // popup buttons are drawn opaque so nothing shows through
+        boolean empty = false;      // an unassigned slot in the customisable columns
+        float progress = 0f;
+
+        Btn(String id, String cn, String en, boolean oneShot) { this(id, cn, en, oneShot, false, false, false); }
+        Btn(String id, String cn, String en, boolean oneShot, boolean primary, boolean square, boolean hold) {
+            this.id = id; this.cn = cn; this.en = en;
+            this.oneShot = oneShot; this.primary = primary; this.square = square; this.hold = hold;
+        }
+        /** Snapshot copy (used to keep the outgoing scene alive during a cross-fade). */
+        Btn copy() {
+            Btn b = new Btn(id, cn, en, oneShot, primary, square, hold);
+            System.arraycopy(r, 0, b.r, 0, 4);
+            b.value = value; b.state = state; b.available = available;
+            b.alwaysAvail = alwaysAvail; b.solid = solid; b.progress = progress; b.empty = empty;
+            return b;
+        }
+    }
+
+    private static class Row {
+        final String k, v;
+        final int col;
+        Row(String k, String v, int col) { this.k = k; this.v = v; this.col = col; }
+    }
+
+    private static class Panel {
+        String cn = "", en = "";
+        boolean hero = false;
+        String heroLabel = "", heroValue = "", heroUnit = "";
+        final List<Row> rows = new ArrayList<>();
+
+        void clear() {
+            cn = ""; en = ""; hero = false; heroLabel = ""; heroValue = ""; heroUnit = "";
+            rows.clear();
+        }
+        void copyFrom(Panel o) {
+            clear();
+            cn = o.cn; en = o.en; hero = o.hero;
+            heroLabel = o.heroLabel; heroValue = o.heroValue; heroUnit = o.heroUnit;
+            rows.addAll(o.rows);
+        }
+        void title(String cn, String en) { this.cn = cn; this.en = en; }
+        void hero(String label, String value, String unit) { hero = true; heroLabel = label; heroValue = value; heroUnit = unit; }
+        void row(String k, String v, int col) { rows.add(new Row(k, v, col)); }
+    }
+
+    private static class Hit {
+        final String key; final float l, t, r, b;
+        Hit(String k, float l, float t, float r, float b) { key = k; this.l = l; this.t = t; this.r = r; this.b = b; }
+        boolean has(float x, float y) { return x >= l && x <= r && y >= t && y <= b; }
+    }
+
+    /** Every emote the game exposes, with its Chinese label. */
+    private static final String[][] EMOTES = {
+            {"emote_agree", "同意"}, {"emote_angry", "生气"}, {"emote_atease", "稍息"}, {"emote_attention", "注意"},
+            {"emote_blah", "废话"}, {"emote_bored", "无聊"}, {"emote_bow", "鞠躬"}, {"emote_burp", "打嗝"},
+            {"emote_cheer", "欢呼"}, {"emote_chicken", "小鸡"}, {"emote_clap", "鼓掌"}, {"emote_come", "过来"},
+            {"emote_cry", "哭"}, {"emote_dance", "跳舞"}, {"emote_disagree", "反对"}, {"emote_failure", "失败"},
+            {"emote_flex", "秀肌肉"}, {"emote_flirt", "调情"}, {"emote_gasp", "倒吸气"}, {"emote_gloat", "得意"},
+            {"emote_greet", "问候"}, {"emote_laugh", "大笑"}, {"emote_launch", "发射"}, {"emote_point", "指向"},
+            {"emote_rude", "无礼"}, {"emote_salute", "敬礼"}, {"emote_sit", "坐"}, {"emote_sleep", "睡觉"},
+            {"emote_smell", "闻"}, {"emote_taunt", "嘲讽"}, {"emote_threaten", "威胁"}, {"emote_wait", "等待"},
+            {"emote_wave", "挥手"}, {"emote_whistle", "吹口哨"},
+    };
+
+    /** Categories shown as tabs on top of the button customiser. */
+    private static final String[][] CATS = {
+            {"flight", "飞行", "FLIGHT"}, {"power", "能量", "POWER"}, {"doors", "舱门", "DOORS"},
+            {"seat", "模式/炮塔", "MODES"}, {"weapons", "武器", "WEAPONS"}, {"quantum", "量子", "QUANTUM"},
+            {"mining", "采矿", "MINING"}, {"salvage", "打捞", "SALVAGE"}, {"scan", "扫描", "SCAN"},
+            {"player", "玩家", "PLAYER"},
+    };
+
+    /** Every button the customiser can put on a slot: {action id, 中文, EN, category, hold?}. */
+    private static final String[][] CATALOG = {
+            // ---- flight
+            {"v_toggle_landing_system", "起落架", "GEAR", "flight", ""},
+            {"v_deploy_landing_system", "放下起落架", "GEAR DOWN", "flight", ""},
+            {"v_retract_landing_system", "收起起落架", "GEAR UP", "flight", ""},
+            {"v_vtol_toggle", "垂直起降", "VTOL", "flight", ""},
+            {"v_vtol_on", "垂直起降开", "VTOL ON", "flight", ""},
+            {"v_vtol_off", "垂直起降关", "VTOL OFF", "flight", ""},
+            {"v_transform_cycle", "机翼变形", "WING", "flight", ""},
+            {"v_transform_deploy", "机翼展开", "WING DEPLOY", "flight", ""},
+            {"v_transform_retract", "机翼收起", "WING RETRACT", "flight", ""},
+            {"v_ifcs_vector_decoupling_toggle", "耦合", "COUPLED", "flight", ""},
+            {"v_ifcs_vector_decoupling_on", "耦合开", "COUPLE ON", "flight", ""},
+            {"v_ifcs_vector_decoupling_off", "解耦", "COUPLE OFF", "flight", ""},
+            {"v_ifcs_speed_limiter_toggle", "限速", "SPEED LIMIT", "flight", ""},
+            {"v_ifcs_toggle_gforce_safety", "G 安全", "G-SAFE", "flight", ""},
+            {"v_ifcs_toggle_esp", "ESP", "ESP", "flight", ""},
+            {"v_ifcs_stability_toggle", "稳定辅助", "STABILITY", "flight", ""},
+            {"v_ifcs_command_toggle", "指令辅助", "COMMAND", "flight", ""},
+            {"v_ifcs_core_toggle", "核心辅助", "CORE", "flight", ""},
+            {"v_ifcs_gravity_compensation_toggle", "重力补偿", "GRAV COMP", "flight", ""},
+            {"v_ifcs_proximity_assist_toggle", "接近辅助", "PROX ASSIST", "flight", ""},
+            {"v_ifcs_wind_compensation_toggle", "风补偿", "WIND COMP", "flight", ""},
+            {"v_ifcs_reset_gmeter_max", "重置 G 峰值", "RESET G", "flight", ""},
+            {"v_ifcs_throttle_swap_mode", "油门交换", "THROTTLE SWAP", "flight", ""},
+            {"v_master_mode_cycle", "主模式循环", "MASTER CYCLE", "flight", ""},
+            {"v_master_mode_set_nav", "导航模式", "NAV MODE", "flight", ""},
+            {"v_master_mode_set_scm", "战斗模式", "SCM MODE", "flight", ""},
+            {"v_atc_request", "申请降落/起飞", "ATC REQUEST", "flight", ""},
+            {"v_atc_loading_area_request", "申请装卸区", "LOADING AREA", "flight", ""},
+            {"v_toggle_docking_request", "停靠请求", "DOCKING", "flight", ""},
+            {"v_flight_advanced_hud_toggle", "高级 HUD", "ADV HUD", "flight", ""},
+            {"v_lights", "船灯", "LIGHTS", "flight", ""},
+            {"v_lights_on", "船灯开", "LIGHTS ON", "flight", ""},
+            {"v_lights_off", "船灯关", "LIGHTS OFF", "flight", ""},
+            {"v_light_amplification_toggle", "夜视", "NIGHT VISION", "flight", ""},
+            {"v_invoke_ping", "雷达脉冲", "PING", "flight", "1"},
+            // ---- power
+            {"v_power_toggle", "主电源", "POWER", "power", ""},
+            {"v_power_toggle_weapons", "武器电源", "WEAPONS", "power", ""},
+            {"v_power_toggle_thrusters", "推进电源", "THRUSTERS", "power", ""},
+            {"v_power_toggle_shields", "护盾电源", "SHIELDS", "power", ""},
+            {"v_power_set_on", "全部开启", "ALL ON", "power", ""},
+            {"v_power_set_off", "全部关闭", "ALL OFF", "power", ""},
+            {"v_power_set_weapons_on", "武器全开", "WEAPONS ON", "power", ""},
+            {"v_power_set_weapons_off", "武器全关", "WEAPONS OFF", "power", ""},
+            {"v_power_set_thrusters_on", "推进全开", "THRUSTERS ON", "power", ""},
+            {"v_power_set_thrusters_off", "推进全关", "THRUSTERS OFF", "power", ""},
+            {"v_power_set_shields_on", "护盾全开", "SHIELDS ON", "power", ""},
+            {"v_power_set_shields_off", "护盾全关", "SHIELDS OFF", "power", ""},
+            // life support / coolers — the game exposes these power groups in telemetry; the toggle
+            // actions only show up in the action list on ships that actually allow switching them
+            {"v_power_toggle_lifesupport", "维生电源", "LIFE SUPPORT", "power", ""},
+            {"v_power_set_lifesupport_on", "维生开启", "LIFE SUPPORT ON", "power", ""},
+            {"v_power_set_lifesupport_off", "维生关闭", "LIFE SUPPORT OFF", "power", ""},
+            {"v_power_toggle_coolers", "冷却电源", "COOLERS", "power", ""},
+            {"v_power_set_coolers_on", "冷却开启", "COOLERS ON", "power", ""},
+            {"v_power_set_coolers_off", "冷却关闭", "COOLERS OFF", "power", ""},
+            {"v_flightready", "起飞就绪", "FLIGHT READY", "power", ""},
+            {"v_self_destruct", "自毁 · 长按", "SELF DESTRUCT · HOLD", "power", "1"},
+            {"v_emergency_exit", "紧急离机", "EMERGENCY EXIT", "power", ""},
+            {"v_eject", "弹射", "EJECT · 长按", "power", "1"},
+            // ---- doors / hull
+            {"v_open_all_doors", "舱门全开", "OPEN DOORS", "doors", ""},
+            {"v_close_all_doors", "舱门全关", "CLOSE DOORS", "doors", ""},
+            {"v_lock_all_doors", "全部上锁", "LOCK", "doors", ""},
+            {"v_unlock_all_doors", "全部解锁", "UNLOCK", "doors", ""},
+            {"v_toggle_all_doors", "切换舱门", "TOGGLE DOORS", "doors", ""},
+            {"v_toggle_all_doorlocks", "切换门锁", "TOGGLE LOCKS", "doors", ""},
+            {"v_lock_all_ports", "端口全锁", "LOCK PORTS", "doors", ""},
+            {"v_unlock_all_ports", "端口全解", "UNLOCK PORTS", "doors", ""},
+            {"v_toggle_all_portlocks", "切换端口锁", "TOGGLE PORTS", "doors", ""},
+            // ---- seat / operator modes / turrets
+            {"__mining", "采矿", "MINING", "seat", ""},
+            {"__salvage", "打捞", "SALVAGE", "seat", ""},
+            {"v_operator_mode_cycle_forward", "工作模式循环", "MODE CYCLE", "seat", ""},
+            {"v_operator_mode_cycle_back", "工作模式后退", "MODE BACK", "seat", ""},
+            {"v_set_flight_mode", "飞行模式", "FLIGHT MODE", "seat", ""},
+            {"v_set_guns_mode", "炮术模式", "GUNS MODE", "seat", ""},
+            {"v_set_mining_mode", "采矿模式", "MINING MODE", "seat", ""},
+            {"v_set_salvage_mode", "打捞模式", "SALVAGE MODE", "seat", ""},
+            {"v_set_scan_mode", "扫描模式", "SCAN MODE", "seat", ""},
+            {"v_set_refuel_mode", "加油模式", "REFUEL MODE", "seat", ""},
+            {"v_set_quantum_mode", "量子导航", "QUANTUM MODE", "seat", ""},
+            {"__turret", "远程炮塔", "REMOTE TURRET", "seat", ""},
+            // ---- weapons
+            {"v_weapon_pip_toggle_lead_lag", "预瞄提前/滞后", "LEAD / LAG", "weapons", ""},
+            {"v_weapon_pip_set_lead", "预瞄提前", "LEAD", "weapons", ""},
+            {"v_weapon_pip_set_lag", "预瞄滞后", "LAG", "weapons", ""},
+            {"v_weapon_pip_prec_line_toggle", "预判线", "PRECISION LINE", "weapons", ""},
+            {"v_weapon_ui_scale_toggle", "准心放大", "MAGNIFY UI", "weapons", ""},
+            {"v_weapon_staggered_fire_toggle", "交错开火", "STAGGERED FIRE", "weapons", ""},
+            {"v_weapon_pip_combination_type_toggle", "准星组合", "SINGLE PIP", "weapons", ""},
+            {"v_weapon_pip_fade_toggle", "准心淡出", "FADING PIPS", "weapons", ""},
+            {"v_weapon_gimbals_state_toggle", "云台锁定", "GIMBAL LOCK", "weapons", ""},
+            {"v_target_hail", "目标通讯", "HAIL", "weapons", ""},
+            // ---- quantum
+            {"v_toggle_qdrive_engagement", "量子引擎", "Q-DRIVE", "quantum", ""},
+            // ---- mining
+            {"v_toggle_mining_laser_type", "采矿激光类型", "LASER TYPE", "mining", ""},
+            {"v_mining_use_consumable1", "消耗品 1", "CONSUMABLE 1", "mining", ""},
+            {"v_mining_use_consumable2", "消耗品 2", "CONSUMABLE 2", "mining", ""},
+            {"v_mining_use_consumable3", "消耗品 3", "CONSUMABLE 3", "mining", ""},
+            {"v_mining_use_permanent_modifier", "永久改装", "PERMANENT MOD", "mining", ""},
+            {"v_jettison_volatile_cargo", "抛卸挥发货物", "JETTISON CARGO", "mining", ""},
+            // ---- salvage
+            {"v_salvage_toggle_gimbal_mode", "打捞云台模式", "GIMBAL MODE", "salvage", ""},
+            {"v_salvage_reset_gimbal", "重置云台", "RESET GIMBAL", "salvage", ""},
+            {"v_salvage_increase_beam_spacing", "束间距 +", "BEAM SPACING +", "salvage", ""},
+            {"v_salvage_decrease_beam_spacing", "束间距 −", "BEAM SPACING −", "salvage", ""},
+            {"v_salvage_toggle_beam_spacing_axis", "束间距轴向", "SPACING AXIS", "salvage", ""},
+            {"v_salvage_focus_all_heads", "聚焦全部", "FOCUS ALL", "salvage", ""},
+            {"v_salvage_focus_left", "聚焦左侧", "FOCUS LEFT", "salvage", ""},
+            {"v_salvage_focus_right", "聚焦右侧", "FOCUS RIGHT", "salvage", ""},
+            {"v_salvage_focus_fracture", "聚焦断裂", "FRACTURE", "salvage", ""},
+            {"v_salvage_focus_disintegrate", "聚焦分解", "DISINTEGRATE", "salvage", ""},
+            {"v_salvage_cycle_modifiers_focused", "改装 · 聚焦", "MOD FOCUSED", "salvage", ""},
+            {"v_salvage_cycle_modifiers_left", "改装 · 左", "MOD LEFT", "salvage", ""},
+            {"v_salvage_cycle_modifiers_right", "改装 · 右", "MOD RIGHT", "salvage", ""},
+            {"v_salvage_cycle_modifiers_structural", "改装 · 结构", "MOD STRUCTURAL", "salvage", ""},
+            {"tractor_beam_vehicle_increase_distance", "牵引距离 +", "TRACTOR DIST +", "salvage", ""},
+            {"tractor_beam_vehicle_decrease_distance", "牵引距离 −", "TRACTOR DIST −", "salvage", ""},
+            // ---- scanning
+            {"v_scanning_trigger_scan", "触发扫描", "SCAN", "scan", "1"},
+            {"v_inc_scan_focus_level", "扫描聚焦 +", "FOCUS +", "scan", ""},
+            {"v_dec_scan_focus_level", "扫描聚焦 −", "FOCUS −", "scan", ""},
+            // ---- player (on foot)
+            {"mobiglas", "手机界面", "MOBIGLAS", "player", ""},
+            {"v_starmap", "星图", "STARMAP", "player", ""},
+            {"pc_pit_inventory", "物品栏", "INVENTORY", "player", ""},
+            {"toggle_flashlight", "手电", "FLASHLIGHT", "player", ""},
+            {"toggleEquipHelmet", "头盔", "HELMET", "player", ""},
+            {"visor_wipe", "擦面罩", "VISOR WIPE", "player", ""},
+            {"foip_cyclechannel", "语音频道", "FOIP CHANNEL", "player", ""},
+            {"headtrack_enabled", "头部追踪", "HEAD TRACK", "player", ""},
+            {"headtrack_recenter_device", "头追归中", "RECENTER", "player", ""},
+            {"hmd_toggle", "头显开关", "HMD", "player", ""},
+            {"hmd_recenter", "头显归中", "HMD RECENTER", "player", ""},
+            {"hmd_theater_mode_toggle", "头显影院模式", "THEATER", "player", ""},
+    };
+
+    /** Default slot assignment: 4 pages × 8 slots (left 0-3, right 4-7) and the 4 on-foot slots. */
+    private static final String[][] DEFAULT_SHIP_SLOTS = {
+            {"v_toggle_landing_system", "v_vtol_toggle", "v_transform_cycle", "v_ifcs_vector_decoupling_toggle",
+                    "__mining", "__salvage", "v_flight_advanced_hud_toggle", "v_lights"},
+            {"v_power_toggle", "v_power_toggle_weapons", "v_power_toggle_thrusters", "v_power_toggle_shields",
+                    "v_power_set_on", "v_power_set_off", "v_emergency_exit", "v_self_destruct"},
+            {"v_open_all_doors", "v_close_all_doors", "v_lock_all_doors", "v_unlock_all_doors",
+                    "v_atc_loading_area_request", "v_toggle_all_doors", "v_lock_all_ports", "v_unlock_all_ports"},
+            {"v_weapon_pip_toggle_lead_lag", "v_weapon_pip_prec_line_toggle", "v_weapon_ui_scale_toggle", "v_weapon_staggered_fire_toggle",
+                    "v_weapon_pip_combination_type_toggle", "v_weapon_pip_fade_toggle", "__turret", "v_eject"},
+    };
+    private static final String[] DEFAULT_PLAYER_SLOTS = {"toggle_flashlight", "toggleEquipHelmet", "visor_wipe", "mobiglas"};
+
+    // ------------------------------------------------------------------ state
+    private final List<List<Btn>> sideL = new ArrayList<>(), sideR = new ArrayList<>();
+    private final List<Btn> all = new ArrayList<>();
+    private final Btn atc = new Btn("v_atc_request", "申请降落/起飞", "ATC REQUEST", true, true, false, false);
+    private final Btn modeBtn = new Btn(K_MODE, "模式切换", "MASTER MODE", false, false, false, false);
+    private final Btn[] turret = {
+            new Btn("v_enter_remote_turret_1", "炮塔 1", "TURRET 1", true),
+            new Btn("v_enter_remote_turret_2", "炮塔 2", "TURRET 2", true),
+            new Btn("v_enter_remote_turret_3", "炮塔 3", "TURRET 3", true),
+    };
+    /** Slot assignment (persisted): 4 pages × 8 slots, plus the 4 on-foot slots. */
+    private final String[][] shipSlots = new String[PAGES][SIDE_SLOTS];
+    private final String[] playerSlots = new String[PLAYER_SLOTS];
+    private final List<Btn> playerBtns = new ArrayList<>();
+
+    // ---- button customiser (long-press any side / on-foot button)
+    private boolean custOpen = false;
+    private int custMode = MODE_SHIP;
+    private String custCat = "flight";
+    private float custScroll = 0f, custMaxScroll = 0f;
+    private final float[] custR = new float[4], custCloseR = new float[4], custGridR = new float[4];
+    private final List<float[]> custTabR = new ArrayList<>();
+    private final List<String> custTabIds = new ArrayList<>();
+    private final List<Btn> custTiles = new ArrayList<>();
+    private boolean custDrag = false, custMoved = false;
+    private String custDragId = null, custPendingId = null;
+    private float custDragX, custDragY, custDownX, custDownY, custLastY;
+    private long custDragAt = 0, custAt = 0;
+    private int custHover = -1;
+
+    private final String[] pageCn = {"飞行", "能量", "系统", "战斗"};
+    private final String[] pageEn = {"FLIGHT", "POWER", "SYSTEMS", "COMBAT"};
+    private final Panel panelL = new Panel(), panelR = new Panel();
+    private final List<Hit> hits = new ArrayList<>();
+    /** Hits that win over everything underneath (the expanded notification stack). */
+    private final List<Hit> topHits = new ArrayList<>();
+
+    // notifications — the newest item fills the bar and completely covers the older ones; tap the bar to
+    // expand the whole stack, tap again to fold it back, long-press for the settings page
+    private final List<Notif.Item> notifs = new ArrayList<>();
+    private Set<String> notifOn = Notif.defaults();
+    private boolean notifSettings = false;
+    private boolean notifExpand = false;
+    private long notifAnimAt = 0;
+    private long notifAt = 0, ovAt = 0, setAt = 0;
+    /** How many cards the expanded stack shows at most (newest first). */
+    private static final int NOTIF_MAX_SHOWN = 7;
+
+    // game link panel (top-right button)
+    private boolean overlay = false;
+    private final float[] ovR = new float[4], ovCloseR = new float[4], ovApplyR = new float[4];
+    private final float[][] ovFieldR = new float[3][];
+    private static final String[] LINK_FIELDS = {"host", "passphrase", "token"};
+    private static final String[] LINK_CN = {"桥接地址", "遥测口令", "配对码"};
+    private static final String[] LINK_EN = {"BRIDGE HOST", "PASSPHRASE", "PAIRING CODE"};
+    private String linkHost = "192.168.137.1:8787", linkPass = "", linkToken = "";
+    private String inputField = null, inputText = "";
+
+    // player mode
+    private final List<String> favorites = new ArrayList<>();
+    private final List<Btn> emoteBtns = new ArrayList<>();
+    private int ppage = 0;
+    private String dragId = null;
+    private float dragX, dragY;
+    private boolean dragging = false;
+    /** Whether the drag finger is currently over the health card (also used for haptic ticks). */
+    private boolean dragOver = false;
+
+    private Listener listener;
+    private volatile Snapshot snap;
+    private String host = "192.168.137.1:8787";
+    private boolean passphraseSet = false;
+    private int page = 0;
+    private Set<String> avail = null;
+
+    private float scale = 1f, W = 1600f;
+    private float topH = 96f, rowH = 135f, rowY = 751f, midT = 122f, midB = 739f;
+    private float bh = 146f, bw = 365f;
+    private float logoSize = 320f, logoCx = 800f, logoCy = 433f;
+    private float waitSize = 420f, waitCy = 400f;
+    private float embSize = 320f, embCy = 433f;
+    private float arrowW = 338f, arrowH = 135f;
+    private final float[] statusR = new float[4], teleR = new float[4], notifR = new float[4];
+    private final float[] prevR = new float[4], nextR = new float[4];
+    private final float[] atcR = new float[4], speedoR = new float[4], modeR = new float[4];
+    private final float[][] turretR = new float[3][];
+    private final float[][] playerBtnR = new float[PLAYER_SLOTS][];
+    private final float[] panelLR = new float[4], panelRR = new float[4], aboveR = new float[4], belowR = new float[4];
+    private final float[] waterR = new float[4], healthR = new float[4], hungerR = new float[4];
+    private final float[] setCloseR = new float[4];
+    private final float[] langR = new float[4], langPanelR = new float[4], langCloseR = new float[4];
+    private boolean langOpen = false;
+    private long langAt = 0;
+    private final List<float[]> langBtnR = new ArrayList<>();
+    private final List<String> langBtnId = new ArrayList<>();
+
+    private String pressedKey = null;
+    private boolean lpFired = false;
+    private float downX, downY;
+    private int lastMode = -1;
+    private Btn holdBtn = null;
+    private long holdStart = 0;
+    private boolean holdFired = false;
+    private long bootStart = 0;
+    private boolean turretOpen = false;
+    /** Remote turret the player is currently operating (0 = not in one); the button cycles 1 → 2 → 3 → exit. */
+    private int turretIdx = 0;
+    private String turretShip = "";
+    /** Remote turrets the ship offered while the pilot was in the driving seat. */
+    private int turretSeen = 0;
+    private long transAt = 0;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+
+    // ---- link / seat tracking (v10, reworked in v12)
+    private boolean wasLive = false;          // bridge was streaming live telemetry last frame
+    private long leaveAt = 0;                 // when the leave-seat transition started (0 = not leaving)
+    private long enterAt = 0;                 // when the enter-seat transition started (0 = not entering)
+    private String waitWhy = null;            // extra reason shown on the waiting screen
+
+    // ---- cross-fade: the scene that is fading out while the current one fades in
+    private boolean hasPrev = false;
+    private int prevMode = MODE_WAIT, prevPage = 0, prevPpage = 0;
+    private boolean prevTurret = false;
+    private final Panel prevPL = new Panel(), prevPR = new Panel();
+    private final List<Btn> prevEmotes = new ArrayList<>();
+
+    // ---- wing transformation: optimistic local state when the game does not report it
+    private boolean xformLocal = false;
+    private long xformAt = 0;
+    private String xformShip = "";
+    /** Last wing command: when the explicit deploy / retract action does nothing, fall back to cycle. */
+    private long xformCmdAt = 0;
+    private boolean xformCmdExplicit = false;
+    private boolean xformExpectDeployed = false;
+    private boolean xformExplicitBroken = false;
+
+    private long introStart = System.currentTimeMillis();
+    private Long introOverride = null;
+
+    // theme cross-fade (palette animates between two brand themes)
+    private int[] palFrom = null, palTo = null;
+    private long palStart = 0;
+    /** False until the first theme has been applied — the first one is never cross-faded. */
+    private boolean themeSeeded = false;
+
+    // shield face tracking
+    private float[] facePrev = null;
+    private final long[] faceFlash = new long[4];
+
+    // paints
+    private final Paint tp = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint fp = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint sp = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint bgp = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint hp = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Typeface mono = Typeface.create("monospace", Typeface.NORMAL);
+    private final Typeface monoBold = Typeface.create("monospace", Typeface.BOLD);
+    private final Typeface condBold = Typeface.create("sans-serif-condensed", Typeface.BOLD);
+    private final Path path = new Path();
+    private final RectF rect = new RectF();
+    private Shader bgShader, haloShader;
+    private float bgShaderW = -1f, haloShaderSize = -1f, haloShaderX = -1f, haloShaderY = -1f;
+
+    private final Runnable longPress = new Runnable() {
+        @Override public void run() {
+            if (lpFired || pressedKey == null) return;
+            if (K_SETTINGS.equals(pressedKey)) {
+                lpFired = true; pressedKey = null; haptic(28);
+                if (listener != null) listener.onSettingsRequested();
+                invalidate();
+            } else if (K_NOTIF.equals(pressedKey)) {
+                lpFired = true; pressedKey = null; haptic(28);
+                notifSettings = true; setAt = now();
+                rebuildHits(); invalidate();
+            } else if (pressedKey.startsWith("ndel:")) {
+                // long-pressing a delete cross wipes the whole stack
+                lpFired = true; pressedKey = null; haptic(28);
+                notifs.clear();
+                notifExpand = false;
+                rebuildHits(); invalidate();
+            } else if (pressedKey.startsWith("emote:")) {
+                lpFired = true; haptic(28);
+                dragging = true; dragId = pressedKey.substring(6);
+                dragX = downX; dragY = downY;
+                invalidate();
+            } else if (slotIndexOf(mode(snap), pressedKey) >= 0) {
+                // long-pressing any side / on-foot button opens the button customiser
+                lpFired = true; pressedKey = null; haptic(28);
+                setCustomiser(true, mode(snap));
+            }
+        }
+    };
+
+    public CockpitView(Context ctx) {
+        super(ctx);
+        Theme.apply("RSI", null);
+        build();
+        for (int i = 0; i < ovFieldR.length; i++) ovFieldR[i] = new float[4];
+        for (int i = 0; i < turretR.length; i++) turretR[i] = new float[4];
+        for (int i = 0; i < playerBtnR.length; i++) playerBtnR[i] = new float[4];
+    }
+
+    // ------------------------------------------------------------------ api
+    public void setListener(Listener l) { listener = l; }
+    public String getHost() { return host; }
+    public void setHost(String h) {
+        host = h == null ? "" : h;
+        linkHost = host;
+        updateStates(snap); invalidate();
+    }
+    public void setPassphraseSet(boolean b) { passphraseSet = b; updateStates(snap); invalidate(); }
+    /** Values shown in the game-link panel (saved passphrase may be empty = use the PC profile). */
+    public void setLinkValues(String h, String pass) { setLinkValues(h, pass, linkToken); }
+    public void setLinkValues(String h, String pass, String token) {
+        linkHost = h == null ? "" : h;
+        linkPass = pass == null ? "" : pass;
+        linkToken = token == null ? "" : token;
+        invalidate();
+    }
+    public String getLinkPass() { return linkPass; }
+    public String getLinkToken() { return linkToken; }
+    public int getPage() { return page; }
+    public boolean isOverlayOpen() { return overlay; }
+    public void setOverlay(boolean b) {
+        if (overlay == b) return;
+        overlay = b; inputField = null; ovAt = now();
+        rebuildHits(); invalidate();
+    }
+
+    /** Live text from the hidden EditText while a field is being edited. */
+    public void setInputText(String s) {
+        inputText = s == null ? "" : s;
+        if ("host".equals(inputField)) linkHost = inputText;
+        else if ("passphrase".equals(inputField)) linkPass = inputText;
+        else if ("token".equals(inputField)) linkToken = inputText;
+        invalidate();
+    }
+
+    /** IME done / focus lost: keep the value, stop editing. */
+    public void commitInput() {
+        if (inputField == null) return;
+        if ("host".equals(inputField)) linkHost = inputText;
+        else if ("passphrase".equals(inputField)) linkPass = inputText;
+        else if ("token".equals(inputField)) linkToken = inputText;
+        inputField = null;
+        invalidate();
+    }
+
+    public void setNotifEnabled(Set<String> s) {
+        notifOn = (s == null) ? Notif.defaults() : new HashSet<>(s);
+        rebuildHits(); invalidate();
+    }
+    public Set<String> getNotifEnabled() { return new HashSet<>(notifOn); }
+
+    public void setFavorites(List<String> f) {
+        favorites.clear();
+        if (f != null) for (String id : f) {
+            if (favorites.size() >= FAV_MAX) break;          // never keep more than one emote page
+            if (id == null || favorites.contains(id)) continue;
+            for (String[] e : EMOTES) if (e[0].equals(id)) { favorites.add(id); break; }
+        }
+        rebuildEmotes();
+        rebuildHits(); invalidate();
+    }
+    public List<String> getFavorites() { return new ArrayList<>(favorites); }
+
+    // ---- UI state (also driven by the desktop preview harness)
+    public void setTurretOpen(boolean b) { turretOpen = b; rebuildHits(); invalidate(); }
+    public void setNotifSettings(boolean b) {
+        notifSettings = b; setAt = now();
+        rebuildHits(); invalidate();
+    }
+    /** Expand / fold the notification stack (also driven by tapping the bar). */
+    public void setNotifExpand(boolean b) {
+        if (notifExpand == b) return;
+        notifExpand = b; notifAnimAt = now();
+        rebuildHits(); invalidate();
+    }
+    public boolean isNotifExpanded() { return notifExpand; }
+    public List<Notif.Item> getNotifications() { return new ArrayList<>(notifs); }
+
+    // ---- language
+    public boolean isLangOpen() { return langOpen; }
+    public void setLangOpen(boolean b) {
+        if (langOpen == b) return;
+        langOpen = b; langAt = now();
+        rebuildHits(); invalidate();
+    }
+    public String getLanguage() { return Lang.code(); }
+    /** Switch the UI language (persisted by the activity through {@link Listener#onLanguageChanged}). */
+    public void setLanguage(String code) {
+        Lang.set(code);
+        langOpen = false; langAt = now();
+        updateStates(snap);
+        fillPanels(snap);
+        rebuildHits(); invalidate();
+        if (listener != null) listener.onLanguageChanged(Lang.code());
+    }
+
+    /** Chinese label of a button id (used for feedback messages). */
+    public String labelOf(String id) {
+        for (Btn b : all) if (b.id.equals(id)) return b.cn;
+        if (K_MODE.equals(id)) return modeBtn.cn;
+        if (K_START.equals(id)) return "一键启动";
+        for (Btn b : playerBtns) if (b.id.equals(id)) return b.cn;
+        for (String[] e : EMOTES) if (e[0].equals(id)) return e[1];
+        String[] c = catalogEntry(id);
+        return c == null ? id : c[1];
+    }
+
+    /** Action feedback now goes into the notification bar instead of a floating toast. */
+    public void notify(String text, boolean ok) {
+        Notif.Item it = new Notif.Item("action", text, now(), ok ? Notif.LV_GOOD : Notif.LV_WARN);
+        notifs.add(it);
+        notifAt = it.at;
+        while (notifs.size() > 60) notifs.remove(0);
+        rebuildHits(); invalidate();
+    }
+
+    public void setPage(int p) {
+        if (p < 0) p = 0;
+        if (p > PAGES - 1) p = PAGES - 1;
+        if (p == page) return;
+        beginTransition();
+        page = p;
+        turretOpen = false;
+        layout();
+        fillPanels(snap);
+        invalidate();
+        if (listener != null) listener.onPageChanged(page);
+    }
+
+    /** On-foot emote page. Returns false (and plays no animation) when already at the edge. */
+    public boolean setPlayerPage(int p) {
+        int max = playerPages() - 1;
+        if (p < 0) p = 0;
+        if (p > max) p = max;
+        if (p == ppage) return false;
+        beginTransition();
+        ppage = p;
+        rebuildEmotes();
+        rebuildHits();
+        invalidate();
+        return true;
+    }
+
+    /** Freeze the scene that is currently on screen so it can fade out under the incoming one. */
+    private void beginTransition() {
+        if (lastMode < 0) { hasPrev = false; return; }   // nothing was on screen yet
+        prevMode = lastMode;
+        prevPage = page;
+        prevPpage = ppage;
+        prevTurret = turretOpen;
+        prevPL.copyFrom(panelL);
+        prevPR.copyFrom(panelR);
+        prevEmotes.clear();
+        for (Btn b : emoteBtns) prevEmotes.add(b.copy());
+        hasPrev = true;
+        transAt = now();
+    }
+
+    /** Triggerable action names of the ship / player currently in the game (from the bridge). */
+    public void setAvailableActions(Set<String> names) {
+        avail = names == null || names.isEmpty() ? null : new HashSet<>(names);
+        for (Btn b : all) b.available = b.alwaysAvail || b.empty || availFor(b.id);
+        for (Btn b : playerBtns) b.available = b.empty || availFor(b.id);
+        rebuildEmotes();
+        updateStates(snap);      // the turret picker depends on how many remote turrets the ship exposes
+        if (custOpen) layoutCust();
+        rebuildHits();
+        invalidate();
+    }
+
+    public void setSnapshot(Snapshot s) {
+        Snapshot prev = snap;
+        snap = s;
+        boolean live = s != null && "live".equals(s.bridgeStatus);
+        if (s != null && s.hasFrame && live) {
+            List<Notif.Item> fresh = new ArrayList<>();
+            Notif.diff(prev, s, notifOn, fresh, System.currentTimeMillis());
+            for (Notif.Item it : fresh) { notifs.add(it); notifAt = it.at; }
+            while (notifs.size() > 60) notifs.remove(0);
+            trackShields(prev, s);
+        }
+        // a lost link is no longer a timed splash: the waiting screen itself shows 已断开连接 for as
+        // long as the game / bridge is unreachable
+        wasLive = live;
+        trackSeat(prev, s, live);
+
+        int m = mode(s);
+        if (m == MODE_SHIP) applyTheme(s.shipMaker, s.shipClass, false);
+        else if (m == MODE_PLAYER) applyTheme(null, null, true);
+        if (m != lastMode) {
+            beginTransition();
+            lastMode = m;
+            if (m == MODE_PLAYER) { ppage = 0; rebuildEmotes(); }
+            else if (m == MODE_SHIP) { turretOpen = false; }
+        }
+        String cls = s == null ? "" : s.shipClass;
+        // the turret cycle restarts when the ship changes or the player really leaves the seat — a
+        // missing vehicle frame alone is not enough, operating a remote turret can drop it
+        if (!cls.equals(turretShip)) { turretShip = cls; turretIdx = 0; turretSeen = 0; }
+        if (s == null) turretIdx = 0;
+        else if (s.hasActor && s.onFoot()) turretIdx = 0;
+        else for (String e : s.events) if (e.contains("LEAVE_SEAT")) turretIdx = 0;
+        if (!cls.equals(xformShip)) {
+            xformShip = cls; xformLocal = false; xformAt = 0;
+            xformCmdAt = 0; xformCmdExplicit = false; xformExplicitBroken = false;
+        }
+        updateStates(s);
+        fillPanels(s);
+        rebuildHits();
+        invalidate();
+    }
+
+    /**
+     * Detects seat transitions from live telemetry: the enter / leave events, the seated flag and the
+     * presence of a vehicle frame all mark the start of a transition. The waiting screen then shows
+     * 当前不在驾驶位 → 正在离开驾驶位 (or 正在进入驾驶位) until the game reports the character on foot.
+     */
+    private void trackSeat(Snapshot prev, Snapshot s, boolean live) {
+        if (!live || s == null) { leaveAt = 0; enterAt = 0; return; }
+        boolean enterEv = false, leaveEv = false;
+        for (String e : s.events) {
+            if (e.contains("ENTER_SEAT")) enterEv = true;
+            if (e.contains("LEAVE_SEAT")) leaveEv = true;
+        }
+        boolean seatedNow = s.hasActor && s.seated();
+        boolean wasSeated = prev != null && prev.hasActor && prev.seated();
+        boolean hadVeh = prev != null && prev.hasVehicle;
+
+        if (enterEv || (seatedNow && !wasSeated)) { enterAt = now(); leaveAt = 0; }
+        if (s.hasVehicle) { leaveAt = 0; enterAt = 0; return; }      // ship mode reached
+        if (leaveEv || (wasSeated && !seatedNow) || (hadVeh && !s.hasVehicle)) {
+            if (leaveAt == 0 || leaveEv) leaveAt = now();
+            enterAt = 0;
+        }
+        if (leaveAt > 0 && now() - leaveAt > 8000L) leaveAt = 0;     // stale guard
+        if (enterAt > 0 && now() - enterAt > ENTER_MAX_MS) enterAt = 0;
+    }
+
+    private void trackShields(Snapshot prev, Snapshot s) {
+        if (!s.hasShield || s.shieldFaceCount() == 0) { facePrev = null; return; }
+        int n = s.shieldFaceCount();
+        if (facePrev != null && facePrev.length == n && prev != null && prev.hasShield) {
+            long now = System.currentTimeMillis();
+            for (int i = 0; i < n && i < faceFlash.length; i++) {
+                if (s.shieldFace(i) < facePrev[i] - 0.004f) faceFlash[i] = now + 1500;
+            }
+        }
+        facePrev = new float[n];
+        for (int i = 0; i < n; i++) facePrev[i] = s.shieldFace(i);
+    }
+
+    // ------------------------------------------------------------------ intro
+    public void setIntroElapsed(long ms) { introOverride = ms; invalidate(); }
+    public void restartIntro() { introStart = System.currentTimeMillis(); introOverride = null; invalidate(); }
+    private long introElapsed() {
+        return introOverride != null ? introOverride : System.currentTimeMillis() - introStart;
+    }
+
+    private int mode(Snapshot s) {
+        if (s == null || !"live".equals(s.bridgeStatus)) return MODE_WAIT;
+        if (s.hasVehicle) return MODE_SHIP;
+        if (enterAt > 0 && now() - enterAt < ENTER_MAX_MS) return MODE_WAIT;   // 正在进入驾驶位
+        if (s.hasActor && !s.seated()) {
+            if (leaveAt > 0) {
+                long el = now() - leaveAt;
+                // hold the waiting screen just long enough for 当前不在驾驶位 → 正在离开驾驶位, then
+                // switch as soon as the game reports that the player controls the character on foot
+                if (el < EXIT_MIN_MS) return MODE_WAIT;
+                if (el < EXIT_MAX_MS && !s.onFoot()) return MODE_WAIT;
+            }
+            return MODE_PLAYER;
+        }
+        return MODE_WAIT;
+    }
+
+    // ------------------------------------------------------------------ pages
+    private void build() {
+        for (int i = 0; i < PAGES; i++) { sideL.add(new ArrayList<Btn>()); sideR.add(new ArrayList<Btn>()); }
+        for (int p = 0; p < PAGES; p++) System.arraycopy(DEFAULT_SHIP_SLOTS[p], 0, shipSlots[p], 0, SIDE_SLOTS);
+        System.arraycopy(DEFAULT_PLAYER_SLOTS, 0, playerSlots, 0, PLAYER_SLOTS);
+        modeBtn.alwaysAvail = true;   // the master-mode toggle is a UI action, not a ship action
+        rebuildSides();
+    }
+
+    private static String[] catalogEntry(String id) {
+        if (id == null) return null;
+        for (String[] e : CATALOG) if (e[0].equals(id)) return e;
+        return null;
+    }
+
+    private boolean anyAvail(String[] ids) {
+        if (avail == null) return true;
+        for (String s : ids) if (avail.contains(s)) return true;
+        return false;
+    }
+
+    /**
+     * Whether a button id can be used right now. Pseudo ids (turret picker, work mode) and the
+     * life-support / cooler power groups are resolved through their real action names, so they stay
+     * usable on ships that expose any one of them.
+     */
+    private boolean availFor(String id) {
+        if (avail == null) return true;
+        if (K_MINING.equals(id)) return avail.contains("v_set_mining_mode");
+        if (K_SALVAGE.equals(id)) return avail.contains("v_set_salvage_mode");
+        if (K_TURRET.equals(id)) return turretCount() > 0;
+        if (contains(LIFE_IDS, id)) return anyAvail(LIFE_IDS);
+        if (contains(COOL_IDS, id)) return anyAvail(COOL_IDS);
+        return avail.contains(id);
+    }
+
+    private static boolean contains(String[] a, String s) {
+        for (String x : a) if (x.equals(s)) return true;
+        return false;
+    }
+
+    /** Build a slot button from the catalogue (an unknown / blank id becomes an empty slot). */
+    private Btn makeBtn(String id) {
+        if (id == null || id.isEmpty()) {
+            Btn b = new Btn("", "空", "EMPTY", true);
+            b.empty = true; b.available = false;
+            return b;
+        }
+        String[] e = catalogEntry(id);
+        if (e == null) {
+            Btn b = new Btn(id, id, id.toUpperCase(Locale.US), true);
+            b.available = availFor(id);
+            return b;
+        }
+        Btn b = new Btn(e[0], e[1], e[2], true, false, false, "1".equals(e[4]));
+        b.available = availFor(id);
+        return b;
+    }
+
+    /** Rebuild every slot button from {@link #shipSlots} / {@link #playerSlots}. */
+    private void rebuildSides() {
+        for (int p = 0; p < PAGES; p++) { sideL.get(p).clear(); sideR.get(p).clear(); }
+        all.clear();
+        for (int p = 0; p < PAGES; p++) {
+            for (int i = 0; i < SIDE_SLOTS; i++) {
+                Btn b = makeBtn(shipSlots[p][i]);
+                (i < 4 ? sideL : sideR).get(p).add(b);
+                all.add(b);
+            }
+        }
+        playerBtns.clear();
+        for (int i = 0; i < PLAYER_SLOTS; i++) playerBtns.add(makeBtn(playerSlots[i]));
+        all.add(atc); all.add(modeBtn);
+        for (Btn b : turret) { all.add(b); b.solid = true; }
+    }
+
+    /** The button currently sitting in a slot (ship page slots use the page that is on screen). */
+    private Btn slotBtn(int md, int idx) {
+        if (md == MODE_PLAYER) return (idx >= 0 && idx < playerBtns.size()) ? playerBtns.get(idx) : null;
+        if (idx < 0 || idx >= SIDE_SLOTS) return null;
+        return idx < 4 ? sideL.get(page).get(idx) : sideR.get(page).get(idx - 4);
+    }
+
+    /** Slot index of a button id on the current screen, or -1 when it is not a slot button. */
+    private int slotIndexOf(int md, String id) {
+        if (id == null || id.isEmpty()) return -1;
+        if (md == MODE_PLAYER) {
+            for (int i = 0; i < playerBtns.size(); i++) if (playerBtns.get(i).id.equals(id)) return i;
+            return -1;
+        }
+        for (int i = 0; i < SIDE_SLOTS; i++) {
+            Btn b = slotBtn(md, i);
+            if (b != null && b.id.equals(id)) return i;
+        }
+        return -1;
+    }
+
+    private boolean slotUsed(int md, String id) {
+        if (md == MODE_PLAYER) {
+            for (String s : playerSlots) if (s.equals(id)) return true;
+            return false;
+        }
+        for (String[] page : shipSlots) for (String s : page) if (s.equals(id)) return true;
+        return false;
+    }
+
+    private String shipSlotsCsv() {
+        StringBuilder sb = new StringBuilder();
+        for (int p = 0; p < PAGES; p++) for (int i = 0; i < SIDE_SLOTS; i++) {
+            if (sb.length() > 0) sb.append(',');
+            sb.append(shipSlots[p][i]);
+        }
+        return sb.toString();
+    }
+
+    private String playerSlotsCsv() {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < PLAYER_SLOTS; i++) {
+            if (i > 0) sb.append(',');
+            sb.append(playerSlots[i]);
+        }
+        return sb.toString();
+    }
+
+    /** Restore a saved slot assignment (blank / malformed input falls back to the defaults). */
+    public void setSlots(String shipCsv, String playerCsv) {
+        boolean migrated = false;
+        if (shipCsv != null) {
+            String[] parts = shipCsv.split(",", -1);
+            if (parts.length == PAGES * SIDE_SLOTS) {
+                for (int p = 0; p < PAGES; p++) for (int i = 0; i < SIDE_SLOTS; i++) shipSlots[p][i] = parts[p * SIDE_SLOTS + i].trim();
+                // v12 → v13: the default work-mode slot becomes the mining / salvage switch and the
+                // empty bottom-right slot of the power page becomes the self-destruct key
+                if ("v_operator_mode_cycle_forward".equals(shipSlots[0][4])) { shipSlots[0][4] = K_MINING; migrated = true; }
+                if (shipSlots[1][7] == null || shipSlots[1][7].isEmpty()) { shipSlots[1][7] = "v_self_destruct"; migrated = true; }
+                // v16.2 → v16.3: the combined mining / salvage key is split into two keys. Turn any
+                // saved __workmode into __mining and make room for __salvage next to it.
+                for (int p = 0; p < PAGES; p++) {
+                    for (int i = 0; i < SIDE_SLOTS; i++) {
+                        if (!"__workmode".equals(shipSlots[p][i])) continue;
+                        shipSlots[p][i] = K_MINING;
+                        // the stock v16.2 right column: work / ADv HUD / lights / night vision
+                        if (p == 0 && i == 4
+                                && "v_flight_advanced_hud_toggle".equals(shipSlots[0][5])
+                                && "v_lights".equals(shipSlots[0][6])
+                                && "v_light_amplification_toggle".equals(shipSlots[0][7])) {
+                            shipSlots[0][5] = K_SALVAGE;
+                            shipSlots[0][6] = "v_flight_advanced_hud_toggle";
+                            shipSlots[0][7] = "v_lights";
+                        } else {
+                            boolean placed = false;
+                            // reuse the night-vision slot when it is still on this page
+                            for (int j = SIDE_SLOTS - 1; j >= 0; j--) {
+                                if ("v_light_amplification_toggle".equals(shipSlots[p][j])) { shipSlots[p][j] = K_SALVAGE; placed = true; break; }
+                            }
+                            if (!placed) for (int j = 0; j < SIDE_SLOTS; j++) {
+                                if (shipSlots[p][j] == null || shipSlots[p][j].isEmpty()) { shipSlots[p][j] = K_SALVAGE; placed = true; break; }
+                            }
+                            if (!placed) shipSlots[p][(i + 1) % SIDE_SLOTS] = K_SALVAGE;
+                        }
+                        migrated = true;
+                    }
+                }
+            }
+        }
+        if (playerCsv != null) {
+            String[] parts = playerCsv.split(",", -1);
+            if (parts.length == PLAYER_SLOTS) {
+                for (int i = 0; i < PLAYER_SLOTS; i++) playerSlots[i] = parts[i].trim();
+            }
+        }
+        rebuildSides();
+        layout();
+        updateStates(snap);
+        rebuildHits();
+        invalidate();
+        if (migrated && listener != null) listener.onSlotsChanged(shipSlotsCsv(), playerSlotsCsv());
+    }
+
+    /** Put {@code id} into a slot; if the button already sits somewhere else the two slots swap. */
+    private void assignSlot(int md, int idx, String id) {
+        if (md == MODE_PLAYER) {
+            for (int i = 0; i < PLAYER_SLOTS; i++) {
+                if (i != idx && playerSlots[i].equals(id)) { playerSlots[i] = playerSlots[idx]; break; }
+            }
+            playerSlots[idx] = id;
+        } else {
+            boolean swapped = false;
+            for (int p = 0; p < PAGES && !swapped; p++) {
+                for (int i = 0; i < SIDE_SLOTS; i++) {
+                    if (p == page && i == idx) continue;
+                    if (shipSlots[p][i].equals(id)) { shipSlots[p][i] = shipSlots[page][idx]; swapped = true; break; }
+                }
+            }
+            shipSlots[page][idx] = id;
+        }
+        rebuildSides();
+        layout();
+        updateStates(snap);
+        rebuildHits();
+        invalidate();
+        if (listener != null) listener.onSlotsChanged(shipSlotsCsv(), playerSlotsCsv());
+        notify(Lang.f("已替换为「{0}」", Lang.t(labelOf(id))), true);
+    }
+
+    // ------------------------------------------------------------------ layout
+    private static void set(float[] a, float x, float y, float w, float h) { a[0] = x; a[1] = y; a[2] = x + w; a[3] = y + h; }
+
+    private void layout() {
+        // ---- top band
+        topH = 96f;
+        set(statusR, M, M, CORNER_W - 62f, topH);
+        set(langR, M + CORNER_W - 54f, M, 54f, topH);
+        set(teleR, W - M - CORNER_W, M, CORNER_W, topH);
+        set(notifR, M + CORNER_W + G, M, W - 2f * M - 2f * CORNER_W - 2f * G, topH);
+
+        // ---- bottom row + page arrows (v7 size, big enough for a thumb)
+        arrowH = 135f;
+        rowH = arrowH;
+        rowY = DH - M - rowH;
+        arrowW = clamp((W - 2f * M) * 0.2f, 220f, 338f);
+        set(prevR, M, DH - M - arrowH, arrowW, arrowH);
+        set(nextR, W - M - arrowW, DH - M - arrowH, arrowW, arrowH);
+
+        float innerL = M + arrowW + G, innerR = W - M - arrowW - G;
+        float innerW = innerR - innerL;
+        float side = clamp(innerW * 0.21f, 200f, 320f);
+        float speedoW = innerW - 2f * side - 2f * G;
+        set(atcR, innerL, rowY, side, rowH);
+        set(speedoR, atcR[2] + G, rowY, speedoW, rowH);
+        set(modeR, speedoR[2] + G, rowY, side, rowH);
+
+        // ---- middle band
+        midT = M + topH + G;
+        midB = rowY - G;
+
+        logoSize = clamp(Math.min(midB - midT - 2f * 110f, W * 0.19f), 240f, 320f);
+        float outer = logoSize + 52f;              // emblem + shield ring
+        float infoMin = 176f;
+        float maxBw = (W - 2f * M - 4f * G - outer - 2f * infoMin) / 2f;
+        bh = (midB - midT - 3f * G) / 4f;
+        bw = Math.min(bh * 2.5f, maxBw);
+        logoCx = W / 2f;
+        logoCy = (midT + midB) / 2f;
+        float half = outer / 2f;
+        float logoL = logoCx - half, logoR = logoCx + half;
+        float centerL = M + bw + G, centerR = W - M - bw - G;
+        set(panelLR, centerL, midT, logoL - G - centerL, midB - midT);
+        set(panelRR, logoR + G, midT, centerR - (logoR + G), midB - midT);
+        set(aboveR, logoL, midT, logoR - logoL, logoCy - half - 8f - midT);
+        set(belowR, logoL, logoCy + half + 8f, logoR - logoL, midB - (logoCy + half + 8f));
+
+        // every page keeps its own rects so an outgoing page can still be drawn during a cross-fade
+        for (int p = 0; p < PAGES; p++) {
+            for (int i = 0; i < 4; i++) {
+                float y = midT + i * (bh + G);
+                if (i < sideL.get(p).size()) set(sideL.get(p).get(i).r, M, y, bw, bh);
+                if (i < sideR.get(p).size()) set(sideR.get(p).get(i).r, W - M - bw, y, bw, bh);
+            }
+        }
+
+        // ---- waiting screen: bigger emblem with a spectrum line underneath
+        waitSize = clamp(midB - midT - 210f, 300f, 470f);
+        waitCy = midT + waitSize * 0.5f + 10f;
+
+        // ---- turret popup: exactly as many buttons as the ship exposes, next to the turret slot
+        layoutTurret();
+
+        // ---- player mode: the four on-foot buttons reuse the ship button geometry exactly
+        for (int i = 0; i < PLAYER_SLOTS; i++) set(playerBtnR[i], M, midT + i * (bh + G), bw, bh);
+        float hcW = clamp(innerW * 0.36f, 260f, 520f);
+        float sW = (innerW - hcW - 2f * G) / 2f;
+        set(waterR, innerL, rowY, sW, rowH);
+        set(healthR, waterR[2] + G, rowY, hcW, rowH);
+        set(hungerR, healthR[2] + G, rowY, sW, rowH);
+
+        // ---- game link panel
+        float ow = Math.min(W - 80f, 1120f), oh = Math.min(DH - 70f, 760f);
+        float ox = (W - ow) / 2f, oy = (DH - oh) / 2f;
+        set(ovR, ox, oy, ow, oh);
+        float cw = 160f, ch = 70f;
+        set(ovCloseR, ox + ow - cw - 26f, oy + 22f, cw, ch);
+        float fw = ow - 72f, fh = 118f, fy0 = oy + 172f;
+        for (int i = 0; i < 3; i++) set(ovFieldR[i], ox + 36f, fy0 + i * (fh + 16f), fw, fh);
+        set(ovApplyR, ox + 36f, ovFieldR[2][3] + 22f, fw, 104f);
+
+        // ---- notification settings page
+        set(setCloseR, W - M - 190f, M + 8f, 190f, 70f);
+
+        // ---- language panel
+        float lw = Math.min(W - 200f, 980f), lh = Math.min(DH - 170f, 560f);
+        float lx = (W - lw) / 2f, ly = (DH - lh) / 2f;
+        set(langPanelR, lx, ly, lw, lh);
+        set(langCloseR, lx + lw - 176f - 26f, ly + 18f, 176f, 58f);
+        langBtnR.clear(); langBtnId.clear();
+        int lcols = 4;
+        float lbw = (lw - 72f - (lcols - 1) * G) / lcols, lbh = 74f;
+        for (int i = 0; i < Lang.LANGS.length; i++) {
+            int col = i % lcols, row = i / lcols;
+            float x = lx + 36f + col * (lbw + G), y = ly + 132f + row * (lbh + G);
+            langBtnR.add(new float[]{x, y, x + lbw, y + lbh});
+            langBtnId.add(Lang.LANGS[i][0]);
+        }
+
+        layoutEmotes();
+        layoutCust();
+        rebuildHits();
+    }
+
+    /**
+     * How many remote turrets this ship offers. The enter actions only show up in the action list while
+     * the pilot is in the driving seat — while a remote turret is being operated the list changes — so the
+     * count seen there is remembered for as long as the ship stays the same.
+     */
+    private int turretCount() {
+        if (avail == null) return 3;                      // action list unknown: keep all three
+        int n = 0;
+        for (int i = 1; i <= 3; i++) {
+            if (!avail.contains("v_enter_remote_turret_" + i)) break;   // turrets are numbered 1..n
+            n = i;
+        }
+        if (n > 0) turretSeen = n;
+        return turretSeen;
+    }
+
+    /** Actions that leave remote-turret control, in order of preference. */
+    private static final String[] TURRET_EXIT_IDS = {
+            "v_exit_remote_turret", "v_leave_remote_turret", "v_exit_turret", "v_leave_turret",
+            "v_remote_turret_exit", "v_turret_exit", "v_exit_remote_control", "v_leave_remote_control",
+    };
+
+    /** Actions that leave the SEAT. They must never be used to leave a remote turret. */
+    private static final String[] SEAT_EXIT_IDS = {
+            "v_emergency_exit", "v_eject", "v_exit_seat", "v_leave_seat",
+    };
+
+    /**
+     * The action that ends remote-turret control and hands the ship back to the driving seat, or null when
+     * the game exposes none. A seat exit is never used as a fallback: leaving a remote turret must not
+     * throw the pilot out of the seat.
+     */
+    private String turretExitAction() {
+        if (avail == null) return null;                   // unknown list: never guess a seat exit
+        for (String id : TURRET_EXIT_IDS) if (avail.contains(id)) return id;
+        // any other exposed action that clearly ends turret control
+        String best = null;
+        for (String a : avail) {
+            if (contains(SEAT_EXIT_IDS, a)) continue;
+            String s = a.toLowerCase(Locale.US);
+            if (!s.contains("turret") || s.contains("enter")) continue;
+            if (s.contains("exit") || s.contains("leave") || s.contains("return")
+                    || s.contains("back") || s.contains("stop")) {
+                if (best == null || a.length() < best.length()) best = a;
+            }
+        }
+        return best;
+    }
+
+    /** Slot index of the 远程炮塔 button on the current page (-1 when it is not on this page). */
+    private int turretSlot() { return slotIndexOf(MODE_SHIP, K_TURRET); }
+
+    private void layoutTurret() {
+        int idx = turretSlot();
+        int n = turretCount();
+        Btn slot = idx < 0 ? null : slotBtn(MODE_SHIP, idx);
+        for (int i = 0; i < 3; i++) set(turretR[i], -999f, -999f, 0f, 0f);
+        if (slot == null || n <= 0) return;
+        float tw = 172f, th = 96f, tg = 10f;
+        float tx = slot.r[0] - G - tw;
+        float ty = slot.r[1] + (slot.r[3] - slot.r[1]) / 2f - (n * th + (n - 1) * tg) / 2f;
+        for (int i = 0; i < n; i++) set(turretR[i], tx, ty + i * (th + tg), tw, th);
+    }
+
+    // ------------------------------------------------------------------ customiser
+    private static String catCn(String id) {
+        for (String[] c : CATS) if (c[0].equals(id)) return c[1];
+        return id;
+    }
+
+    private static boolean inside(float[] r, float x, float y) {
+        return r != null && x >= r[0] && x <= r[2] && y >= r[1] && y <= r[3];
+    }
+
+    /** Open the button customiser for the ship or the on-foot layout. */
+    public void setCustomiser(boolean b, int md) {
+        if (b == custOpen && (!b || md == custMode)) return;
+        if (!b) { closeCust(); return; }
+        custOpen = true;
+        custMode = md;
+        custCat = md == MODE_PLAYER ? "player" : "flight";
+        custScroll = 0f; custDrag = false; custDragId = null; custPendingId = null; custHover = -1;
+        custAt = now();
+        turretOpen = false;
+        layoutCust();
+        rebuildHits();
+        invalidate();
+    }
+
+    public boolean isCustomiserOpen() { return custOpen; }
+
+    private void closeCust() {
+        custOpen = false; custDrag = false; custDragId = null; custPendingId = null; custHover = -1;
+        handler.removeCallbacks(custLong);
+        rebuildHits();
+        invalidate();
+    }
+
+    private void layoutCust() {
+        if (!custOpen) return;
+        float l = M + bw + G, r = W - M - bw - G;
+        set(custR, l, midT, r - l, midB - midT);
+        set(custCloseR, custR[2] - 176f, custR[1] + 14f, 176f, 58f);
+
+        custTabR.clear(); custTabIds.clear();
+        float x = custR[0] + 22f, y = custR[1] + 80f;
+        float maxX = custR[2] - 22f;
+        for (String[] cat : CATS) {
+            float w = measure(cat[1], 20f, true, true) + 36f;
+            if (x + w > maxX) { x = custR[0] + 22f; y += 54f; }
+            custTabR.add(new float[]{x, y, x + w, y + 46f});
+            custTabIds.add(cat[0]);
+            x += w + 8f;
+        }
+        float gy = y + 58f;
+        set(custGridR, custR[0] + 18f, gy, custR[2] - custR[0] - 36f, custR[3] - gy - 18f);
+
+        custTiles.clear();
+        int cols = 3;
+        float gw = (custGridR[2] - custGridR[0] - (cols - 1) * G) / cols;
+        float th = 86f;
+        int i = 0;
+        for (String[] e : CATALOG) {
+            if (!e[3].equals(custCat)) continue;
+            Btn bt = new Btn(e[0], e[1], e[2], true, false, false, "1".equals(e[4]));
+            bt.available = availFor(e[0]);
+            int col = i % cols, row = i / cols;
+            set(bt.r, custGridR[0] + col * (gw + G), custGridR[1] + row * (th + G), gw, th);
+            custTiles.add(bt);
+            i++;
+        }
+        float contentH = (float) Math.ceil(i / (double) cols) * (th + G);
+        custMaxScroll = Math.max(0f, contentH - (custGridR[3] - custGridR[1]));
+        custScroll = clamp(custScroll, 0f, custMaxScroll);
+    }
+
+    private Btn custTileAt(float x, float y) {
+        if (!inside(custGridR, x, y)) return null;
+        float cy = y + custScroll;
+        for (Btn b : custTiles) if (cy >= b.r[1] && cy <= b.r[3] && x >= b.r[0] && x <= b.r[2]) return b;
+        return null;
+    }
+
+    /** Slot under a point on the current screen (-1 = none). */
+    private int slotAt(int md, float x, float y) {
+        if (md == MODE_PLAYER) {
+            for (int i = 0; i < PLAYER_SLOTS; i++) if (inside(playerBtnR[i], x, y)) return i;
+            return -1;
+        }
+        for (int i = 0; i < SIDE_SLOTS; i++) {
+            Btn b = slotBtn(md, i);
+            if (b != null && inside(b.r, x, y)) return i;
+        }
+        return -1;
+    }
+
+    private final Runnable custLong = new Runnable() {
+        @Override public void run() {
+            if (custDrag || custMoved || custPendingId == null) return;
+            custDrag = true; custDragId = custPendingId;
+            custDragX = custDownX; custDragY = custDownY;
+            custDragAt = now(); custHover = -1;
+            haptic(28);
+            invalidate();
+        }
+    };
+
+    private boolean onCustTouch(MotionEvent ev, float px, float py) {
+        switch (ev.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN: {
+                pressedKey = null; lpFired = false;
+                custDownX = px; custDownY = py; custLastY = py; custMoved = false;
+                custPendingId = null;
+                handler.removeCallbacks(custLong);
+                if (inside(custCloseR, px, py)) { pressedKey = K_CUST_CLOSE; invalidate(); return true; }
+                for (int i = 0; i < custTabR.size(); i++) {
+                    if (inside(custTabR.get(i), px, py)) { pressedKey = "ctab:" + custTabIds.get(i); invalidate(); return true; }
+                }
+                Btn tile = custTileAt(px, py);
+                if (tile != null) { custPendingId = tile.id; handler.postDelayed(custLong, 380); }
+                invalidate();
+                return true;
+            }
+            case MotionEvent.ACTION_MOVE: {
+                if (custDrag) {
+                    custDragX = px; custDragY = py;
+                    custHover = slotAt(custMode, px, py);
+                    invalidate();
+                    return true;
+                }
+                float dy = py - custLastY;
+                custLastY = py;
+                if (!custMoved && Math.abs(py - custDownY) > 14f) {
+                    custMoved = true;
+                    handler.removeCallbacks(custLong);
+                }
+                if (custMoved) {
+                    custScroll = clamp(custScroll - dy, 0f, custMaxScroll);
+                    invalidate();
+                }
+                return true;
+            }
+            case MotionEvent.ACTION_UP: {
+                handler.removeCallbacks(custLong);
+                String k = pressedKey; pressedKey = null;
+                if (custDrag) {
+                    String id = custDragId;
+                    int idx = slotAt(custMode, px, py);
+                    custDrag = false; custDragId = null; custPendingId = null; custHover = -1;
+                    if (id != null && idx >= 0) assignSlot(custMode, idx, id);
+                    else invalidate();
+                    return true;
+                }
+                custPendingId = null;
+                if (K_CUST_CLOSE.equals(k)) { haptic(12); closeCust(); return true; }
+                if (k != null && k.startsWith("ctab:")) {
+                    haptic(12);
+                    custCat = k.substring(5);
+                    custScroll = 0f;
+                    layoutCust();
+                    invalidate();
+                    return true;
+                }
+                invalidate();
+                return true;
+            }
+            case MotionEvent.ACTION_CANCEL: {
+                handler.removeCallbacks(custLong);
+                custDrag = false; custDragId = null; custPendingId = null; custHover = -1; pressedKey = null;
+                invalidate();
+                return true;
+            }
+            default:
+                return true;
+        }
+    }
+
+    private void drawCust(Canvas c, long t) {
+        float a = clamp01((t - custAt) / (float) XFADE_MS);
+        boolean l = layer(c, a);
+        rr(c, custR[0], custR[1], custR[2], custR[3], 18f, C.al(C.BG, 248));
+        rrS(c, custR[0], custR[1], custR[2], custR[3], 18f, C.al(C.LINE2, 210), 1.8f);
+        brackets(c, custR[0] + 12f, custR[1] + 12f, custR[2] - 12f, custR[3] - 12f, 20f, C.al(C.MINT, 160), 1.6f);
+        line(c, custR[0] + 26f, custR[1] + 1.2f, custR[0] + 86f, custR[1] + 1.2f, C.al(C.MINT, 225), 3f);
+        textC(c, "自定义按钮", custR[0] + 24f, custR[1] + 50f, 30f, C.CREAM, Paint.Align.LEFT, true);
+        textM(c, "长按下面的按钮并拖到左右两侧的按钮上即可替换 · 上下滑动浏览",
+                custR[0] + 24f + measure("自定义按钮", 30f, true, true) + 18f, custR[1] + 46f, 13f,
+                C.al(C.DIM, 230), Paint.Align.LEFT, false);
+        drawCloseBtn(c, custCloseR, K_CUST_CLOSE, "完成");
+
+        for (int i = 0; i < custTabR.size(); i++) {
+            float[] r = custTabR.get(i);
+            String id = custTabIds.get(i);
+            boolean on = id.equals(custCat);
+            boolean pr = ("ctab:" + id).equals(pressedKey);
+            bevel(c, r[0], r[1], r[2], r[3], 10f, on ? C.al(C.MINT, 70) : (pr ? C.al(C.PANEL2, 255) : C.al(C.PANEL, 235)),
+                    on ? C.lighten(C.MINT, 0.2f) : C.al(C.LINE2, 205), on ? 2.2f : 1.4f);
+            textC(c, catCn(id), (r[0] + r[2]) / 2f, r[1] + 31f, 20f, on ? C.CREAM : C.al(C.DIM, 235),
+                    Paint.Align.CENTER, true);
+        }
+
+        c.save();
+        c.clipRect(custGridR[0], custGridR[1], custGridR[2], custGridR[3]);
+        for (Btn b : custTiles) {
+            float y0 = b.r[1] - custScroll;
+            float h = b.r[3] - b.r[1];
+            if (y0 + h < custGridR[1] || y0 > custGridR[3]) continue;
+            boolean dragging = custDrag && b.id.equals(custDragId);
+            float wig = dragging ? (float) Math.sin((t - custDragAt) / 55.0) * 4f : 0f;
+            drawCustTile(c, b, y0, wig, dragging);
+        }
+        c.restore();
+
+        if (custMaxScroll > 1f) {
+            float gh = custGridR[3] - custGridR[1];
+            float bh = Math.max(40f, gh * gh / (gh + custMaxScroll));
+            float by = custGridR[1] + (gh - bh) * (custScroll / custMaxScroll);
+            rr(c, custGridR[2] + 4f, by, custGridR[2] + 9f, by + bh, 2.5f, C.al(C.MINT, 190));
+        }
+
+        if (custDrag) {
+            if (custHover >= 0) {
+                Btn b = slotBtn(custMode, custHover);
+                if (b != null) rrS(c, b.r[0] - 5f, b.r[1] - 5f, b.r[2] + 5f, b.r[3] + 5f, 16f, C.al(C.MINT, 255), 4f);
+            }
+            if (custDragId != null) {
+                float wob = (float) Math.sin((t - custDragAt) / 70.0) * 4f;
+                float w = 230f, h = 92f;
+                float x = clamp(custDragX - w / 2f, 0f, W - w), y = clamp(custDragY - h / 2f, 0f, DH - h);
+                c.save();
+                c.rotate(wob, x + w / 2f, y + h / 2f);
+                bevel(c, x, y, x + w, y + h, 16f, C.al(C.MINT, 100), C.lighten(C.MINT, 0.3f), 3f);
+                textC(c, fit(labelOf(custDragId), 28f, true, true, w - 24f), x + w / 2f, y + h * 0.62f, 28f,
+                        C.CREAM, Paint.Align.CENTER, true);
+                c.restore();
+            }
+        }
+        if (l) c.restore();
+    }
+
+    private void drawCustTile(Canvas c, Btn b, float y0, float wig, boolean dragging) {
+        float l = b.r[0] + wig, r = b.r[2] + wig, tp = y0, bt = y0 + (b.r[3] - b.r[1]);
+        boolean used = slotUsed(custMode, b.id);
+        int fill = dragging ? C.al(C.MINT, 60) : (b.available ? C.al(C.PANEL2, 238) : C.al(C.PANEL, 170));
+        int stroke = dragging ? C.lighten(C.MINT, 0.3f) : (used ? C.al(C.MINT, 215) : C.al(C.LINE2, 215));
+        bevel(c, l, tp, r, bt, 14f, fill, stroke, dragging ? 2.8f : 1.6f);
+        textC(c, fit(b.cn, 22f, true, true, (r - l) - 26f), (l + r) / 2f, tp + 38f, 22f,
+                b.available ? C.CREAM : C.DIM2, Paint.Align.CENTER, true);
+        textM(c, fit(Lang.tEn(b.en), 11.5f, false, false, (r - l) - 22f), (l + r) / 2f, bt - 12f, 11.5f,
+                C.al(C.DIM, 205), Paint.Align.CENTER, false);
+        if (used) dot(c, r - 18f, tp + 18f, 5f, C.al(C.MINT, 240));
+    }
+
+    /** Left edge of the emote grid: right after the (ship-sized) on-foot button column. */
+    private float playerGridLeft() { return M + bw + G; }
+
+    private void layoutEmotes() {
+        float left = playerGridLeft();
+        float gw = (W - left - M - (EMOTE_COLS - 1) * G) / EMOTE_COLS;
+        float gridB = midB - PLAYER_IND_H;          // the page dots + "第 N 页" line live below the grid
+        float gh = Math.min(220f, (gridB - midT - G) / 2f - 60f);
+        float y0 = (midT + gridB) / 2f - (EMOTE_ROWS * gh + G) / 2f + 26f;
+        for (int i = 0; i < emoteBtns.size(); i++) {
+            int col = i % EMOTE_COLS, row = i / EMOTE_COLS;
+            set(emoteBtns.get(i).r, left + col * (gw + G), y0 + row * (gh + G), gw, gh);
+        }
+    }
+
+    /** Emotes shown on the current player page: page 0 = favourites, then the rest. */
+    private void rebuildEmotes() {
+        emoteBtns.clear();
+        if (ppage > playerPages() - 1) ppage = Math.max(0, playerPages() - 1);
+        List<String> pageIds = playerPageIds(ppage);
+        for (String id : pageIds) {
+            String cn = id;
+            for (String[] e : EMOTES) if (e[0].equals(id)) { cn = e[1]; break; }
+            Btn b = new Btn(id, cn, id.replace("emote_", "").toUpperCase(Locale.US), true);
+            b.available = avail == null || avail.contains(id);
+            emoteBtns.add(b);
+        }
+        layoutEmotes();
+    }
+
+    private List<String> playerPageIds(int p) {
+        List<String> rest = new ArrayList<>();
+        for (String[] e : EMOTES) if (!favorites.contains(e[0])) rest.add(e[0]);
+        List<String> out = new ArrayList<>();
+        if (p == 0) {
+            // favourites first, then the other emotes fill the remaining slots
+            for (String[] e : EMOTES) if (favorites.contains(e[0])) out.add(e[0]);
+            for (int i = 0; i < rest.size() && out.size() < EMOTE_PER; i++) out.add(rest.get(i));
+        } else {
+            int used = Math.max(0, EMOTE_PER - favorites.size());
+            int from = used + (p - 1) * EMOTE_PER;
+            for (int i = from; i < Math.min(rest.size(), from + EMOTE_PER); i++) out.add(rest.get(i));
+        }
+        return out;
+    }
+
+    private int playerPages() {
+        int rest = 0;
+        for (String[] e : EMOTES) if (!favorites.contains(e[0])) rest++;
+        int used = Math.max(0, EMOTE_PER - favorites.size());
+        return 1 + (int) Math.ceil(Math.max(0, rest - used) / (double) EMOTE_PER);
+    }
+
+    private void rebuildHits() {
+        hits.clear();
+        topHits.clear();
+
+        if (overlay) {
+            hits.add(new Hit(K_CLOSE, ovCloseR[0], ovCloseR[1], ovCloseR[2], ovCloseR[3]));
+            for (int i = 0; i < LINK_FIELDS.length; i++) {
+                float[] r = ovFieldR[i];
+                hits.add(new Hit("field:" + LINK_FIELDS[i], r[0], r[1], r[2], r[3]));
+            }
+            hits.add(new Hit(K_APPLY, ovApplyR[0], ovApplyR[1], ovApplyR[2], ovApplyR[3]));
+            return;
+        }
+        if (notifSettings) {
+            hits.add(new Hit(K_SET_CLOSE, setCloseR[0], setCloseR[1], setCloseR[2], setCloseR[3]));
+            for (int i = 0; i < Notif.TYPES.length; i++) {
+                float[] r = settingRowRect(i);
+                hits.add(new Hit("ntog:" + Notif.TYPES[i].id, r[0], r[1], r[2], r[3]));
+            }
+            return;
+        }
+        if (langOpen) {
+            hits.add(new Hit(K_LANG_CLOSE, langCloseR[0], langCloseR[1], langCloseR[2], langCloseR[3]));
+            for (int i = 0; i < langBtnR.size(); i++) {
+                float[] r = langBtnR.get(i);
+                hits.add(new Hit("lang:" + langBtnId.get(i), r[0], r[1], r[2], r[3]));
+            }
+            return;
+        }
+        if (custOpen) return;      // the customiser handles its own touches (see onCustTouch)
+
+        hits.add(new Hit(K_SETTINGS, statusR[0], statusR[1], statusR[2], statusR[3]));
+        hits.add(new Hit(K_LANG, langR[0], langR[1], langR[2], langR[3]));
+        hits.add(new Hit(K_LINK, teleR[0], teleR[1], teleR[2], teleR[3]));
+        hits.add(new Hit(K_NOTIF, notifR[0], notifR[1], notifR[2], notifR[3]));
+        if (notifExpand && !notifs.isEmpty()) {
+            // the whole expanded stack toggles back; the red cross on a card deletes just that item.
+            // These live in topHits so they win over the page buttons underneath the stack.
+            float[] lr = notifListRect();
+            topHits.add(new Hit(K_NOTIF, lr[0], lr[1], lr[2], lr[3]));
+            int shown = notifShown();
+            for (int d = 0; d < shown; d++) {
+                float[] r = notifCardRect(d);
+                topHits.add(new Hit("ndel:" + notifIndex(d), r[2] - 96f, r[1], r[2], r[3]));
+            }
+        }
+
+        int mode = mode(snap);
+        if (mode == MODE_WAIT) return;
+
+        hits.add(new Hit(K_PREV, prevR[0], prevR[1], prevR[2], prevR[3]));
+        hits.add(new Hit(K_NEXT, nextR[0], nextR[1], nextR[2], nextR[3]));
+
+        if (mode == MODE_PLAYER) {
+            for (Btn b : emoteBtns) hits.add(new Hit("emote:" + b.id, b.r[0], b.r[1], b.r[2], b.r[3]));
+            for (int i = 0; i < playerBtns.size(); i++) {
+                Btn b = playerBtns.get(i);
+                if (b.empty) continue;
+                float[] r = playerBtnR[i];
+                hits.add(new Hit(b.id, r[0], r[1], r[2], r[3]));
+            }
+            return;
+        }
+
+        for (Btn b : sideL.get(page)) if (!b.empty) hits.add(new Hit(b.id, b.r[0], b.r[1], b.r[2], b.r[3]));
+        for (Btn b : sideR.get(page)) if (!b.empty) hits.add(new Hit(b.id, b.r[0], b.r[1], b.r[2], b.r[3]));
+        hits.add(new Hit(K_MODE, modeR[0], modeR[1], modeR[2], modeR[3]));
+        if (snap != null && snap.hasPower && !snap.powerOn()) {
+            hits.add(new Hit(K_START, speedoR[0], speedoR[1], speedoR[2], speedoR[3]));
+        }
+        hits.add(new Hit(atc.id, atcR[0], atcR[1], atcR[2], atcR[3]));
+        if (turretOpen) {
+            for (int i = 0; i < turretCount(); i++) {
+                hits.add(new Hit(turret[i].id, turretR[i][0], turretR[i][1], turretR[i][2], turretR[i][3]));
+            }
+        }
+    }
+
+    // ---- notification stack: collapsed = the newest card fills the bar and covers the older ones,
+    //      expanded = every card listed under the bar (newest first)
+
+    private int notifShown() { return Math.min(NOTIF_MAX_SHOWN, notifs.size()); }
+    private int notifIndex(int d) { return notifs.size() - 1 - d; }
+    private float notifCardH() { return notifR[3] - notifR[1]; }
+
+    /** Rect of display slot {@code d} (0 = newest) in the expanded stack. */
+    private float[] notifCardRect(int d) {
+        float l = notifR[0], tp = notifR[1] + d * (notifCardH() + G);
+        return new float[]{l, tp, notifR[2], tp + notifCardH()};
+    }
+
+    /** Backdrop rect behind the expanded stack. */
+    private float[] notifListRect() {
+        float[] last = notifCardRect(Math.max(0, notifShown() - 1));
+        return new float[]{notifR[0] - 10f, notifR[1] - 10f, notifR[2] + 10f, last[3] + 10f};
+    }
+
+    private float notifExpandAnim(long t) {
+        float k = clamp01((t - notifAnimAt) / 220f);
+        float e = k * k * (3f - 2f * k);
+        return notifExpand ? e : 1f - e;
+    }
+
+    private float[] settingRowRect(int i) {
+        int cols = 3;
+        int col = i % cols, row = i / cols;
+        float w = (W - 2f * M - 40f - 2f * G) / cols;
+        float x = M + 20f + col * (w + G);
+        float y = M + 100f + row * 72f;
+        return new float[]{x, y, x + w, y + 64f};
+    }
+
+    @Override
+    protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+        super.onSizeChanged(w, h, oldw, oldh);
+        if (w <= 0 || h <= 0) return;
+        scale = Math.max(0.05f, h / DH);
+        W = Math.max(900f, w / scale);
+        bgShaderW = -1f;
+        layout();
+    }
+
+    private void updateBgShader() {
+        if (bgShader != null && Math.abs(bgShaderW - W) < 1f) return;
+        bgShaderW = W;
+        bgShader = new RadialGradient(W * 0.5f, DH * 0.42f, W * 0.66f,
+                new int[]{C.al(C.PANEL2, 62), C.al(C.PANEL, 105), C.BG},
+                new float[]{0f, 0.45f, 1f}, Shader.TileMode.CLAMP);
+    }
+
+    // ---- theme cross-fade: the whole palette glides from one brand to the next
+    private static int[] grabPalette() {
+        return new int[]{C.BG, C.PANEL, C.PANEL2, C.LINE, C.LINE2, C.MINT, C.CREAM, C.DIM, C.DIM2,
+                C.SKY, C.BLUE, C.VIOLET, C.PINK, C.AMBER, C.ORANGE, C.RED, C.LIME, C.YELLOW, C.HOT};
+    }
+
+    private static void putPalette(int[] p) {
+        C.BG = p[0]; C.PANEL = p[1]; C.PANEL2 = p[2]; C.LINE = p[3]; C.LINE2 = p[4];
+        C.MINT = p[5]; C.CREAM = p[6]; C.DIM = p[7]; C.DIM2 = p[8];
+        C.SKY = p[9]; C.BLUE = p[10]; C.VIOLET = p[11]; C.PINK = p[12]; C.AMBER = p[13];
+        C.ORANGE = p[14]; C.RED = p[15]; C.LIME = p[16]; C.YELLOW = p[17]; C.HOT = p[18];
+    }
+
+    private void applyTheme(String maker, String cls, boolean player) {
+        String key = player ? "PLAYER" : Theme.detect(maker, cls);
+        if (key.equals(Theme.current)) return;     // same brand: never stomp a running cross-fade
+        // The very first theme of a session — and any change while the entry animation is still on
+        // screen — is applied instantly: the app must open straight into the ship's own colours
+        // instead of fading in from the default blue.
+        boolean instant = !themeSeeded || introElapsed() < SPLASH_MS + REVEAL_MS;
+        themeSeeded = true;
+        int[] from = grabPalette();
+        if (player) Theme.applyPlayer(); else Theme.apply(maker, cls);
+        if (instant) {
+            putPalette(grabPalette());
+            palFrom = null; palTo = null;
+            bgShaderW = -1f; haloShader = null;
+            return;
+        }
+        palFrom = from;
+        palTo = grabPalette();
+        palStart = now();
+    }
+
+    private void tickPalette(long t) {
+        if (palFrom == null) return;
+        float k = clamp01((t - palStart) / 700f);
+        if (k >= 1f) {
+            putPalette(palTo);
+            palFrom = null; palTo = null;
+            bgShaderW = -1f; haloShader = null;
+            return;
+        }
+        float e = k * k * (3f - 2f * k);
+        int[] cur = new int[19];
+        for (int i = 0; i < 19; i++) cur[i] = C.mix(palFrom[i], palTo[i], e);
+        putPalette(cur);
+        bgShaderW = -1f;
+        haloShader = null;
+    }
+
+    // ------------------------------------------------------------- primitives
+    // Every string is authored in Simplified Chinese and translated on the fly by Lang, so switching
+    // the language only needs a redraw — no string tables scattered through the drawing code.
+    private void text(Canvas c, String s, float x, float y, float size, int color, Paint.Align align, Typeface tf) {
+        if (s == null) s = "";
+        s = Lang.t(s);
+        Paint p = tp;
+        p.reset(); p.setAntiAlias(true); p.setColor(color); p.setTextSize(size); p.setTypeface(tf); p.setTextAlign(align);
+        c.drawText(s, x, y, p);
+    }
+    private void textM(Canvas c, String s, float x, float y, float size, int color, Paint.Align align, boolean bold) {
+        text(c, s, x, y, size, color, align, bold ? monoBold : mono);
+    }
+    private void textC(Canvas c, String s, float x, float y, float size, int color, Paint.Align align, boolean bold) {
+        text(c, s, x, y, size, color, align, bold ? condBold : mono);
+    }
+    private float measureRaw(String s, float size, boolean bold, boolean cond) {
+        Paint p = tp;
+        p.reset(); p.setAntiAlias(true); p.setTextSize(size); p.setTypeface(cond ? (bold ? condBold : mono) : (bold ? monoBold : mono));
+        return p.measureText(s == null ? "" : s);
+    }
+    private float measure(String s, float size, boolean bold, boolean cond) {
+        return measureRaw(Lang.t(s), size, bold, cond);
+    }
+    private String fit(String s, float size, boolean bold, boolean cond, float maxW) {
+        if (s == null) return "";
+        String tr = Lang.t(s);
+        if (measureRaw(tr, size, bold, cond) <= maxW) return tr;
+        String cut = tr;
+        while (cut.length() > 1 && measureRaw(cut + "…", size, bold, cond) > maxW) cut = cut.substring(0, cut.length() - 1);
+        return cut + "…";
+    }
+    private void rr(Canvas c, float l, float t, float r, float b, float rad, int color) {
+        fp.reset(); fp.setAntiAlias(true); fp.setStyle(Paint.Style.FILL); fp.setColor(color);
+        rect.set(l, t, r, b); c.drawRoundRect(rect, rad, rad, fp);
+    }
+    private void rrS(Canvas c, float l, float t, float r, float b, float rad, int color, float sw) {
+        sp.reset(); sp.setAntiAlias(true); sp.setStyle(Paint.Style.STROKE); sp.setColor(color); sp.setStrokeWidth(sw);
+        rect.set(l, t, r, b); c.drawRoundRect(rect, rad, rad, sp);
+    }
+    private void line(Canvas c, float x1, float y1, float x2, float y2, int color, float sw) {
+        sp.reset(); sp.setAntiAlias(true); sp.setStyle(Paint.Style.STROKE); sp.setColor(color); sp.setStrokeWidth(sw);
+        sp.setStrokeCap(Paint.Cap.BUTT);
+        c.drawLine(x1, y1, x2, y2, sp);
+    }
+    private void dot(Canvas c, float cx, float cy, float r, int color) {
+        fp.reset(); fp.setAntiAlias(true); fp.setStyle(Paint.Style.FILL); fp.setColor(color);
+        c.drawCircle(cx, cy, r, fp);
+    }
+    private void ring(Canvas c, float cx, float cy, float r, int color, float sw) {
+        sp.reset(); sp.setAntiAlias(true); sp.setStyle(Paint.Style.STROKE); sp.setColor(color); sp.setStrokeWidth(sw);
+        c.drawCircle(cx, cy, r, sp);
+    }
+    private void arc(Canvas c, float cx, float cy, float r, float startDeg, float sweepDeg, int color, float sw) {
+        sp.reset(); sp.setAntiAlias(true); sp.setStyle(Paint.Style.STROKE); sp.setColor(color); sp.setStrokeWidth(sw);
+        sp.setStrokeCap(Paint.Cap.BUTT);
+        rect.set(cx - r, cy - r, cx + r, cy + r);
+        c.drawArc(rect, startDeg, sweepDeg, false, sp);
+    }
+    private void chevrons(Canvas c, float cx, float cy, int dir, int count, float size, int color, float sw) {
+        sp.reset(); sp.setAntiAlias(true); sp.setStyle(Paint.Style.STROKE); sp.setColor(color); sp.setStrokeWidth(sw);
+        sp.setStrokeCap(Paint.Cap.ROUND); sp.setStrokeJoin(Paint.Join.ROUND);
+        float gap = size * 1.28f;
+        float span = (count - 1) * gap + size;
+        float tip0 = dir < 0 ? cx - span / 2f : cx + span / 2f;
+        for (int k = 0; k < count; k++) {
+            float tip = tip0 - dir * (k * gap);
+            Path p = path; p.reset();
+            if (dir < 0) { p.moveTo(tip + size, cy - size); p.lineTo(tip, cy); p.lineTo(tip + size, cy + size); }
+            else { p.moveTo(tip - size, cy - size); p.lineTo(tip, cy); p.lineTo(tip - size, cy + size); }
+            c.drawPath(p, sp);
+        }
+    }
+    private void bevelPath(float l, float t, float r, float b, float cut) {
+        Path p = path; p.reset();
+        p.moveTo(l + cut, t); p.lineTo(r - cut * 0.45f, t); p.lineTo(r, t + cut * 0.45f);
+        p.lineTo(r, b - cut); p.lineTo(r - cut, b); p.lineTo(l + cut * 0.45f, b);
+        p.lineTo(l, b - cut * 0.45f); p.lineTo(l, t + cut); p.close();
+    }
+    private void bevel(Canvas c, float l, float t, float r, float b, float cut, int fill, int stroke, float sw) {
+        bevelPath(l, t, r, b, cut);
+        if (fill != 0) {
+            fp.reset(); fp.setAntiAlias(true); fp.setStyle(Paint.Style.FILL); fp.setColor(fill);
+            c.drawPath(path, fp);
+        }
+        if (stroke != 0 && sw > 0f) {
+            sp.reset(); sp.setAntiAlias(true); sp.setStyle(Paint.Style.STROKE); sp.setColor(stroke); sp.setStrokeWidth(sw);
+            sp.setStrokeJoin(Paint.Join.ROUND);
+            c.drawPath(path, sp);
+        }
+    }
+    private void brackets(Canvas c, float l, float t, float r, float b, float len, int color, float sw) {
+        line(c, l, t, l + len, t, color, sw); line(c, l, t, l, t + len, color, sw);
+        line(c, r, t, r - len, t, color, sw); line(c, r, t, r, t + len, color, sw);
+        line(c, l, b, l + len, b, color, sw); line(c, l, b, l, b - len, color, sw);
+        line(c, r, b, r - len, b, color, sw); line(c, r, b, r, b - len, color, sw);
+    }
+    private static float clamp(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
+    private static float clamp01(float v) { return v < 0f ? 0f : (v > 1f ? 1f : v); }
+    private static float easeOut(float v) { return 1f - (1f - v) * (1f - v); }
+
+    private long now() { return System.currentTimeMillis(); }
+
+    // ------------------------------------------------------------------ draw
+    @Override
+    protected void onDraw(Canvas canvas) {
+        super.onDraw(canvas);
+        long t = now();
+        long intro = introElapsed();
+        Snapshot s = snap;
+        int mode = mode(s);
+        tickPalette(t);
+        updateBgShader();
+        canvas.save();
+        canvas.scale(scale, scale);
+
+        bgp.reset(); bgp.setAntiAlias(true); bgp.setShader(bgShader);
+        rr(canvas, 0, 0, W, DH, 0, C.BG);          // opaque base under the translucent gradient
+        canvas.drawRect(0, 0, W, DH, bgp);
+        bgp.reset(); bgp.setColor(C.al(C.LINE, 26)); bgp.setStrokeWidth(1f);
+        for (float gx = 0; gx <= W; gx += 90f) canvas.drawLine(gx, 0, gx, DH, bgp);
+        for (float gy = 0; gy <= DH; gy += 90f) canvas.drawLine(0, gy, W, gy, bgp);
+        drawBackdrop(canvas);
+
+        boolean splash = intro < SPLASH_MS;
+        float rv = splash ? 0f : clamp01((intro - SPLASH_MS) / (float) REVEAL_MS);
+        float grow = splash ? easeOut(clamp01(intro / 900f)) : 1f;
+
+        tickHold();
+
+        boolean danger = mode == MODE_SHIP && s != null && s.hasHealth && s.powerOn() && s.health < 0.3f;
+        if (danger) drawDanger(canvas, t);
+
+        if (splash) {
+            embSize = logoSize * 1.22f * (0.72f + 0.28f * grow);
+            embCy = logoCy;
+            drawEmblem(canvas, logoCx, embCy, embSize, t, 0.55f, s, mode, true);
+            drawSplash(canvas, t, intro);
+        } else if (rv < 1f) {
+            // first reveal after the splash: panels arrive one after another
+            float aA = clamp01(rv * 3f), aB = clamp01(rv * 3f - 1f), aC = clamp01(rv * 3f - 2f);
+            drawEmblemFor(canvas, s, t, mode);
+            if (mode == MODE_WAIT) {
+                if (aA > 0.001f) { boolean l = layer(canvas, aA); drawBody(canvas, s, t, mode); if (l) canvas.restore(); }
+            } else {
+                if (aC > 0.001f) {
+                    boolean l = layer(canvas, aC);
+                    drawPagePart(canvas, s, t, mode, page, ppage, turretOpen, panelL, panelR, emoteBtns);
+                    if (l) canvas.restore();
+                }
+                if (aB > 0.001f) { boolean l = layer(canvas, aB); drawBody(canvas, s, t, mode); if (l) canvas.restore(); }
+                if (aA > 0.001f) {
+                    boolean l = layer(canvas, aA);
+                    drawTopBand(canvas, s, t); drawArrows(canvas, t, mode, page, ppage);
+                    if (l) canvas.restore();
+                }
+            }
+        } else {
+            // steady state — page / mode switches cross-fade over an untouched background:
+            // the outgoing scene fades out while the incoming one fades in (never through black)
+            float fade = clamp01((t - transAt) / (float) XFADE_MS);
+            boolean xf = hasPrev && fade < 0.999f;
+            if (xf && prevMode != mode) {
+                drawFullScene(canvas, s, t, prevMode, prevPage, prevPpage, prevTurret, prevPL, prevPR, prevEmotes, 1f - fade);
+                drawFullScene(canvas, s, t, mode, page, ppage, turretOpen, panelL, panelR, emoteBtns, fade);
+            } else {
+                if (xf) {
+                    boolean l = layer(canvas, 1f - fade);
+                    drawPagePart(canvas, s, t, prevMode, prevPage, prevPpage, prevTurret, prevPL, prevPR, prevEmotes);
+                    if (l) canvas.restore();
+                }
+                if (xf) {
+                    boolean l = layer(canvas, fade);
+                    drawPagePart(canvas, s, t, mode, page, ppage, turretOpen, panelL, panelR, emoteBtns);
+                    if (l) canvas.restore();
+                } else {
+                    drawPagePart(canvas, s, t, mode, page, ppage, turretOpen, panelL, panelR, emoteBtns);
+                }
+                drawChrome(canvas, s, t, mode, page, ppage);
+            }
+        }
+
+        drawNotifBar(canvas, t);
+        if (notifSettings) {
+            float a = clamp01((t - setAt) / (float) XFADE_MS);
+            boolean l = layer(canvas, a);
+            drawNotifSettings(canvas, t);
+            if (l) canvas.restore();
+        }
+        if (overlay) {
+            float a = clamp01((t - ovAt) / (float) XFADE_MS);
+            boolean l = layer(canvas, a);
+            drawLinkPanel(canvas, s, t);
+            if (l) canvas.restore();
+        }
+        if (langOpen) {
+            float a = clamp01((t - langAt) / (float) XFADE_MS);
+            boolean l = layer(canvas, a);
+            drawLangPanel(canvas, t);
+            if (l) canvas.restore();
+        }
+        // over the health box the box itself shows the emote name, so the floating ghost would only cover it
+        if (dragging && !inHealthDrop(dragX, dragY)) drawDragGhost(canvas, t);
+        if (custOpen) drawCust(canvas, t);
+        canvas.restore();
+        postInvalidateOnAnimation();
+    }
+
+    // ---- scene composition -------------------------------------------------
+    private void drawEmblemFor(Canvas c, Snapshot s, long t, int md) {
+        // the waiting / link-lost screen is plain text only: no radar circle, no animation
+        if (md == MODE_PLAYER || md == MODE_WAIT) return;
+        drawEmblem(c, logoCx, logoCy, logoSize, t, 1f, s, md, false);
+    }
+
+    /** Page-independent body: waiting screen, ship bottom row or the on-foot vitals. */
+    private void drawBody(Canvas c, Snapshot s, long t, int md) {
+        if (md == MODE_WAIT) drawWaiting(c, s, t);
+        else if (md == MODE_SHIP) drawBottomRow(c, s, t);
+        else drawPlayerBody(c, s, t);
+    }
+
+    /** Everything that changes when the page changes. */
+    private void drawPagePart(Canvas c, Snapshot s, long t, int md, int pg, int pp, boolean tur,
+                              Panel pl, Panel pr, List<Btn> emotes) {
+        if (md == MODE_SHIP) {
+            drawInfo(c, s, t, pl, pr, pg);
+            drawSideAt(c, pg, t);
+            if (tur) drawTurretPopup(c, t);
+        } else if (md == MODE_PLAYER) {
+            drawEmoteGrid(c, s, t, emotes, pp);
+        }
+    }
+
+    /** Page-independent chrome: emblem, body, top band and the page arrows. */
+    private void drawChrome(Canvas c, Snapshot s, long t, int md, int pg, int pp) {
+        drawEmblemFor(c, s, t, md);
+        drawBody(c, s, t, md);
+        drawTopBand(c, s, t);
+        if (md != MODE_WAIT) drawArrows(c, t, md, pg, pp);
+    }
+
+    private void drawFullScene(Canvas c, Snapshot s, long t, int md, int pg, int pp, boolean tur,
+                               Panel pl, Panel pr, List<Btn> emotes, float alpha) {
+        if (alpha <= 0.004f) return;
+        boolean l = layer(c, alpha);
+        drawPagePart(c, s, t, md, pg, pp, tur, pl, pr, emotes);
+        drawChrome(c, s, t, md, pg, pp);
+        if (l) c.restore();
+    }
+
+    /** Symmetric line ornament (in-game MFD style) drawn over the backdrop; tinted by the theme. */
+    private void drawBackdrop(Canvas c) {
+        int col = C.al(C.LINE2, 52);
+        int col2 = C.al(C.MINT, 30);
+        float cx = W / 2f, cy = DH * 0.5f;
+        float x0 = W * 0.045f, x1 = W * 0.118f, yt = DH * 0.085f, yb = DH * 0.915f, ch = 30f;
+        for (int s = -1; s <= 1; s += 2) {
+            float a = s < 0 ? x0 : W - x0, b = s < 0 ? x1 : W - x1;
+            float d = s < 0 ? 1f : -1f;
+            Path p = path; p.reset();
+            p.moveTo(b, yt); p.lineTo(a + d * ch, yt); p.lineTo(a, yt + ch);
+            p.lineTo(a, yb - ch); p.lineTo(a + d * ch, yb); p.lineTo(b, yb);
+            sp.reset(); sp.setAntiAlias(true); sp.setStyle(Paint.Style.STROKE);
+            sp.setColor(col); sp.setStrokeWidth(1.6f); sp.setStrokeJoin(Paint.Join.ROUND);
+            c.drawPath(p, sp);
+            // ticks at the open ends
+            line(c, b, yt, b + d * 34f, yt, col2, 1.6f);
+            line(c, b, yb, b + d * 34f, yb, col2, 1.6f);
+            line(c, b + d * 12f, yt - 8f, b + d * 12f, yt + 8f, col2, 1.4f);
+            line(c, b + d * 12f, yb - 8f, b + d * 12f, yb + 8f, col2, 1.4f);
+            // mid horizontal line reaching toward the centre
+            line(c, a + d * ch, cy, cx - d * W * 0.20f, cy, col, 1.6f);
+            line(c, cx - d * W * 0.20f, cy - 9f, cx - d * W * 0.20f, cy + 9f, col2, 1.4f);
+        }
+        // four diagonals radiating from the centre
+        for (int sx = -1; sx <= 1; sx += 2) {
+            for (int sy = -1; sy <= 1; sy += 2) {
+                float ax = cx + sx * W * 0.075f, ay = cy + sy * DH * 0.115f;
+                float bx = cx + sx * W * 0.215f, by = cy + sy * DH * 0.30f;
+                line(c, ax, ay, bx, by, col, 1.5f);
+                line(c, bx, by, bx - sx * 16f, by + sy * 10f, col2, 1.4f);
+            }
+        }
+        // short centre ticks
+        line(c, cx - 26f, cy, cx + 26f, cy, col2, 1.4f);
+        line(c, cx, cy - 26f, cx, cy + 26f, col2, 1.4f);
+    }
+
+    private boolean layer(Canvas c, float alpha) {
+        if (alpha >= 0.999f) return false;
+        c.saveLayerAlpha(0f, 0f, W, DH, (int) (alpha * 255f));
+        return true;
+    }
+
+    /** Hull below 30 % — a red breathing frame that also tints the background and nearby buttons. */
+    private void drawDanger(Canvas c, long t) {
+        double beat = 0.5 + 0.5 * Math.sin(t / 420.0);
+        int a = (int) (70 + 90 * beat);
+        float th = 46f;
+        // edge bars
+        rr(c, 0, 0, W, th, 0, C.al(C.RED, a * 0.55));
+        rr(c, 0, DH - th, W, DH, 0, C.al(C.RED, a * 0.55));
+        rr(c, 0, 0, th, DH, 0, C.al(C.RED, a * 0.45));
+        rr(c, W - th, 0, W, DH, 0, C.al(C.RED, a * 0.45));
+        // whole-screen wash
+        rr(c, 0, 0, W, DH, 0, C.al(C.RED, 12 + 16 * beat));
+        // frame
+        rrS(c, 5f, 5f, W - 5f, DH - 5f, 10f, C.al(C.RED, a), 4f);
+        rrS(c, 12f, 12f, W - 12f, DH - 12f, 8f, C.al(C.RED, a / 3), 10f);
+    }
+
+    // ---- centre emblem: radar rings + hull value
+    private void drawEmblem(Canvas c, float cx, float cy, float size, long t, float gain, Snapshot s, int mode, boolean splash) {
+        double beat = 0.5 + 0.5 * Math.sin(t / 720.0);
+        if (haloShader == null || Math.abs(haloShaderSize - size) > 0.5f
+                || Math.abs(haloShaderX - cx) > 0.5f || Math.abs(haloShaderY - cy) > 0.5f) {
+            haloShaderSize = size; haloShaderX = cx; haloShaderY = cy;
+            haloShader = new RadialGradient(cx, cy, size * 0.62f,
+                    new int[]{C.al(C.MINT, 62), C.al(C.MINT, 20), C.al(C.MINT, 0)},
+                    new float[]{0f, 0.6f, 1f}, Shader.TileMode.CLAMP);
+        }
+        hp.reset(); hp.setAntiAlias(true); hp.setShader(haloShader);
+        hp.setAlpha((int) ((120 + 95 * beat) * gain));
+        c.drawCircle(cx, cy, size * 0.62f, hp);
+
+        float outer = size * 0.50f;
+        ring(c, cx, cy, size * 0.41f, C.al(C.MINT, (int) (44 * gain)), 1.1f);
+        ring(c, cx, cy, outer, C.al(C.MINT, (int) (72 * gain)), 1.2f);
+        for (int i = 0; i < 72; i++) {
+            double a = i * Math.PI / 36.0;
+            boolean major = i % 6 == 0;
+            float r0 = outer - (major ? size * 0.030f : size * 0.012f);
+            float ca = (float) Math.cos(a), sa = (float) Math.sin(a);
+            line(c, cx + ca * r0, cy + sa * r0, cx + ca * outer, cy + sa * outer,
+                    C.al(C.MINT, (int) ((major ? 120 : 60) * gain)), major ? 1.6f : 1f);
+        }
+        for (int i = 0; i < 4; i++) {
+            double ph = ((t / 7200.0) + i / 4.0) % 1.0;
+            float R = size * (0.335f + 0.165f * (float) ph);
+            int alpha = (int) (190 * Math.pow(1 - ph, 1.6) * gain);
+            if (alpha <= 2) continue;
+            ring(c, cx, cy, R, C.al(C.MINT, alpha), 1.7f);
+            ring(c, cx, cy, R + 2.5f, C.al(C.MINT, alpha / 4), 4.5f);
+        }
+        float sweep = (float) ((t / 9500.0) % 1.0) * 360f;
+        int slices = 18;
+        for (int k = 0; k < slices; k++) {
+            float f = (k + 1) / (float) slices;
+            int alpha = (int) (58 * f * f * gain);
+            arc(c, cx, cy, size * 0.33f, sweep - 78f + (k * 78f / slices), 78f / slices + 0.6f, C.al(C.MINT, alpha), 2f);
+        }
+        double la = Math.toRadians(sweep);
+        line(c, cx + (float) Math.cos(la) * size * 0.14f, cy + (float) Math.sin(la) * size * 0.14f,
+                cx + (float) Math.cos(la) * outer, cy + (float) Math.sin(la) * outer, C.al(C.SKY, (int) (115 * gain)), 1.2f);
+
+        ring(c, cx, cy, size * 0.325f, C.al(C.MINT, (int) (235 * gain)), 2f);
+        ring(c, cx, cy, size * 0.298f, C.al(C.MINT, (int) (105 * gain)), 1f);
+
+        if (splash) {
+            // entry animation: the manufacturer's English name, wrapped and shrunk so the whole
+            // name is always visible (never truncated, no Chinese sub-label)
+            drawBrandName(c, Theme.brandEn(), cx, cy, size, C.CREAM);
+        } else if (mode == MODE_SHIP && s != null) {
+            drawHull(c, cx, cy, size, t, s);
+        } else {
+            textC(c, Lang.t("等待中") + dots(t), cx, cy + size * 0.045f, size * 0.115f, C.al(C.CREAM, 240), Paint.Align.CENTER, true);
+            textM(c, "WAITING", cx, cy + size * 0.135f, size * 0.046f, C.al(C.DIM, 230), Paint.Align.CENTER, true);
+        }
+    }
+
+    /**
+     * Draws the manufacturer name inside the emblem. The name is split into at most three lines and the
+     * font is shrunk until every line fits the inner ring, so long names such as
+     * ROBERTS SPACE INDUSTRIES are shown in full instead of being cut off.
+     */
+    private void drawBrandName(Canvas c, String name, float cx, float cy, float size, int color) {
+        if (name == null) return;
+        String[] words = name.trim().split("\\s+");
+        if (words.length == 0 || words[0].isEmpty()) return;
+        float maxH = size * 0.66f;
+        int maxLines = Math.min(3, words.length);
+        List<String> best = null;
+        float bestFs = 0f;
+        for (int lines = 1; lines <= maxLines; lines++) {
+            List<String> parts = splitWords(words, lines);
+            if (parts == null) continue;
+            // the outer lines of a stack sit further from the centre, where the ring is narrower
+            float maxW = size * (lines == 1 ? 0.92f : (lines == 2 ? 0.80f : 0.70f));
+            float widest = 0f;
+            for (String p : parts) widest = Math.max(widest, measureRaw(p, 100f, true, true));
+            if (widest <= 0f) continue;
+            float fs = Math.min(maxW * 100f / widest, maxH / (parts.size() * 1.16f));
+            if (fs > bestFs) { bestFs = fs; best = parts; }
+        }
+        if (best == null) return;
+        bestFs = Math.min(bestFs, size * 0.30f);
+        float lh = bestFs * 1.16f;
+        float y = cy - (best.size() - 1) * lh / 2f + bestFs * 0.35f;
+        // the name wears the manufacturer's own accent colour, with a soft glow in the same hue
+        int accent = C.MINT;
+        int glow = C.al(accent, 70);
+        for (int i = 0; i < best.size(); i++) {
+            textGlow(c, best.get(i), cx, y + i * lh, bestFs, accent, glow);
+        }
+        // thin accent rules above and below, so the mark reads as a logo block
+        float rw = Math.min(size * 0.62f, bestFs * 4.2f);
+        float top = cy - (best.size() - 1) * lh / 2f - bestFs * 0.72f;
+        float bot = cy + (best.size() - 1) * lh / 2f + bestFs * 0.86f;
+        line(c, cx - rw / 2f, top, cx + rw / 2f, top, C.al(accent, 150), 2f);
+        line(c, cx - rw / 2f, bot, cx + rw / 2f, bot, C.al(accent, 150), 2f);
+    }
+
+    /** Split {@code words} into exactly {@code lines} lines, choosing the split with the narrowest widest line. */
+    private List<String> splitWords(String[] words, int lines) {
+        if (lines <= 1) {
+            List<String> one = new ArrayList<>();
+            one.add(join(words, 0, words.length));
+            return one;
+        }
+        if (lines > words.length) return null;
+        List<String> best = null;
+        float bestW = Float.MAX_VALUE;
+        int[] cuts = new int[lines - 1];
+        // words.length is tiny (<= 4 for every brand), so a plain enumeration is enough
+        for (int i = 0; i < lines - 1; i++) cuts[i] = i + 1;
+        while (true) {
+            List<String> parts = new ArrayList<>();
+            int from = 0;
+            for (int i = 0; i < lines; i++) {
+                int to = i == lines - 1 ? words.length : cuts[i];
+                parts.add(join(words, from, to));
+                from = to;
+            }
+            float w = 0f;
+            for (String p : parts) w = Math.max(w, measureRaw(p, 100f, true, true));
+            if (w < bestW) { bestW = w; best = parts; }
+            int k = lines - 2;
+            while (k >= 0) {
+                int maxCut = (k == lines - 2 ? words.length - 1 : cuts[k + 1] - 1);
+                if (cuts[k] < maxCut) { cuts[k]++; break; }
+                cuts[k] = k + 1;
+                k--;
+            }
+            if (k < 0) break;
+        }
+        return best;
+    }
+
+    private static String join(String[] words, int from, int to) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = from; i < to; i++) {
+            if (i > from) sb.append(' ');
+            sb.append(words[i]);
+        }
+        return sb.toString();
+    }
+
+    private void drawHull(Canvas c, float cx, float cy, float size, long t, Snapshot s) {
+        boolean power = s.powerOn();
+        boolean booting = bootStart > 0 && (t - bootStart) < BOOT_MS;
+        if (!power) {
+            textC(c, "主电源关闭", cx, cy - size * 0.01f, size * 0.105f, C.al(C.CREAM, 235), Paint.Align.CENTER, true);
+            textM(c, "POWER OFF", cx, cy + size * 0.085f, size * 0.048f, C.al(C.DIM, 235), Paint.Align.CENTER, true);
+            textM(c, "按下下方「一键启动」", cx, cy + size * 0.165f, size * 0.042f, C.al(C.DIM2, 245), Paint.Align.CENTER, false);
+            return;
+        }
+        if (booting) {
+            float p = clamp01((t - bootStart) / (float) BOOT_MS);
+            arc(c, cx, cy, size * 0.36f, -90f, 360f * p, C.al(C.HOT, 240), 7f);
+            arc(c, cx, cy, size * 0.36f, -90f, 360f, C.al(C.LINE2, 90), 7f);
+            textC(c, "启动中", cx, cy + size * 0.03f, size * 0.115f, C.CREAM, Paint.Align.CENTER, true);
+            textM(c, String.format(Locale.US, "%d%%", (int) (p * 100f)), cx, cy + size * 0.13f, size * 0.055f,
+                    C.al(C.HOT, 240), Paint.Align.CENTER, true);
+            return;
+        }
+
+        float hull = s.hasHealth ? clamp01(s.health) : -1f;
+        String hv = hull < 0f ? "—" : String.valueOf(Math.round(hull * 100f));
+        float ts = size * 0.44f;
+        float w = measure(hv, ts, true, true);
+        float maxW = size * 0.54f;
+        if (w > maxW) { ts *= maxW / w; w = maxW; }
+        int col = hull < 0f ? C.DIM : (hull < 0.3f ? C.RED : C.CREAM);
+        textGlow(c, hv, cx, cy + ts * 0.34f, ts, col, C.al(hull < 0.3f ? C.RED : C.MINT, 120));
+        textM(c, "HULL · 装甲", cx, cy - ts * 0.62f, size * 0.042f, C.al(C.DIM, 225), Paint.Align.CENTER, true);
+        if (s.hasShield) {
+            String sv = Lang.f("护盾 {0}%", Math.round(clamp01(s.shieldLevel) * 100f));
+            textM(c, sv, cx, cy + ts * 0.34f + size * 0.085f, size * 0.045f,
+                    s.shieldBroken() ? C.RED : C.al(C.SKY, 235), Paint.Align.CENTER, true);
+        }
+        drawShields(c, cx, cy, size, t, s);
+    }
+
+    /** Shield bars around the emblem. 1 face = bubble, 2 = front/back, 4 = quadrant. */
+    private void drawShields(Canvas c, float cx, float cy, float size, long t, Snapshot s) {
+        int n = s.shieldFaceCount();
+        if (n <= 0) return;
+        float r = size * 0.5f + 18f;
+        float sw = 16f;
+        // arc index: 0 front(top) · 1 right · 2 back(bottom) · 3 left
+        for (int arcIdx = 0; arcIdx < 4; arcIdx++) {
+            int face = faceForArc(n, arcIdx);
+            if (face < 0) continue;
+            float v = clamp01(s.shieldFace(face));
+            float start, sweep;
+            if (n == 2) { start = arcIdx == 0 ? -174f : 6f; sweep = 168f; }
+            else { start = -90f + arcIdx * 90f - 41f; sweep = 82f; }
+
+            boolean down = v <= 0.001f;
+            boolean low = !down && v < 0.3f;
+            boolean dropping = faceFlash[Math.min(face, faceFlash.length - 1)] > t;
+            int col;
+            float a = 1f;
+            if (down) { col = C.RED; a = 0.35f + 0.65f * (float) Math.abs(Math.sin(t / 90.0)); }
+            else if (low) { col = C.RED; a = 0.45f + 0.55f * (float) Math.abs(Math.sin(t / 160.0)); }
+            else if (dropping) { col = C.ORANGE; a = 0.45f + 0.55f * (float) Math.abs(Math.sin(t / 110.0)); }
+            else col = C.SKY;
+
+            arc(c, cx, cy, r, start, sweep, C.al(C.LINE2, 95), sw);
+            if (!down) arc(c, cx, cy, r, start, sweep * v, C.al(col, 235 * a), sw);
+            else arc(c, cx, cy, r, start, sweep, C.al(C.RED, 120 * a), sw);
+        }
+        if (n == 1) ring(c, cx, cy, r + 17f, C.al(C.SKY, 60), 1.2f);
+    }
+
+    private static int faceForArc(int n, int arcIdx) {
+        if (n <= 1) return 0;
+        if (n == 2) return arcIdx == 0 ? 0 : (arcIdx == 2 ? 1 : -1);
+        return Math.min(arcIdx, n - 1);
+    }
+
+    private void textGlow(Canvas c, String s, float x, float y, float size, int color, int glow) {
+        Paint p = tp;
+        p.reset(); p.setAntiAlias(true); p.setColor(glow); p.setTextSize(size); p.setTypeface(condBold);
+        p.setTextAlign(Paint.Align.CENTER); p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(size * 0.09f); p.setStrokeJoin(Paint.Join.ROUND);
+        c.drawText(s, x, y, p);
+        p.reset(); p.setAntiAlias(true); p.setColor(color); p.setTextSize(size); p.setTypeface(condBold);
+        p.setTextAlign(Paint.Align.CENTER);
+        c.drawText(s, x, y, p);
+    }
+
+    // ---- entry animation
+    private void drawSplash(Canvas c, long t, long intro) {
+        float p = clamp01(intro / (float) SPLASH_MS);
+        float barW = Math.min(820f, W * 0.48f);
+        float bx = (W - barW) / 2f;
+        float by = embCy + embSize / 2f + 96f;
+        float barH = 12f;
+
+        textC(c, "星盒 · 星际公民手机仪表盘", W / 2f, by - 34f, 21f, C.al(C.CREAM, 235), Paint.Align.CENTER, true);
+        brackets(c, bx - 16f, by - 16f, bx + barW + 16f, by + barH + 16f, 16f, C.al(C.LINE2, 210), 1.6f);
+
+        int cells = 64;
+        float cw = barW / cells;
+        int lit = (int) (p * cells);
+        for (int i = 0; i < cells; i++) {
+            float x = bx + i * cw;
+            boolean on = i < lit, head = i == lit;
+            rr(c, x + 1.5f, by, x + cw - 1.5f, by + barH, 1.5f,
+                    head ? C.al(C.CREAM, 255) : (on ? C.al(C.MINT, 225) : C.al(C.PANEL2, 200)));
+        }
+        float hx = bx + ((t % 1500) / 1500f) * barW;
+        line(c, hx, by - 8f, hx, by + barH + 8f, C.al(C.CREAM, 130), 1.6f);
+
+        String st = p < 0.35f ? "正在连接遥测接口" : (p < 0.85f ? "正在同步驾驶舱数据" : "就绪");
+        textM(c, st + dots(t), bx, by + barH + 40f, 14f, C.al(C.DIM, 235), Paint.Align.LEFT, false);
+        textM(c, String.format(Locale.US, "%d%%", (int) (p * 100f)), bx + barW, by + barH + 40f, 15f, C.CREAM, Paint.Align.RIGHT, true);
+    }
+
+    private static String dots(long t) {
+        int n = (int) ((t / 380) % 4);
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < n; i++) sb.append('.');
+        return sb.toString();
+    }
+
+    // ---- waiting / link-lost screen: one big headline, same size as 连接断开 — no circle
+    private void drawWaiting(Canvas c, Snapshot s, long t) {
+        String bs = s == null ? "none" : s.bridgeStatus;
+        boolean live = "live".equals(bs);
+        long el = leaveAt > 0 ? t - leaveAt : -1L;
+        boolean entering = live && enterAt > 0 && t - enterAt < ENTER_MAX_MS;
+        boolean stage1 = live && el >= 0 && (el < 200L || (s != null && s.hasActor && s.seated()));
+        boolean leaving = live && el >= 0 && el < EXIT_MAX_MS && !stage1;
+
+        rr(c, 0, 0, W, DH, 0, C.al(C.BG, 208));          // dim whatever is behind the headline
+
+        float cy = DH * 0.47f;
+        String head = live ? "等待中" : "连接断开";
+        int col = live ? C.al(C.MINT, 255) : C.al(C.RED, 255);
+        textC(c, head, W / 2f, cy, 92f, col, Paint.Align.CENTER, true);
+        float w = measure(head, 92f, true, true);
+        float lw = Math.min(W * 0.5f, w + 220f);
+        line(c, W / 2f - lw / 2f, cy + 30f, W / 2f + lw / 2f, cy + 30f, C.al(live ? C.MINT : C.RED, 220), 3f);
+
+        // English tag + translated reason on two lines (the reason goes through Lang on its own)
+        String tag = live
+                ? (entering ? "ENTERING SEAT" : (stage1 ? "NOT IN SEAT" : (leaving ? "LEAVING SEAT" : "WAITING")))
+                : "LINK LOST";
+        String why = live
+                ? (entering ? "正在进入驾驶位…"
+                : (stage1 ? "当前不在驾驶位"
+                : (leaving ? "正在离开驾驶位…"
+                : "已在游戏内，但当前不在驾驶位")))
+                : ("auth_error".equals(bs) ? "遥测口令被拒绝"
+                : ("offline".equals(bs) ? "游戏未运行或遥测未开启"
+                : ("stale".equals(bs) ? "遥测数据停更" : "未连接电脑桥接")));
+        textM(c, tag, W / 2f, cy + 72f, 17f, C.al(live ? C.MINT : C.RED, 235), Paint.Align.CENTER, true);
+        textC(c, fit(why, 24f, true, true, W * 0.8f), W / 2f, cy + 108f, 24f, C.al(C.CREAM, 235),
+                Paint.Align.CENTER, true);
+        textM(c, fit("右上角「游戏连接」可填写桥接地址与遥测口令", 14f, false, false, W * 0.8f),
+                W / 2f, cy + 140f, 14f, C.al(C.DIM, 235), Paint.Align.CENTER, false);
+        if (live) {
+            // 等待中 keeps its audio-spectrum waveform under the headline (连接断开 stays static)
+            drawSpectrum(c, W / 2f, cy + 250f, Math.min(W * 0.62f, 920f), t);
+        }
+    }
+
+    /** Audio-spectrum style waveform riding on a base line. */
+    private void drawSpectrum(Canvas c, float cx, float y, float w, long t) {
+        float x0 = cx - w / 2f;
+        line(c, x0, y, x0 + w, y, C.al(C.LINE2, 190), 1.6f);
+        line(c, x0 - 16f, y, x0, y, C.al(C.MINT, 220), 3f);
+        line(c, x0 + w, y, x0 + w + 16f, y, C.al(C.MINT, 220), 3f);
+        int bars = 76;
+        float bw = w / bars;
+        Path wave = path;
+        wave.reset();
+        for (int i = 0; i < bars; i++) {
+            double ph = i * 0.37;
+            double a = 0.5 + 0.5 * Math.sin(t / 260.0 + ph * 2.1);
+            double b = 0.5 + 0.5 * Math.sin(t / 140.0 - ph * 3.3);
+            double e = Math.sin(Math.PI * i / (bars - 1));
+            double v = (0.30 * a + 0.70 * b) * (0.25 + 0.75 * e);
+            float h = (float) (5 + 52 * v);
+            float x = x0 + i * bw;
+            rr(c, x + 1.2f, y - h, x + bw - 1.2f, y + h * 0.34f, 1.4f, C.al(C.MINT, 60 + 150 * (float) v));
+            if (i == 0) wave.moveTo(x, y - h - 8f);
+            else wave.lineTo(x, y - h - 8f);
+        }
+        sp.reset(); sp.setAntiAlias(true); sp.setStyle(Paint.Style.STROKE);
+        sp.setColor(C.al(C.SKY, 120)); sp.setStrokeWidth(1.5f); sp.setStrokeJoin(Paint.Join.ROUND);
+        c.drawPath(wave, sp);
+        // travelling scan marker
+        float sx = x0 + ((t / 2600f) % 1f) * w;
+        line(c, sx, y - 62f, sx, y + 22f, C.al(C.CREAM, 150), 2f);
+    }
+
+    // ---- top band: status capsule · language switch · game link (the notification bar is drawn once, on top)
+    private void drawTopBand(Canvas c, Snapshot s, long t) {
+        drawStatus(c, s, t);
+        drawLangBtn(c, t);
+        drawLinkBtn(c, s, t);
+    }
+
+    /** Small "L" button right of the status capsule: opens the language panel. */
+    private void drawLangBtn(Canvas c, long t) {
+        float l = langR[0], tp = langR[1], r = langR[2], b = langR[3];
+        boolean pr = K_LANG.equals(pressedKey) || langOpen;
+        bevel(c, l, tp, r, b, 16f, pr ? C.al(C.PANEL2, 255) : C.al(C.PANEL, 215),
+                pr ? C.lighten(C.MINT, 0.2f) : C.al(C.LINE2, 210), pr ? 2.4f : 1.6f);
+        float cx = (l + r) / 2f, cy = (tp + b) / 2f;
+        textC(c, "L", cx, cy + 11f, 34f, pr ? C.CREAM : C.al(C.MINT, 240), Paint.Align.CENTER, true);
+        textM(c, Lang.code().toUpperCase(Locale.US), cx, b - 12f, 11f, C.al(C.DIM, 225), Paint.Align.CENTER, true);
+    }
+
+    /** Language picker: every supported language as its own button, current one highlighted. */
+    private void drawLangPanel(Canvas c, long t) {
+        float l = langPanelR[0], tp = langPanelR[1], r = langPanelR[2], b = langPanelR[3];
+        rr(c, 0, 0, W, DH, 0, C.al(C.BG, 200));
+        rr(c, l, tp, r, b, 18f, C.al(C.BG, 250));
+        rrS(c, l, tp, r, b, 18f, C.al(C.LINE2, 215), 1.8f);
+        brackets(c, l + 12f, tp + 12f, r - 12f, b - 12f, 20f, C.al(C.MINT, 160), 1.6f);
+        line(c, l + 26f, tp + 1.2f, l + 86f, tp + 1.2f, C.al(C.MINT, 225), 3f);
+        textC(c, "选择语言", l + 24f, tp + 56f, 30f, C.CREAM, Paint.Align.LEFT, true);
+        textM(c, "LANGUAGE", l + 24f + measure("选择语言", 30f, true, true) + 16f, tp + 52f, 13f,
+                C.al(C.DIM, 230), Paint.Align.LEFT, false);
+        drawCloseBtn(c, langCloseR, K_LANG_CLOSE, "关闭");
+
+        for (int i = 0; i < langBtnR.size(); i++) {
+            float[] q = langBtnR.get(i);
+            String id = langBtnId.get(i);
+            boolean on = id.equals(Lang.code());
+            boolean pr = ("lang:" + id).equals(pressedKey);
+            bevel(c, q[0], q[1], q[2], q[3], 12f, on ? C.al(C.MINT, 70) : (pr ? C.al(C.PANEL2, 255) : C.al(C.PANEL, 235)),
+                    on ? C.lighten(C.MINT, 0.2f) : C.al(C.LINE2, 205), on ? 2.2f : 1.4f);
+            textC(c, Lang.LANGS[i][1], (q[0] + q[2]) / 2f, q[1] + 34f, 22f, on ? C.CREAM : C.al(C.CREAM, 225),
+                    Paint.Align.CENTER, true);
+            textM(c, Lang.LANGS[i][2], (q[0] + q[2]) / 2f, q[3] - 13f, 11f, C.al(C.DIM, 215),
+                    Paint.Align.CENTER, false);
+            if (on) dot(c, q[2] - 16f, q[1] + 16f, 5f, C.al(C.MINT, 245));
+        }
+    }
+
+    private void drawStatus(Canvas c, Snapshot s, long t) {
+        float sl = statusR[0], st = statusR[1], sr = statusR[2], sb = statusR[3];
+        int mode = mode(s);
+        String bs = s == null ? "none" : s.bridgeStatus;
+        boolean live = "live".equals(bs);
+        String modeCn = mode == MODE_SHIP ? "飞船模式" : (mode == MODE_PLAYER ? "玩家模式" : (live ? "等待中" : "连接断开"));
+        int stCol = live ? C.MINT : ("auth_error".equals(bs) ? C.RED : ("stale".equals(bs) ? C.ORANGE : C.DIM));
+        boolean pr = K_SETTINGS.equals(pressedKey);
+        bevel(c, sl, st, sr, sb, 16f, pr ? C.al(C.MINT, 46) : C.al(C.PANEL, 215), C.al(live ? C.MINT : C.LINE2, 210), 1.6f);
+        float dx = sl + 28f, dy = (st + sb) / 2f;
+        if (live) {
+            double ph = (t % 1800) / 1800.0;
+            dot(c, dx, dy, (float) (5 + ph * 13), C.al(stCol, 105 * (1 - ph)));
+        }
+        dot(c, dx, dy, 5.5f, stCol);
+        textC(c, modeCn, dx + 18f, dy + 9f, 25f, live ? C.CREAM : stCol, Paint.Align.LEFT, true);
+        // second line: server latency when the game reports it, otherwise the usual context line
+        boolean hasPing = live && s != null && s.hasDebug && s.ping >= 0f;
+        String sub = !live ? ("auth_error".equals(bs) ? "口令被拒" : ("stale".equals(bs) ? "数据停更" : "等待游戏"))
+                : (mode == MODE_SHIP ? Theme.brandCn() : (mode == MODE_PLAYER ? "步行 · 表情" : "未在驾驶位"));
+        if (hasPing) sub = Lang.f("延迟 {0} ms · {1}", Math.round(s.ping), Lang.t(sub));
+        textM(c, fit(sub, 12.5f, false, false, (sr - sl) - 34f), sl + 20f, sb - 13f, 12.5f,
+                hasPing ? C.al(C.MINT, 235) : C.al(C.DIM, 215), Paint.Align.LEFT, false);
+    }
+
+    private void drawLinkBtn(Canvas c, Snapshot s, long t) {
+        float l = teleR[0], tp = teleR[1], r = teleR[2], b = teleR[3];
+        boolean pressed = K_LINK.equals(pressedKey) || overlay;
+        String bs = s == null ? "none" : s.bridgeStatus;
+        int col = "live".equals(bs) ? C.MINT : "auth_error".equals(bs) ? C.RED
+                : ("stale".equals(bs) || "offline".equals(bs)) ? C.HOT : C.DIM;
+        bevel(c, l, tp, r, b, 16f, pressed ? C.al(C.PANEL2, 255) : C.al(C.PANEL, 215),
+                pressed ? C.lighten(C.MINT, 0.2f) : C.al(C.LINE2, 215), pressed ? 2.6f : 1.6f);
+        line(c, l + 20f, tp + 1.2f, l + 58f, tp + 1.2f, C.al(C.MINT, 215), 2.6f);
+        textC(c, "游戏连接", l + 20f, tp + 46f, 27f, C.CREAM, Paint.Align.LEFT, true);
+        textM(c, "GAME LINK", l + 20f, b - 14f, 11.5f, C.al(C.DIM, 215), Paint.Align.LEFT, false);
+        float bx = r - 84f, by = b - 22f;
+        for (int i = 0; i < 4; i++) {
+            float ph = (float) (((t / 620.0) + i * 0.22) % 1.0);
+            float h = 10f + 30f * (0.35f + 0.65f * (float) Math.abs(Math.sin(ph * Math.PI)));
+            if (!"live".equals(bs)) h = 8f + i * 3f;
+            rr(c, bx + i * 15f, by - h, bx + i * 15f + 9f, by, 2f, C.al(col, "live".equals(bs) ? 235 : 150));
+        }
+        dot(c, r - 24f, tp + 24f, 5f, col);
+    }
+
+    /**
+     * Notification stack. Collapsed: only the newest card is drawn — it fills the whole bar and slides in
+     * from the top, so a new notification completely covers the previous one. Expanded: every card is
+     * listed under the bar, newest first; a tap anywhere on the stack folds it back.
+     */
+    private void drawNotifBar(Canvas c, long t) {
+        float l = notifR[0], tp = notifR[1], r = notifR[2], b = notifR[3];
+        boolean pressed = K_NOTIF.equals(pressedKey);
+        if (notifs.isEmpty()) {
+            bevel(c, l, tp, r, b, 16f, pressed ? C.al(C.PANEL2, 255) : C.al(C.PANEL, 205), C.al(C.LINE2, 205), 1.6f);
+            line(c, l + 20f, tp + 1.2f, l + 62f, tp + 1.2f, C.al(C.MINT, 215), 2.6f);
+            textM(c, "通知 NOTIFICATIONS", l + 20f, tp + 26f, 12f, C.al(C.DIM, 215), Paint.Align.LEFT, true);
+            textC(c, "暂无通知", l + 20f, tp + 64f, 24f, C.al(C.DIM, 230), Paint.Align.LEFT, true);
+            textM(c, "长按可设置通知类型", r - 20f, tp + 62f, 12.5f, C.al(C.DIM2, 240), Paint.Align.RIGHT, false);
+            return;
+        }
+        float ex = notifExpandAnim(t);
+        int shown = notifShown();
+        if (ex > 0.01f) {
+            float[] lr = notifListRect();
+            rr(c, lr[0], lr[1], lr[2], lr[3], 18f, C.al(C.BG, 242 * ex));
+            rrS(c, lr[0], lr[1], lr[2], lr[3], 18f, C.al(C.LINE2, 150 * ex), 1.6f);
+        }
+        // older cards only exist while the stack is expanded
+        for (int d = shown - 1; d >= 1; d--) {
+            if (ex <= 0.01f) break;
+            Notif.Item it = notifs.get(notifIndex(d));
+            float[] rc = notifCardRect(d);
+            float y = tp + (rc[1] - tp) * ex;
+            drawNotifCard(c, it, rc[0], y, rc[2], y + (rc[3] - rc[1]), false, false);
+        }
+        Notif.Item newest = notifs.get(notifs.size() - 1);
+        float slide = (1f - easeOut(clamp01((t - newest.at) / 300f))) * ((b - tp) + 24f);
+        drawNotifCard(c, newest, l, tp - slide, r, b - slide, pressed, true);
+        if (notifExpand && notifs.size() > shown) {
+            float[] last = notifCardRect(shown - 1);
+            textM(c, Lang.f("… 另有 {0} 条较早的通知", notifs.size() - shown), W / 2f, last[3] + 22f, 12.5f,
+                    C.al(C.DIM, 230), Paint.Align.CENTER, false);
+        }
+    }
+
+    private void drawNotifCard(Canvas c, Notif.Item it, float l, float tp, float r, float b, boolean pressed, boolean newest) {
+        int col = levelColor(it.level);
+        int fill = C.al(C.mix(C.PANEL2, C.BG, newest ? 0.10f : 0.38f), 252);
+        bevel(c, l, tp, r, b, 16f, fill, C.al(newest ? col : C.LINE2, newest ? 240 : 210),
+                pressed ? 3.2f : (newest ? 2.4f : 1.6f));
+        line(c, l + 18f, tp + 16f, l + 18f, b - 16f, col, 6f);
+        float w = r - l;
+        textC(c, fit(it.text, 32f, true, true, w - 250f), l + 40f, tp + (b - tp) * 0.50f, 32f, C.CREAM, Paint.Align.LEFT, true);
+        String hint = notifExpand ? "点击收起 · 长按红叉清空全部"
+                : (notifs.size() > 1 ? Lang.f("点击展开全部 {0} 条", notifs.size()) : "点击展开");
+        textM(c, Notif.clock(it.at) + "  ·  " + Lang.t(typeCn(it.type)) + "  ·  " + Lang.t(hint), l + 40f, b - 14f, 12.5f,
+                C.al(C.DIM, 230), Paint.Align.LEFT, false);
+        if (notifExpand) {
+            float xl = r - 88f, xt = tp + 14f, xr = r - 16f, xb = b - 14f;
+            bevel(c, xl, xt, xr, xb, 8f, C.al(C.RED, 215), C.lighten(C.RED, 0.25f), 2f);
+            float cx = (xl + xr) / 2f, cy = (xt + xb) / 2f, k = 12f;
+            line(c, cx - k, cy - k, cx + k, cy + k, C.CREAM, 4f);
+            line(c, cx - k, cy + k, cx + k, cy - k, C.CREAM, 4f);
+        }
+        if (newest && notifs.size() > 1) {
+            String n = String.valueOf(notifs.size());
+            float bw2 = measure(n, 14f, true, false) + 20f;
+            rr(c, r - 104f - bw2, tp + 22f, r - 104f, tp + 48f, 4f, C.al(C.BG, 240));
+            textM(c, n, r - 104f - bw2 / 2f, tp + 41f, 14f, C.al(C.MINT, 240), Paint.Align.CENTER, true);
+        }
+    }
+
+    private static int levelColor(int level) {
+        switch (level) {
+            case Notif.LV_GOOD: return C.LIME;
+            case Notif.LV_WARN: return C.HOT;
+            case Notif.LV_DANGER: return C.RED;
+            default: return C.MINT;
+        }
+    }
+
+    // ---- page switchers: slanted plates like the in-game MFD footer buttons
+    private void drawArrows(Canvas c, long t, int md, int pg, int pp) {
+        int pages = md == MODE_PLAYER ? playerPages() : PAGES;
+        int cur = md == MODE_PLAYER ? pp : pg;
+        drawArrow(c, prevR, -1, K_PREV.equals(pressedKey), cur == 0);
+        drawArrow(c, nextR, 1, K_NEXT.equals(pressedKey), cur == pages - 1);
+    }
+
+    private void drawArrow(Canvas c, float[] r, int dir, boolean pressed, boolean edge) {
+        float l = r[0], tp = r[1], rt = r[2], b = r[3];
+        float h = b - tp, w = rt - l;
+        float cut = Math.min(22f, h * 0.2f), slant = Math.min(30f, w * 0.2f);
+        int fill = pressed ? C.al(C.PANEL2, 255) : C.al(C.BG, 235);
+        int stroke = edge ? C.al(C.LINE2, 110) : C.al(C.SKY, 215);
+        int chev = edge ? C.al(C.DIM2, 195) : (pressed ? C.CREAM : C.lighten(C.SKY, 0.35f));
+
+        Path p = path; p.reset();
+        if (dir < 0) {
+            p.moveTo(l, tp + cut); p.lineTo(l + cut, tp); p.lineTo(rt - slant, tp);
+            p.lineTo(rt, b); p.lineTo(l + cut * 0.5f, b); p.lineTo(l, b - cut * 0.5f); p.close();
+        } else {
+            p.moveTo(rt, tp + cut); p.lineTo(rt - cut, tp); p.lineTo(l + slant, tp);
+            p.lineTo(l, b); p.lineTo(rt - cut * 0.5f, b); p.lineTo(rt, b - cut * 0.5f); p.close();
+        }
+        fp.reset(); fp.setAntiAlias(true); fp.setStyle(Paint.Style.FILL); fp.setColor(fill);
+        c.drawPath(p, fp);
+        sp.reset(); sp.setAntiAlias(true); sp.setStyle(Paint.Style.STROKE); sp.setColor(stroke);
+        sp.setStrokeWidth(pressed ? 3f : 2.2f); sp.setStrokeJoin(Paint.Join.ROUND);
+        c.drawPath(p, sp);
+
+        int tick = edge ? C.al(C.DIM2, 150) : C.al(C.SKY, 190);
+        line(c, l + cut + 8f, tp + 9f, l + cut + 34f, tp + 9f, tick, 2f);
+        line(c, rt - cut - 8f, b - 9f, rt - cut - 34f, b - 9f, tick, 2f);
+        float size = Math.min(h * 0.17f, w * 0.10f);
+        chevrons(c, (l + rt) / 2f + (dir < 0 ? -slant * 0.25f : slant * 0.25f), (tp + b) / 2f, dir, 3, size, chev,
+                Math.max(4f, size * 0.34f));
+    }
+
+    // ---- side columns
+    private void drawSideAt(Canvas c, int pg, long t) {
+        for (Btn b : sideL.get(pg)) drawBtn(c, b, t);
+        for (Btn b : sideR.get(pg)) drawBtn(c, b, t);
+    }
+
+    // ---- bottom row
+    private void drawBottomRow(Canvas c, Snapshot s, long t) {
+        boolean power = s != null && s.powerOn();
+        drawBtnAt(c, atc, atcR, t, false);
+        drawBtnAt(c, modeBtn, modeR, t, false);
+        if (power) drawSpeedo(c, s, t);
+        else drawStart(c, s, t);
+        if (s != null && s.missileWarning()) drawMissileBars(c, t);
+    }
+
+    /** Remote-turret picker — one button per turret the ship exposes; part of the page it sits on. */
+    private void drawTurretPopup(Canvas c, long t) {
+        int n = turretCount();
+        if (n <= 0 || turretR[0][2] - turretR[0][0] < 2f) return;
+        rr(c, turretR[0][0] - 10f, turretR[0][1] - 10f, turretR[n - 1][2] + 10f, turretR[n - 1][3] + 10f, 12f, C.al(C.BG, 240));
+        for (int i = 0; i < n; i++) drawBtnAt(c, turret[i], turretR[i], t, false);
+    }
+
+    private void drawBtnAt(Canvas c, Btn b, float[] r, long t, boolean open) {
+        float[] keep = new float[4];
+        System.arraycopy(b.r, 0, keep, 0, 4);
+        System.arraycopy(r, 0, b.r, 0, 4);
+        drawBtn(c, b, t, open);
+        System.arraycopy(keep, 0, b.r, 0, 4);
+    }
+
+    private void drawStart(Canvas c, Snapshot s, long t) {
+        float l = speedoR[0], tp = speedoR[1], r = speedoR[2], b = speedoR[3];
+        boolean pressed = K_START.equals(pressedKey);
+        boolean busy = bootStart > 0 && (t - bootStart) < BOOT_MS;
+        float pulse = 0.5f + 0.5f * (float) Math.sin(t / 500.0);
+        int fill = pressed ? C.al(C.HOT, 90) : C.al(C.HOT, (int) (34 + 26 * pulse));
+        bevel(c, l, tp, r, b, 22f, fill, C.HOT, pressed ? 3.4f : 2.6f);
+        brackets(c, l + 14f, tp + 14f, r - 14f, b - 14f, 20f, C.al(C.HOT, 180), 1.8f);
+        float cx = (l + r) / 2f, cy = (tp + b) / 2f;
+        float rad = Math.min(28f, (b - tp) * 0.24f);
+        ring(c, cx - measure("一键启动", 30f, true, true) / 2f - rad - 22f, cy, rad, C.HOT, 3f);
+        line(c, cx - measure("一键启动", 30f, true, true) / 2f - rad - 22f, cy - rad, cx - measure("一键启动", 30f, true, true) / 2f - rad - 22f, cy - rad * 0.2f, C.HOT, 3f);
+        textC(c, "一键启动", cx + 14f, cy + 10f, 30f, C.CREAM, Paint.Align.CENTER, true);
+        textM(c, busy ? "启动中" : "ONE-KEY START", cx + 14f, b - 16f, 12f, C.al(C.HOT, 235), Paint.Align.CENTER, true);
+    }
+
+    private void drawSpeedo(Canvas c, Snapshot s, long t) {
+        float l = speedoR[0], tp = speedoR[1], r = speedoR[2], b = speedoR[3];
+        boolean boost = s.hasBoost && s.boostEngaged;
+        int stroke = boost ? C.HOT : C.al(C.LINE2, 230);
+        bevel(c, l, tp, r, b, 22f, boost ? C.al(C.mix(C.PANEL, C.HOT, 0.14f), 240) : C.al(C.PANEL, 235), stroke, boost ? 3.2f : 2f);
+        line(c, l + 24f, tp + 1.2f, l + 70f, tp + 1.2f, C.al(boost ? C.HOT : C.MINT, 225), 2.8f);
+
+        String sp = s.hasSpeed ? num(s.speed, 0) : "—";
+        float numSize = Math.min((b - tp) * 0.58f, 86f);
+        float nw = measure(sp, numSize, true, true);
+        textM(c, "速度 SPEED", l + 24f, tp + 26f, 12f, C.al(C.DIM, 215), Paint.Align.LEFT, false);
+        textC(c, sp, l + 24f, tp + (b - tp) * 0.70f, numSize, boost ? C.HOT : C.CREAM, Paint.Align.LEFT, true);
+        textM(c, "m/s", l + 30f + nw, tp + (b - tp) * 0.70f, 20f, C.al(boost ? C.HOT : C.MINT, 235), Paint.Align.LEFT, true);
+
+        // segmented bar
+        float bx0 = l + 24f + Math.max(nw + 80f, (r - l) * 0.36f);
+        float bx1 = r - 24f;
+        float by = tp + (b - tp) * 0.52f;
+        float cells = 34f;
+        float cw = (bx1 - bx0) / cells;
+        float max = Math.max(400f, s.speed * 1.25f);
+        int lit = s.hasSpeed ? (int) Math.round(clamp01(s.speed / max) * cells) : 0;
+        for (int i = 0; i < cells; i++) {
+            float x = bx0 + i * cw;
+            boolean on = i < lit;
+            rr(c, x + 1.5f, by - 13f, x + cw - 1.5f, by + 13f, 2f,
+                    on ? C.al(boost ? C.HOT : C.MINT, 235) : C.al(C.PANEL2, 210));
+        }
+        textM(c, boost ? "加力 BOOST" : (s.hasBoost ? Lang.f("推力 {0}", pct(s.boostOutput)) : "推力 —"), bx0, b - 18f, 12.5f,
+                boost ? C.HOT : C.al(C.DIM, 225), Paint.Align.LEFT, true);
+        textM(c, s.hasBoost ? Lang.f("加力储备 {0}", pct(s.boostReserves)) : "加力储备 —", bx1, b - 18f, 12.5f,
+                s.hasBoost && s.boostCritical ? C.RED : C.al(C.DIM, 225), Paint.Align.RIGHT, true);
+
+        if (boost) {
+            // speed streaks: fast lines sweeping across the cluster
+            float w = r - l;
+            for (int i = 0; i < 16; i++) {
+                float y = tp + 12f + i * ((b - tp - 24f) / 15f);
+                float len = 46f + (i % 4) * 34f;
+                float ph = ((t * (1.5f + (i % 3) * 0.5f) + i * 131f) % (w + len));
+                float x = r - ph;
+                int a = (int) (150 - (i % 5) * 18);
+                line(c, x, y, x + len, y, C.al(C.HOT, a), 2f);
+                line(c, x - len * 0.8f, y, x - 4f, y, C.al(C.HOT, a / 4), 2f);
+            }
+            float gx = l + ((t / 2.2f) % (w + 120f)) - 60f;
+            line(c, gx, tp + 6f, gx, b - 6f, C.al(C.CREAM, 90), 3f);
+            chevrons(c, bx1 - 26f, tp + 26f, 1, 3, 8f, C.al(C.HOT, 235), 3f);
+        }
+    }
+
+    private void drawMissileBars(Canvas c, long t) {
+        float a = 0.45f + 0.55f * (float) Math.abs(Math.sin(t / 170.0));
+        rr(c, M, midT - 6f, W - M, midT, 0, C.al(C.ORANGE, 235 * a));
+        rr(c, M, midB, W - M, midB + 6f, 0, C.al(C.ORANGE, 235 * a));
+        textC(c, "导弹来袭", W / 2f, midT + 22f, 20f, C.al(C.ORANGE, 255 * a), Paint.Align.CENTER, true);
+        ring(c, logoCx, logoCy, logoSize * 0.5f + 34f, C.al(C.ORANGE, 200 * a), 3f);
+    }
+
+    // ---- info around the emblem
+    private void drawInfo(Canvas c, Snapshot s, long t, Panel pl, Panel pr, int pg) {
+        drawPanel(c, panelLR, pl);
+        drawPanel(c, panelRR, pr);
+
+        float aT = aboveR[1], aB = aboveR[3], aCx = (aboveR[0] + aboveR[2]) / 2f;
+        String title = s.shipName == null ? "" : s.shipName.replace("\n", "  ·  ");
+        float ty = aT + (aB - aT) * 0.46f;
+        textC(c, fit(title, 27f, true, true, logoSize + 60f), aCx, ty, 27f, C.CREAM, Paint.Align.CENTER, true);
+        String subT = (s.shipMaker == null ? "" : s.shipMaker)
+                + (s.shipClass == null || s.shipClass.isEmpty() ? "" : "  ·  " + s.shipClass);
+        textM(c, fit(subT, 12f, false, false, logoSize + 60f), aCx, ty + 22f, 12f, C.al(C.DIM, 225), Paint.Align.CENTER, false);
+        String shieldKind = s.shieldFaceCount() == 1 ? "泡泡盾" : (s.shieldFaceCount() == 2 ? "前后盾" : (s.shieldFaceCount() >= 4 ? "四面盾" : ""));
+        if (!shieldKind.isEmpty() && s.powerOn()) {
+            textM(c, shieldKind, aCx, ty + 40f, 11.5f, C.al(C.SKY, 215), Paint.Align.CENTER, false);
+        }
+
+        float bT = belowR[1], bB = belowR[3], bCx = (belowR[0] + belowR[2]) / 2f;
+        float cy = bT + (bB - bT) * 0.42f;
+        float tw = measure(pageCn[pg], 28f, true, true);
+        float tw2 = measure(pageEn[pg], 13f, false, false);
+        float x0 = bCx - (tw + 14f + tw2) / 2f;
+        textC(c, pageCn[pg], x0, cy, 28f, C.CREAM, Paint.Align.LEFT, true);
+        textM(c, pageEn[pg], x0 + tw + 14f, cy, 13f, C.al(C.DIM, 225), Paint.Align.LEFT, false);
+        float dotGap = 26f, dx0 = bCx - dotGap * (PAGES - 1) / 2f;
+        for (int i = 0; i < PAGES; i++) {
+            boolean cur = i == pg;
+            dot(c, dx0 + i * dotGap, cy + 24f, cur ? 6f : 3.6f, cur ? C.MINT : C.al(C.DIM2, 230));
+        }
+    }
+
+    private void drawPanel(Canvas c, float[] r, Panel p) {
+        float l = r[0] + 8f, rt = r[2] - 8f, tp = r[1] + 14f, b = r[3] - 10f;
+        float w = rt - l;
+        textC(c, p.cn, l, tp + 24f, 24f, C.CREAM, Paint.Align.LEFT, true);
+        float tw = measure(p.cn, 24f, true, true);
+        textM(c, Lang.tEn(p.en), l + tw + 10f, tp + 22f, 13f, C.al(C.DIM, 205), Paint.Align.LEFT, false);
+        line(c, l, tp + 36f, rt, tp + 36f, C.al(C.LINE2, 120), 1f);
+        line(c, l, tp + 36f, l + 44f, tp + 36f, C.al(C.MINT, 225), 2.4f);
+        tp += 50f;
+
+        if (p.hero) {
+            textM(c, p.heroLabel, l, tp + 4f, 14f, C.al(C.DIM, 220), Paint.Align.LEFT, false);
+            float vs = Math.min(80f, w * 0.36f);
+            textC(c, p.heroValue, l, tp + 22f + vs * 0.82f, vs, C.CREAM, Paint.Align.LEFT, true);
+            float vw = measure(p.heroValue, vs, true, true);
+            if (!p.heroUnit.isEmpty()) {
+                textM(c, p.heroUnit, l + vw + 10f, tp + 22f + vs * 0.82f, 21f, C.al(C.MINT, 235), Paint.Align.LEFT, true);
+            }
+            tp += 22f + vs + 12f;
+            line(c, l, tp, rt, tp, C.al(C.LINE2, 110), 1f);
+            tp += 8f;
+        }
+        int n = p.rows.size();
+        if (n > 0) {
+            float avail = b - tp;
+            float rh = Math.min(avail / n, 68f);
+            float y0 = tp + Math.max(0f, (avail - rh * n) / 2f);
+            for (int i = 0; i < n; i++) {
+                Row row = p.rows.get(i);
+                float mid = y0 + i * rh + rh / 2f;
+                float ts = Math.min(rh * 0.50f, 26f);
+                textC(c, fit(row.k, ts, true, true, w * 0.58f), l, mid + ts * 0.36f, ts, C.al(C.CREAM, 232), Paint.Align.LEFT, true);
+                textC(c, fit(row.v, ts, true, true, w * 0.40f), rt, mid + ts * 0.36f, ts, row.col, Paint.Align.RIGHT, true);
+                if (i < n - 1) line(c, l, y0 + (i + 1) * rh, rt, y0 + (i + 1) * rh, C.al(C.LINE, 150), 1f);
+            }
+        }
+    }
+
+    // ---- notification bar: drawn once, above everything else (see drawNotifBar)
+
+    private void drawCloseBtn(Canvas c, float[] r, String key, String label) {
+        boolean pr = key.equals(pressedKey);
+        bevel(c, r[0], r[1], r[2], r[3], 12f, pr ? C.al(C.PANEL2, 255) : C.al(C.PANEL2, 215), C.al(C.LINE2, 235), pr ? 2.6f : 1.8f);
+        textC(c, label, (r[0] + r[2]) / 2f, r[1] + 44f, 22f, C.CREAM, Paint.Align.CENTER, true);
+    }
+
+    private static String typeCn(String id) {
+        if ("action".equals(id)) return "操作反馈";
+        Notif.Type t = Notif.type(id);
+        return t == null ? id : t.cn;
+    }
+
+    // ---- notification settings (long-press the bar)
+    private void drawNotifSettings(Canvas c, long t) {
+        rr(c, 0, 0, W, DH, 0, C.al(C.BG, 246));
+        textC(c, "通知设置", M + 40f, M + 62f, 34f, C.CREAM, Paint.Align.LEFT, true);
+        textM(c, "点击开关 · 只推送选中的类型", M + 40f + measure("通知设置", 34f, true, true) + 18f,
+                M + 58f, 14f, C.al(C.DIM, 225), Paint.Align.LEFT, false);
+        drawCloseBtn(c, setCloseR, K_SET_CLOSE, "关闭");
+
+        for (int i = 0; i < Notif.TYPES.length; i++) {
+            Notif.Type ty = Notif.TYPES[i];
+            float[] r = settingRowRect(i);
+            boolean on = notifOn.contains(ty.id);
+            boolean pr = ("ntog:" + ty.id).equals(pressedKey);
+            bevel(c, r[0], r[1], r[2], r[3], 12f, pr ? C.al(C.PANEL2, 255) : C.al(C.PANEL, 235),
+                    on ? C.al(C.MINT, 200) : C.al(C.LINE2, 190), on ? 2f : 1.4f);
+            textC(c, fit(ty.cn, 20f, true, true, (r[2] - r[0]) - 84f), r[0] + 16f, r[1] + 41f, 20f,
+                    on ? C.CREAM : C.al(C.DIM, 235), Paint.Align.LEFT, true);
+            // square toggle
+            float bx = r[2] - 56f, by = r[1] + 11f, bs = 42f;
+            rr(c, bx, by, bx + bs, by + bs, 5f, on ? C.al(C.MINT, 235) : C.al(C.PANEL2, 235));
+            rrS(c, bx, by, bx + bs, by + bs, 5f, on ? C.lighten(C.MINT, 0.3f) : C.al(C.LINE2, 220), 2f);
+            if (on) line(c, bx + 11f, by + 22f, bx + 18f, by + 29f, C.BG, 4f);
+            if (on) line(c, bx + 18f, by + 29f, bx + 31f, by + 13f, C.BG, 4f);
+        }
+    }
+
+    // ---- game link panel: type the telemetry passphrase (and bridge address) straight into the slot
+    private void drawLinkPanel(Canvas c, Snapshot s, long t) {
+        rr(c, 0f, 0f, W, DH, 0f, C.al(C.BG, 208));
+        float l = ovR[0], tp = ovR[1], r = ovR[2], b = ovR[3];
+        bevel(c, l, tp, r, b, 22f, C.al(C.PANEL, 252), C.al(C.LINE2, 235), 2f);
+        brackets(c, l + 14f, tp + 14f, r - 14f, b - 14f, 22f, C.al(C.MINT, 170), 1.6f);
+        line(c, l + 30f, tp + 1.2f, l + 92f, tp + 1.2f, C.al(C.MINT, 225), 3f);
+
+        textC(c, "游戏连接", l + 36f, tp + 64f, 34f, C.CREAM, Paint.Align.LEFT, true);
+        textM(c, "GAME LINK", l + 36f + measure("游戏连接", 34f, true, true) + 16f, tp + 60f, 14f,
+                C.al(C.DIM, 220), Paint.Align.LEFT, false);
+
+        String bs = s == null ? "none" : s.bridgeStatus;
+        String bsCn = "live".equals(bs) ? "已连接" : "stale".equals(bs) ? "数据停更"
+                : "auth_error".equals(bs) ? "口令被拒" : "offline".equals(bs) ? "离线" : "等待连接";
+        int bsCol = "live".equals(bs) ? C.MINT : "auth_error".equals(bs) ? C.RED
+                : ("stale".equals(bs) || "offline".equals(bs)) ? C.HOT : C.DIM;
+        String ship = s != null && s.hasVehicle && s.shipName != null ? s.shipName.replace("\n", " ") : "";
+        dot(c, l + 44f, tp + 108f, 6f, bsCol);
+        textM(c, fit(Lang.f("状态 {0}", Lang.t(bsCn)) + (ship.isEmpty() ? "" : "  ·  " + ship), 15f, false, false, r - l - 90f),
+                l + 62f, tp + 114f, 15f, C.al(C.CREAM, 230), Paint.Align.LEFT, false);
+        textM(c, "填这台电脑的遥测口令即可控制它的星际公民；另一台电脑请同时改桥接地址",
+                l + 36f, tp + 148f, 14f, C.al(C.DIM, 230), Paint.Align.LEFT, false);
+
+        boolean pr = K_CLOSE.equals(pressedKey);
+        bevel(c, ovCloseR[0], ovCloseR[1], ovCloseR[2], ovCloseR[3], 12f,
+                pr ? C.al(C.PANEL2, 255) : C.al(C.PANEL2, 215), C.al(C.LINE2, 235), pr ? 2.6f : 1.8f);
+        textC(c, "关闭", (ovCloseR[0] + ovCloseR[2]) / 2f, ovCloseR[1] + 46f, 24f, C.CREAM, Paint.Align.CENTER, true);
+
+        for (int i = 0; i < LINK_FIELDS.length; i++) {
+            float[] fr = ovFieldR[i];
+            boolean editing = LINK_FIELDS[i].equals(inputField);
+            boolean p = ("field:" + LINK_FIELDS[i]).equals(pressedKey) || editing;
+            bevel(c, fr[0], fr[1], fr[2], fr[3], 14f, p ? C.al(C.PANEL2, 255) : C.al(C.PANEL2, 228),
+                    p ? C.lighten(C.MINT, 0.2f) : C.al(C.LINE2, 230), p ? 2.8f : 1.8f);
+            line(c, fr[0] + 18f, fr[1] + 1.2f, fr[0] + 56f, fr[1] + 1.2f, C.al(C.MINT, 215), 2.6f);
+            textC(c, LINK_CN[i], fr[0] + 22f, fr[1] + 50f, 26f, C.CREAM, Paint.Align.LEFT, true);
+            textM(c, LINK_EN[i], fr[2] - 22f, fr[1] + 48f, 12f, C.al(C.DIM, 205), Paint.Align.RIGHT, false);
+
+            String val = editing ? inputText : (i == 0 ? linkHost : i == 1 ? linkPass : linkToken);
+            if (val == null) val = "";
+            boolean secret = i >= 1 && !editing;
+            String shown = val;
+            if (secret) {
+                StringBuilder sb = new StringBuilder();
+                for (int k = 0; k < Math.min(val.length(), 26); k++) sb.append('•');
+                shown = val.isEmpty() ? (i == 1 ? "点击输入口令" : "点击输入配对码") : sb.toString();
+            } else if (val.isEmpty()) {
+                shown = i == 0 ? "点击输入桥接地址"
+                        : i == 1 ? "点击输入口令（留空 = 本机配置）" : "点击输入配对码";
+            }
+            boolean placeholder = shown.startsWith("点击输入");
+            String draw = fit(shown, 26f, true, true, fr[2] - fr[0] - 46f);
+            textC(c, draw, fr[0] + 22f, fr[1] + 94f, 26f,
+                    placeholder ? C.al(C.DIM, 235) : C.al(C.MINT, 245), Paint.Align.LEFT, true);
+            if (editing && ((t / 500) % 2 == 0)) {
+                float cx = fr[0] + 22f + measure(draw, 26f, true, true) + 5f;
+                line(c, cx, fr[1] + 68f, cx, fr[1] + 100f, C.CREAM, 3f);
+            }
+        }
+
+        boolean pa = K_APPLY.equals(pressedKey);
+        float[] ar = ovApplyR;
+        bevel(c, ar[0], ar[1], ar[2], ar[3], 16f, pa ? C.al(C.MINT, 95) : C.al(C.MINT, 42),
+                C.lighten(C.MINT, 0.2f), pa ? 3.2f : 2.4f);
+        textC(c, "连接并保存口令", (ar[0] + ar[2]) / 2f, ar[1] + 64f, 32f, C.CREAM, Paint.Align.CENTER, true);
+
+        textM(c, fit(Lang.t("非官方工具 · 与 RSI / CIG 无关"), 13f, false, false, r - l - 72f),
+                (l + r) / 2f, b - 24f, 13f, C.al(C.DIM, 200), Paint.Align.CENTER, false);
+    }
+
+    // ---- player (on foot) mode
+    /** Page-specific part: header, emote grid and the page indicator under it. */
+    private void drawEmoteGrid(Canvas c, Snapshot s, long t, List<Btn> emotes, int pp) {
+        float gcx = (playerGridLeft() + W - M) / 2f;
+        textC(c, "表情", gcx, midT + 34f, 28f, C.CREAM, Paint.Align.CENTER, true);
+        if (pp == 0) {
+            textM(c, Lang.f("长按表情拖到血量处收藏 / 取消收藏 · 最多 {0} 个", FAV_MAX),
+                    gcx, midT + 58f, 13f, C.al(C.DIM, 225), Paint.Align.CENTER, false);
+            boolean full = favorites.size() >= FAV_MAX;
+            textM(c, "★ " + favorites.size() + " / " + FAV_MAX, W - M - 18f, midT + 38f, 15f,
+                    full ? C.HOT : C.al(C.MINT, 230), Paint.Align.RIGHT, false);
+        }
+
+        if (emotes.isEmpty()) {
+            textC(c, "没有可用表情", gcx, (midT + midB - PLAYER_IND_H) / 2f, 26f, C.al(C.DIM, 225), Paint.Align.CENTER, true);
+        }
+        for (Btn b : emotes) {
+            boolean pressed = ("emote:" + b.id).equals(pressedKey) && !dragging;
+            boolean dragged = dragging && b.id.equals(dragId);
+            boolean fav = favorites.contains(b.id);
+            int fill = pressed ? C.al(C.PANEL2, 255) : C.al(C.PANEL2, 205);
+            int stroke = pressed ? C.lighten(C.MINT, 0.2f) : (fav ? C.al(C.MINT, 235) : C.al(C.LINE2, 225));
+            if (!b.available) { fill = C.al(C.PANEL, 150); stroke = C.al(C.LINE, 190); }
+            if (dragged) fill = fav ? C.al(C.HOT, 76) : C.al(C.MINT, 60);
+            bevel(c, b.r[0], b.r[1], b.r[2], b.r[3], 18f, fill, stroke, pressed ? 2.6f : (fav ? 2.2f : 1.8f));
+            float cx = (b.r[0] + b.r[2]) / 2f, w = b.r[2] - b.r[0], h = b.r[3] - b.r[1];
+            if (fav) textC(c, "★", b.r[2] - 20f, b.r[1] + 28f, 20f, C.al(C.MINT, 240), Paint.Align.CENTER, true);
+            float ls = Math.min(w * 0.13f, Math.min(h * 0.32f, 44f));
+            textC(c, fit(b.cn, ls, true, true, w - 20f), cx, b.r[1] + h * 0.52f, ls,
+                    b.available ? C.CREAM : C.DIM2, Paint.Align.CENTER, true);
+            textM(c, fit(Lang.tEn(b.en), Math.min(w * 0.05f, 13f), false, false, w - 16f), cx, b.r[3] - 14f,
+                    Math.min(w * 0.05f, 13f), C.al(C.DIM, 195), Paint.Align.CENTER, false);
+        }
+
+        // page indicator: "第 N 页" above a horizontal row of dots, same style as the ship pages
+        int pages = playerPages();
+        float dy = midB - 22f;
+        textC(c, Lang.f("第 {0} / {1} 页", pp + 1, pages), gcx, dy - 30f, 24f, C.CREAM, Paint.Align.CENTER, true);
+        float gap = 26f, x0 = gcx - gap * (pages - 1) / 2f;
+        for (int i = 0; i < pages; i++) {
+            dot(c, x0 + i * gap, dy, i == pp ? 6f : 3.6f, i == pp ? C.MINT : C.al(C.DIM2, 230));
+        }
+    }
+
+    /** Page-independent part: the three on-foot buttons (ship-sized) and the vitals row. */
+    private void drawPlayerBody(Canvas c, Snapshot s, long t) {
+        for (int i = 0; i < playerBtns.size(); i++) drawBtnAt(c, playerBtns.get(i), playerBtnR[i], t, false);
+
+        drawVital(c, waterR, "水分", "HYDRATION", s != null && s.hasThirst, s != null ? s.pThirst : 0f, s != null ? s.pThirstMax : 0f, C.SKY, t);
+        drawVital(c, hungerR, "饥饿", "HUNGER", s != null && s.hasHunger, s != null ? s.pHunger : 0f, s != null ? s.pHungerMax : 0f, C.HOT, t);
+        drawHealth(c, s, t);
+    }
+
+    private void drawVital(Canvas c, float[] r, String cn, String en, boolean has, float v, float max, int col, long t) {
+        float l = r[0], tp = r[1], rt = r[2], b = r[3];
+        bevel(c, l, tp, rt, b, 18f, C.al(C.PANEL, 225), C.al(C.LINE2, 215), 1.8f);
+        line(c, l + 18f, tp + 1.2f, l + 54f, tp + 1.2f, C.al(col, 215), 2.6f);
+        textC(c, cn, l + 18f, tp + 44f, 24f, C.CREAM, Paint.Align.LEFT, true);
+        textM(c, en, l + 18f, b - 16f, 11.5f, C.al(C.DIM, 205), Paint.Align.LEFT, false);
+        if (!has) {
+            textC(c, "无数据", rt - 18f, tp + 46f, 22f, C.al(C.DIM, 225), Paint.Align.RIGHT, true);
+            textM(c, "遥测未提供", rt - 18f, b - 16f, 11.5f, C.al(C.DIM2, 235), Paint.Align.RIGHT, false);
+            return;
+        }
+        float f = max > 0f ? clamp01(v / max) : 0f;
+        textC(c, Math.round(f * 100f) + "%", rt - 18f, tp + 46f, 26f, f < 0.25f ? C.RED : C.CREAM, Paint.Align.RIGHT, true);
+        float bx0 = l + 18f, bx1 = rt - 18f, by = b - 34f;
+        rr(c, bx0, by, bx1, by + 10f, 3f, C.al(C.PANEL2, 235));
+        rr(c, bx0, by, bx0 + (bx1 - bx0) * f, by + 10f, 3f, C.al(f < 0.25f ? C.RED : col, 235));
+    }
+
+    private void drawHealth(Canvas c, Snapshot s, long t) {
+        if (dragging && dragId != null) { drawHealthDropHint(c, t); return; }
+        float l = healthR[0], tp = healthR[1], r = healthR[2], b = healthR[3];
+        boolean has = s != null && s.hasPHealth;
+        float f = has && s.pHealthMax > 0f ? clamp01(s.pHealth / s.pHealthMax) : 0f;
+        int col = !has ? C.DIM : (f < 0.3f ? C.RED : C.LIME);
+        bevel(c, l, tp, r, b, 20f, C.al(C.PANEL, 235), C.al(col, 225), 2.4f);
+        textM(c, "生命 HEALTH", l + 22f, tp + 26f, 12f, C.al(C.DIM, 215), Paint.Align.LEFT, false);
+        String hv = has ? String.valueOf(Math.round(f * 100f)) : "—";
+        float ts = Math.min((b - tp) * 0.56f, 78f);
+        textC(c, hv, l + 22f, tp + (b - tp) * 0.72f, ts, has ? C.CREAM : C.DIM, Paint.Align.LEFT, true);
+        float nw = measure(hv, ts, true, true);
+        textM(c, "%", l + 28f + nw, tp + (b - tp) * 0.72f, 22f, C.al(col, 235), Paint.Align.LEFT, true);
+        float bx0 = l + 22f + nw + 70f, bx1 = r - 22f, by = tp + (b - tp) * 0.55f;
+        rr(c, bx0, by - 8f, bx1, by + 8f, 4f, C.al(C.PANEL2, 235));
+        if (has) rr(c, bx0, by - 8f, bx0 + (bx1 - bx0) * f, by + 8f, 4f, C.al(col, 235));
+        textM(c, has ? (s.pOxygen > 0 && s.hasOxygen ? Lang.f("血氧 {0}", pct(s.pOxygen / Math.max(1f, s.pOxygenMax))) : "") : "遥测未提供",
+                bx1, b - 16f, 12f, C.al(C.DIM, 215), Paint.Align.RIGHT, false);
+    }
+
+    /** True while a dragged emote is over the health box (padded so the drop is easy to hit). */
+    private boolean inHealthDrop(float x, float y) {
+        float pad = 16f;
+        return x >= healthR[0] - pad && x <= healthR[2] + pad && y >= healthR[1] - pad && y <= healthR[3] + pad;
+    }
+
+    private String dragEmoteName() {
+        for (String[] e : EMOTES) if (e[0].equals(dragId)) return e[1];
+        return dragId == null ? "" : dragId;
+    }
+
+    /**
+     * While an emote is held the health value is hidden: its box becomes the drop target. Mint means
+     * releasing adds the emote, amber means it removes an existing favourite (or that the list is full).
+     * Guidance text tells what will happen; hovering lights the box up and makes the action explicit.
+     */
+    private void drawHealthDropHint(Canvas c, long t) {
+        float l = healthR[0], tp = healthR[1], r = healthR[2], b = healthR[3];
+        boolean fav = favorites.contains(dragId);
+        boolean full = !fav && favorites.size() >= FAV_MAX;
+        boolean hot = inHealthDrop(dragX, dragY);
+        int col = fav || full ? C.HOT : C.MINT;
+        float pulse = 0.5f + 0.5f * (float) Math.sin(t / 150.0);
+        int fill = C.al(C.mix(C.PANEL, col, hot ? 0.34f + 0.08f * pulse : 0.08f), hot ? 250 : 228);
+        int stroke = C.al(col, hot ? 255 : 190);
+        if (hot) bevel(c, l - 4f, tp - 4f, r + 4f, b + 4f, 23f, 0, C.al(col, 60 + (int) (60f * pulse)), 7f);
+        bevel(c, l, tp, r, b, 20f, fill, stroke, hot ? 3.8f : 2.4f);
+
+        String big, sub;
+        if (hot) {
+            big = fav ? "松手取消收藏" : (full ? "收藏已满" : "松手收藏");
+            sub = fav || !full ? dragEmoteName() : "先取消一个已收藏的表情";
+        } else {
+            big = "拖到此处";
+            sub = fav ? "松手取消收藏" : (full ? "收藏已满" : "松手收藏");
+        }
+        float cx = (l + r) / 2f, w = r - l, h = b - tp;
+        float bs = Math.min(h * 0.44f, 42f);
+        textC(c, fit(big, bs, true, true, w - 40f), cx, tp + h * 0.50f, bs,
+                hot ? C.CREAM : C.al(col, 245), Paint.Align.CENTER, true);
+        float ss = Math.min(h * 0.19f, 18f);
+        textM(c, fit(sub, ss, false, false, w - 40f), cx, b - 22f, ss,
+                hot ? C.al(col, 250) : C.al(col, 205), Paint.Align.CENTER, false);
+    }
+
+    private void drawDragGhost(Canvas c, long t) {
+        String cn = dragId;
+        for (String[] e : EMOTES) if (e[0].equals(dragId)) { cn = e[1]; break; }
+        float w = 220f, h = 110f;
+        float x = clamp(dragX - w / 2f, 0f, W - w), y = clamp(dragY - h / 2f, 0f, DH - h);
+        int col = favorites.contains(dragId) ? C.HOT : C.MINT;
+        bevel(c, x, y, x + w, y + h, 16f, C.al(col, 90), C.lighten(col, 0.3f), 3f);
+        textC(c, cn, x + w / 2f, y + h * 0.62f, 34f, C.CREAM, Paint.Align.CENTER, true);
+    }
+
+    // ---- buttons
+    private void drawBtn(Canvas c, Btn b, long t) { drawBtn(c, b, t, false); }
+
+    private void drawBtn(Canvas c, Btn b, long t, boolean open) {
+        float l = b.r[0], tp = b.r[1], r = b.r[2], bt = b.r[3];
+        if (r - l < 2f) return;
+        if (b.empty) {
+            bevel(c, l, tp, r, bt, Math.min(18f, (bt - tp) * 0.12f), C.al(C.PANEL, 110), C.al(C.LINE, 170), 1.4f);
+            textC(c, "空", (l + r) / 2f, tp + (bt - tp) * 0.56f, 26f, C.al(C.DIM2, 220), Paint.Align.CENTER, true);
+            textM(c, "长按任意按钮可自定义", (l + r) / 2f, bt - 14f, 11.5f, C.al(C.DIM2, 210), Paint.Align.CENTER, false);
+            return;
+        }
+        boolean pressed = b.id.equals(pressedKey);
+        float cut = Math.min(18f, Math.min(r - l, bt - tp) * 0.12f);
+        int fill, stroke, textCol, valCol;
+        float sw;
+        boolean lit = b.state == ST_ON || b.state == ST_WARN;
+        int hot = b.state == ST_WARN ? C.HOT : C.MINT;
+        if (!b.available) {
+            fill = C.al(C.PANEL, 150); stroke = C.al(C.LINE, 190); textCol = C.DIM2; valCol = C.DIM2; sw = 1.4f;
+        } else if (lit) {
+            fill = C.al(C.lighten(hot, 0.52f), 232); stroke = C.lighten(hot, 0.25f); textCol = C.BG; valCol = C.al(C.BG, 215); sw = 2.6f;
+        } else if (b.state == ST_BUSY) {
+            boolean blink = ((int) (t / 380)) % 2 == 0;
+            fill = C.al(C.HOT, blink ? 62 : 28); stroke = C.HOT; textCol = C.CREAM; valCol = C.HOT; sw = 2.4f;
+        } else {
+            fill = pressed ? C.al(C.lighten(C.PANEL2, 0.12f), 255) : C.al(C.lighten(C.PANEL2, 0.06f), b.solid ? 255 : 215);
+            stroke = pressed ? C.lighten(C.MINT, 0.2f) : C.al(C.LINE2, 230);
+            textCol = C.CREAM; valCol = C.DIM; sw = pressed ? 2.6f : 1.8f;
+        }
+        if (lit && b.available) bevel(c, l - 3f, tp - 3f, r + 3f, bt + 3f, cut + 2f, 0, C.al(hot, 42), 5f);
+        if (b.primary && b.available && !lit) {
+            fill = pressed || open ? C.al(C.HOT, 70) : C.al(C.HOT, 28);
+            stroke = C.HOT; valCol = C.HOT; sw = 2.6f;
+        }
+        // hull danger tint — stronger for buttons close to the emblem
+        Snapshot s = snap;
+        if (s != null && s.hasHealth && s.powerOn() && s.health < 0.3f && mode(s) == MODE_SHIP) {
+            float prox = 1f - clamp01(Math.abs((l + r) / 2f - W / 2f) / (W / 2f));
+            float k = 0.25f + 0.45f * prox;
+            if (!lit) { fill = C.mix(fill, C.RED, k * 0.35f); stroke = C.mix(stroke, C.RED, k); }
+        }
+        bevel(c, l, tp, r, bt, cut, fill, stroke, sw);
+        line(c, l + cut + 6f, tp + 7f, l + cut + 24f, tp + 7f, C.al(stroke, 150), 1.5f);
+        line(c, r - cut - 6f, bt - 7f, r - cut - 24f, bt - 7f, C.al(stroke, 150), 1.5f);
+        if (pressed) rrS(c, l + 4f, tp + 4f, r - 4f, bt - 4f, cut * 0.6f, C.al(C.CREAM, 190), 2f);
+
+        float cx = (l + r) / 2f, w = r - l, h = bt - tp;
+        String val = b.available ? b.value : "不可用";
+        boolean hasVal = val != null && !val.isEmpty();
+        float ls = Math.min(w * 0.115f, Math.min(h * 0.30f, 40f));
+        if (b.square) ls = Math.min(w * 0.26f, Math.min(h * 0.30f, 38f));
+        float vs = Math.min(w * 0.085f, Math.min(h * 0.22f, 26f));
+        if (b.square) vs = Math.min(w * 0.19f, Math.min(h * 0.22f, 24f));
+        float enS = Math.min(w * 0.045f, 14f);
+        if (b.square) enS = Math.min(w * 0.10f, 13f);
+        float yLabel = hasVal ? tp + h * 0.44f : tp + h * 0.52f;
+        textC(c, fit(b.cn, ls, true, true, w - 20f), cx, yLabel, ls, textCol, Paint.Align.CENTER, true);
+        if (hasVal) {
+            textC(c, fit(val, vs, true, true, w - 20f), cx, tp + h * 0.70f, vs, valCol, Paint.Align.CENTER, true);
+        } else if (b.oneShot && !b.hold) {
+            chevrons(c, cx, tp + h * 0.68f, 1, 3, vs * 0.32f, C.al(valCol, 185), Math.max(2f, vs * 0.13f));
+        }
+        int enCol = lit ? C.al(C.BG, 170) : (b.primary && b.available ? C.al(C.HOT, 235) : C.al(C.DIM, 195));
+        textM(c, fit(Lang.tEn(b.en), enS, false, false, w - 18f), cx, bt - 12f, enS, enCol, Paint.Align.CENTER, false);
+
+        if (b.hold && b.progress > 0f) {
+            rr(c, l + 10f, bt - 26f, l + 10f + (w - 20f) * b.progress, bt - 18f, 3f, C.al(C.RED, 240));
+            rr(c, l + 10f, bt - 26f, r - 10f, bt - 18f, 3f, C.al(C.PANEL2, 120));
+        }
+    }
+
+    // --------------------------------------------------------------- states
+    private void updateStates(Snapshot s) {
+        boolean hasV = s != null && s.hasVehicle;
+        boolean hasP = hasV && s.hasPower;
+        // did the last explicit deploy / retract command actually move the wings?
+        if (xformCmdAt > 0 && now() - xformCmdAt > 2400L) {
+            if (xformCmdExplicit && xformTeleKnown()) {
+                if (xformTeleDeployed() != xformExpectDeployed) xformExplicitBroken = true;
+            }
+            xformCmdAt = 0;
+        }
+        for (Btn b : all) {
+            b.state = ST_NONE;
+            b.value = "";
+            switch (b.id) {
+                case "v_toggle_landing_system": {
+                    String g = hasV ? stripEnum(s.gear) : "";
+                    if ("DEPLOYED".equals(g)) { b.state = ST_WARN; b.value = "已放下"; }
+                    else if ("DEPLOYING".equals(g)) { b.state = ST_BUSY; b.value = "展开中"; }
+                    else if ("RETRACTING".equals(g)) { b.state = ST_BUSY; b.value = "收起中"; }
+                    else if ("RETRACTED".equals(g)) b.value = "已收起";
+                    else b.value = "—";
+                    break;
+                }
+                case "v_vtol_toggle": {
+                    String v = hasV ? stripEnum(s.vtol) : "";
+                    if ("DEPLOYED".equals(v)) { b.state = ST_ON; b.value = "已开启"; }
+                    else if ("DEPLOYING".equals(v)) { b.state = ST_BUSY; b.value = "展开中"; }
+                    else if ("RETRACTING".equals(v)) { b.state = ST_BUSY; b.value = "收起中"; }
+                    else if ("RETRACTED".equals(v)) b.value = "已关闭";
+                    else b.value = "—";
+                    break;
+                }
+                case "v_transform_cycle":
+                case "v_transform_deploy":
+                case "v_transform_retract": {
+                    String tr = hasV && s.hasTransform ? stripEnum(s.transform) : "";
+                    if (!tr.isEmpty() && !"UNSPECIFIED".equals(tr)) {
+                        if ("DEPLOYED".equals(tr)) { b.state = ST_ON; b.value = "已展开"; }
+                        else if ("DEPLOYING".equals(tr)) { b.state = ST_BUSY; b.value = "展开中"; }
+                        else if ("RETRACTING".equals(tr)) { b.state = ST_BUSY; b.value = "收起中"; }
+                        else b.value = "已收起";
+                        xformLocal = "DEPLOYED".equals(tr) || "DEPLOYING".equals(tr);
+                        xformAt = 0;
+                        break;
+                    }
+                    // The game does not report a transformation state for this ship: fall back to the
+                    // action list + the local state.
+                    if (avail != null && !availFor(b.id)) { b.value = "不支持"; break; }
+                    boolean busy = xformAt > 0 && (now() - xformAt) < 1600L;
+                    if (busy) { b.state = ST_BUSY; b.value = xformLocal ? "展开中" : "收起中"; }
+                    else { b.state = xformLocal ? ST_ON : ST_NONE; b.value = xformLocal ? "已展开" : "已收起"; }
+                    break;
+                }
+                case "v_operator_mode_cycle_forward":
+                case "v_operator_mode_cycle_back":
+                case "v_set_flight_mode":
+                case "v_set_guns_mode":
+                case "v_set_mining_mode":
+                case "v_set_salvage_mode":
+                case "v_set_scan_mode":
+                case "v_set_refuel_mode":
+                case "v_set_quantum_mode": {
+                    String om = s != null && s.hasActor && s.operatorMode != null && !s.operatorMode.isEmpty()
+                            ? Notif.opCn(s.operatorMode) : "";
+                    b.value = om.isEmpty() ? "—" : om;
+                    if (!om.isEmpty() && !"飞行".equals(om) && !"—".equals(om)) b.state = ST_ON;
+                    break;
+                }
+                case K_MINING:
+                case K_SALVAGE: {
+                    String raw = s != null && s.hasActor && s.operatorMode != null ? s.operatorMode : "";
+                    boolean mining = K_MINING.equals(b.id);
+                    boolean in = raw.contains(mining ? "MINING" : "SALVAGE");
+                    b.available = availFor(b.id);
+                    b.value = in ? Notif.opCn(raw) : "";
+                    b.state = in ? ST_ON : ST_NONE;
+                    break;
+                }
+                case K_TURRET: {
+                    int n = turretCount();
+                    b.available = n > 0;
+                    if (n <= 0) { b.value = "不可用"; b.state = ST_NONE; }
+                    else if (turretIdx >= n) { b.value = "退出炮塔"; b.state = ST_ON; }
+                    else { b.value = Lang.f("进入炮塔 {0}", turretIdx + 1); b.state = turretIdx > 0 ? ST_ON : ST_NONE; }
+                    break;
+                }
+                case "v_ifcs_vector_decoupling_toggle":
+                    if (hasV && s.hasSetting("ifcsCoupled")) {
+                        boolean on = s.settingOn("ifcsCoupled");
+                        b.state = on ? ST_ON : ST_NONE;
+                        b.value = on ? "耦合" : "解耦";
+                    } else b.value = "—";
+                    break;
+                case "v_ifcs_speed_limiter_toggle":
+                    if (hasV && s.hasSetting("ifcsSpeedLimiter")) {
+                        boolean on = s.settingOn("ifcsSpeedLimiter");
+                        b.state = on ? ST_ON : ST_NONE;
+                        b.value = on ? "限速中" : "关闭";
+                    } else b.value = "—";
+                    break;
+                case "v_toggle_qdrive_engagement": {
+                    if (hasV && s.hasQuantum) {
+                        String q = quantumCn(s.qState);
+                        b.value = q;
+                        if ("跃迁中".equals(q)) b.state = ST_ON;
+                        else if (!"关闭".equals(q) && !"就绪".equals(q) && !"—".equals(q)) b.state = ST_BUSY;
+                    } else b.value = "—";
+                    break;
+                }
+                case "v_power_toggle": setPower(b, hasP, hasP && s.pwPwr); break;
+                case "v_power_toggle_weapons": setPower(b, hasP, hasP && s.pwWpn); break;
+                case "v_power_toggle_thrusters": setPower(b, hasP, hasP && s.pwThr); break;
+                case "v_power_toggle_shields": setPower(b, hasP, hasP && s.pwShld); break;
+                case "v_power_toggle_lifesupport":
+                case "v_power_set_lifesupport_on":
+                case "v_power_set_lifesupport_off": setPower(b, hasP, hasP && s.pwLife); break;
+                case "v_power_toggle_coolers":
+                case "v_power_set_coolers_on":
+                case "v_power_set_coolers_off": setPower(b, hasP, hasP && s.pwCool); break;
+                case "v_open_all_doors": {
+                    String o = hasV && s.hasDoors ? stripEnum(s.doorOpen) : "";
+                    if ("OPENED".equals(o)) { b.state = ST_ON; b.value = "已打开"; } else b.value = hasV ? "打开" : "—";
+                    break;
+                }
+                case "v_close_all_doors": {
+                    String o = hasV && s.hasDoors ? stripEnum(s.doorOpen) : "";
+                    if ("CLOSED".equals(o)) { b.state = ST_ON; b.value = "已关闭"; } else b.value = hasV ? "关闭" : "—";
+                    break;
+                }
+                case "v_lock_all_doors": {
+                    String k = hasV && s.hasDoors ? stripEnum(s.doorLock) : "";
+                    if ("LOCKED".equals(k)) { b.state = ST_ON; b.value = "已上锁"; } else b.value = hasV ? "上锁" : "—";
+                    break;
+                }
+                case "v_unlock_all_doors": {
+                    String k = hasV && s.hasDoors ? stripEnum(s.doorLock) : "";
+                    if ("UNLOCKED".equals(k)) { b.state = ST_ON; b.value = "已解锁"; } else b.value = hasV ? "解锁" : "—";
+                    break;
+                }
+                case "v_lights":
+                    if (hasV && s.hasLights) { b.state = s.lightsOn ? ST_ON : ST_NONE; b.value = s.lightsOn ? "开" : "关"; }
+                    else b.value = "—";
+                    break;
+                case "v_light_amplification_toggle":
+                    if (hasV && s.hasSettings) { b.state = s.nightVision ? ST_ON : ST_NONE; b.value = s.nightVision ? "开" : "关"; }
+                    else b.value = "—";
+                    break;
+                case "v_flight_advanced_hud_toggle":
+                    if (hasV && s.hasSettings) { boolean on = advHudOn(s); b.state = on ? ST_ON : ST_NONE; b.value = on ? "开" : "关"; }
+                    else b.value = "—";
+                    break;
+                case "v_weapon_pip_toggle_lead_lag":
+                    if (hasV && s.hasWpnSettings) { b.state = s.wLagPips ? ST_ON : ST_NONE; b.value = s.wLagPips ? "滞后" : "提前"; }
+                    else b.value = "—";
+                    break;
+                case "v_weapon_pip_prec_line_toggle":
+                    if (hasV && s.hasWpnSettings) { b.state = s.wPrecision ? ST_ON : ST_NONE; b.value = s.wPrecision ? "开" : "关"; }
+                    else b.value = "—";
+                    break;
+                case "v_weapon_ui_scale_toggle":
+                    if (hasV && s.hasWpnSettings) { b.state = s.wMagnified ? ST_ON : ST_NONE; b.value = s.wMagnified ? "开" : "关"; }
+                    else b.value = "—";
+                    break;
+                case "v_weapon_staggered_fire_toggle":
+                    if (hasV && s.hasWpnSettings) { b.state = s.wStaggered ? ST_ON : ST_NONE; b.value = s.wStaggered ? "开" : "关"; }
+                    else b.value = "—";
+                    break;
+                case "v_weapon_pip_combination_type_toggle":
+                    if (hasV && s.hasWpnSettings) { b.state = s.wSinglePips ? ST_ON : ST_NONE; b.value = s.wSinglePips ? "单准星" : "分组"; }
+                    else b.value = "—";
+                    break;
+                case "v_weapon_pip_fade_toggle":
+                    if (hasV && s.hasWpnSettings) { b.state = s.wFadingPips ? ST_ON : ST_NONE; b.value = s.wFadingPips ? "开" : "关"; }
+                    else b.value = "—";
+                    break;
+                default:
+                    break;
+            }
+        }
+        // bottom-row specials
+        modeBtn.value = hasV ? Notif.masterCn(s.masterMode) : "—";
+        modeBtn.state = hasV && s.masterMode != null && s.masterMode.contains("SCM") ? ST_WARN : ST_NONE;
+    }
+
+    private void setPower(Btn b, boolean known, boolean on) {
+        if (!known) { b.value = "—"; return; }
+        b.state = on ? ST_ON : ST_NONE;
+        b.value = on ? "在线" : "离线";
+    }
+
+    private boolean advHudOn(Snapshot s) {
+        if (s == null) return false;
+        boolean scm = s.masterMode == null || s.masterMode.contains("SCM");
+        return scm ? s.advHudScm : s.advHudNav;
+    }
+
+    // --------------------------------------------------------------- panels
+    private void fillPanels(Snapshot s) {
+        panelL.clear();
+        panelR.clear();
+        boolean hasV = s != null && s.hasVehicle;
+        boolean hasP = hasV && s.hasPower;
+        boolean hasS = hasV && s.hasSettings;
+        boolean hasA = s != null && s.hasActor;
+
+        switch (page) {
+            case 0: {   // flight
+                panelL.title("飞行数据", "FLIGHT DATA");
+                boolean hasCm = hasV && (s.hasDecoy || s.hasNoise);
+                String cm = hasCm
+                        ? (s.hasDecoy ? String.valueOf(s.decoy) : "—") + " / " + (s.hasNoise ? String.valueOf(s.noise) : "—")
+                        : "— / —";
+                panelL.hero("诱饵 / 噪声弹", cm, "");
+                panelL.row("高度 ASL", hasV && s.hasAltitude ? num(s.altitude, 0) + " m" : "—", hasV ? C.CREAM : C.DIM);
+                panelL.row("雷达高度", hasV && s.hasRadarAlt ? num(s.radarAlt, 0) + " m" : "—", hasV ? C.CREAM : C.DIM);
+                panelL.row("垂直速度", hasV ? String.format(Locale.US, "%+.1f m/s", s.vsi) : "—", hasV ? C.CREAM : C.DIM);
+                panelL.row("航向", hasV ? String.format(Locale.US, "%03.0f°", s.heading) : "—", hasV ? C.CREAM : C.DIM);
+                panelL.row("大气密度", hasV ? num(s.atmDensity, 2) : "—", hasV ? C.CREAM : C.DIM);
+                panelL.row("状态", hasV ? (s.isLanded ? "已着陆" : "飞行中") : "—", hasV ? C.MINT : C.DIM);
+
+                panelR.title("动力与燃料", "POWER & FUEL");
+                panelR.row("G 当前", hasV && s.hasG ? num(s.gCurrent, 1) : "—", hasV ? C.CREAM : C.DIM);
+                panelR.row("G 峰值", hasV && s.hasG ? num(s.gMax, 1) : "—", hasV && s.hasG && s.gMax > 8f ? C.HOT : (hasV ? C.CREAM : C.DIM));
+                panelR.row("加力储备", hasV && s.hasBoost ? pct(s.boostReserves) : "—",
+                        hasV && s.hasBoost && s.boostCritical ? C.RED : (hasV ? C.CREAM : C.DIM));
+                panelR.row("推力输出", hasV && s.hasBoost ? pct(s.boostOutput) : "—", hasV ? C.CREAM : C.DIM);
+                panelR.row("氢燃料", hasV && s.hasHydrogen ? pct(s.hydrogenFuel) : "—", hasV ? C.CREAM : C.DIM);
+                panelR.row("量子燃料", hasV && s.hasQuantumFuel ? pct(s.quantumFuel) : "—", hasV ? C.CREAM : C.DIM);
+                panelR.row("主模式", hasV ? Notif.masterCn(s.masterMode) : "—", hasV ? C.MINT : C.DIM);
+                break;
+            }
+            case 1: {   // power
+                panelL.title("电源组件", "POWER");
+                String[] names = {"发电机", "武器", "推进", "护盾", "冷却器", "生命维持", "重力发生器", "传感器", "护盾发射器"};
+                boolean[] vals = hasP ? new boolean[]{s.pwPwr, s.pwWpn, s.pwThr, s.pwShld, s.pwCool, s.pwLife, s.pwGrav, s.pwRadr, s.pwEmit}
+                        : new boolean[9];
+                for (int i = 0; i < names.length; i++) {
+                    panelL.row(names[i], hasP ? (vals[i] ? "在线" : "离线") : "—", hasP ? (vals[i] ? C.MINT : C.DIM) : C.DIM2);
+                }
+                panelR.title("系统告警", "WARNINGS");
+                String[] keys = {"pwr", "wpn", "thr", "shld", "cool", "qdrv", "radr", "prox", "hit", "misl"};
+                String[] labels = {"电力", "武器", "推进", "护盾", "冷却", "量子引擎", "雷达", "接近", "被击中", "导弹"};
+                for (int i = 0; i < keys.length; i++) {
+                    String raw = hasV ? s.annEffective(keys[i]) : "";
+                    String st = stripEnum(raw);
+                    String cn = st.contains("MAJOR") ? "严重" : st.contains("MINOR") ? "轻微" : st.contains("NOMINAL") ? "正常" : st.equals("OFF") ? "关" : "—";
+                    int col = st.contains("MAJOR") ? C.RED : st.contains("MINOR") ? C.HOT : st.contains("NOMINAL") ? C.MINT : C.DIM2;
+                    panelR.row(labels[i], hasV ? cn : "—", hasV ? col : C.DIM2);
+                }
+                break;
+            }
+            case 2: {   // systems
+                panelL.title("舱门与灯光", "DOORS & LIGHTS");
+                String open = hasV && s.hasDoors ? stripEnum(s.doorOpen) : "";
+                String lock = hasV && s.hasDoors ? stripEnum(s.doorLock) : "";
+                panelL.row("舱门开合", hasV && s.hasDoors ? ("OPENED".equals(open) ? "已打开" : "已关闭") : "—",
+                        hasV && s.hasDoors ? ("OPENED".equals(open) ? C.HOT : C.MINT) : C.DIM2);
+                panelL.row("舱门锁", hasV && s.hasDoors ? ("LOCKED".equals(lock) ? "已上锁" : "未上锁") : "—",
+                        hasV && s.hasDoors ? ("LOCKED".equals(lock) ? C.MINT : C.HOT) : C.DIM2);
+                panelL.row("船灯", hasV && s.hasLights ? (s.lightsOn ? "开" : "关") : "—", hasV && s.hasLights && s.lightsOn ? C.MINT : C.DIM);
+                panelL.row("夜视", hasS ? (s.nightVision ? "开" : "关") : "—", hasS && s.nightVision ? C.MINT : C.DIM);
+                panelL.row("高级 HUD", hasS ? (advHudOn(s) ? "开" : "关") : "—", hasS && advHudOn(s) ? C.MINT : C.DIM);
+                panelL.row("停火区", hasA ? (s.armistice ? "是" : "否") : "—", hasA && s.armistice ? C.LIME : C.DIM);
+                panelL.row("位置", hasA && s.locName != null && !s.locName.isEmpty() ? s.locName : "—", hasA ? C.CREAM : C.DIM2);
+
+                panelR.title("量子引擎", "QUANTUM");
+                boolean hasQ = hasV && s.hasQuantum;
+                panelR.row("状态", hasQ ? quantumCn(s.qState) : "—", hasQ ? C.MINT : C.DIM2);
+                panelR.row("目的地", hasQ && s.qDest != null && !s.qDest.isEmpty() ? s.qDest : "—", hasQ ? C.CREAM : C.DIM2);
+                panelR.row("预计到达", hasQ && s.hasEta ? num(s.eta, 0) + " s" : "—", hasQ ? C.CREAM : C.DIM2);
+                panelR.row("蓄能", hasQ ? pct(s.spoolRatio) : "—", hasQ ? C.CREAM : C.DIM2);
+                panelR.row("校准", hasQ ? pct(s.calibRatio) : "—", hasQ ? C.CREAM : C.DIM2);
+                panelR.row("作业模式", hasA && s.operatorMode != null && !s.operatorMode.isEmpty() ? Notif.opCn(s.operatorMode) : "—", hasA ? C.MINT : C.DIM2);
+                panelR.row("驾驶员", hasA && s.playerName != null && !s.playerName.isEmpty() ? s.playerName : "—", hasA ? C.CREAM : C.DIM2);
+                break;
+            }
+            default: {  // combat
+                panelL.title("武器", "WEAPONS");
+                boolean hasW = hasV && s.hasWeapons;
+                panelL.row("就绪 / 总数", hasW ? s.wpnReady + " / " + s.wpnTotal : "—", hasW ? C.MINT : C.DIM2);
+                panelL.row("预设", hasV && s.wpnPreset != null && !s.wpnPreset.isEmpty() ? s.wpnPreset : "—", hasV ? C.CREAM : C.DIM2);
+                panelL.row("云台", hasV && s.hasWpnSettings ? (s.wGimbalsLocked ? "锁定" : "自由") : "—", hasV ? C.CREAM : C.DIM2);
+                panelL.row("预瞄", hasV && s.hasWpnSettings ? (s.wLagPips ? "滞后" : "提前") : "—", hasV ? C.CREAM : C.DIM2);
+                panelL.row("预判线", hasV && s.hasWpnSettings ? (s.wPrecision ? "开" : "关") : "—", hasV ? C.CREAM : C.DIM2);
+                panelL.row("准心放大", hasV && s.hasWpnSettings ? (s.wMagnified ? "开" : "关") : "—", hasV ? C.CREAM : C.DIM2);
+                panelL.row("交错开火", hasV && s.hasWpnSettings ? (s.wStaggered ? "开" : "关") : "—", hasV ? C.CREAM : C.DIM2);
+                panelL.row("准星组合", hasV && s.hasWpnSettings ? (s.wSinglePips ? "单准星" : "分组") : "—", hasV ? C.CREAM : C.DIM2);
+                panelL.row("准心淡出", hasV && s.hasWpnSettings ? (s.wFadingPips ? "开" : "关") : "—", hasV ? C.CREAM : C.DIM2);
+
+                panelR.title("战斗读数", "COMBAT");
+                panelR.row("护盾", hasV && s.hasShield ? pct(s.shieldLevel) : "—",
+                        hasV && s.hasShield ? (s.shieldBroken() ? C.RED : C.SKY) : C.DIM2);
+                panelR.row("船体", hasV && s.hasHealth ? pct(s.health) : "—",
+                        hasV && s.hasHealth ? (s.health < 0.3f ? C.RED : C.CREAM) : C.DIM2);
+                panelR.row("诱饵", hasV && s.hasDecoy ? String.valueOf(s.decoy) : "—", hasV ? C.CREAM : C.DIM2);
+                panelR.row("噪声弹", hasV && s.hasNoise ? String.valueOf(s.noise) : "—", hasV ? C.CREAM : C.DIM2);
+                String[] keys = {"prox", "hit", "misl"};
+                String[] labels = {"接近告警", "被击中", "导弹"};
+                for (int i = 0; i < keys.length; i++) {
+                    String st = hasV ? stripEnum(s.annRaw(keys[i])) : "";
+                    String cn = st.contains("MAJOR") ? "严重" : st.contains("MINOR") ? "轻微" : "正常";
+                    int col = st.contains("MAJOR") ? C.RED : st.contains("MINOR") ? C.HOT : C.DIM;
+                    panelR.row(labels[i], hasV ? cn : "—", hasV ? col : C.DIM2);
+                }
+                break;
+            }
+        }
+    }
+
+    // --------------------------------------------------------------- helpers
+    private static String num(float v, int dec) {
+        return String.format(Locale.US, "%." + dec + "f", v);
+    }
+    private static String pct(float v01) {
+        return Math.round(clamp01(v01) * 100f) + "%";
+    }
+    private static String stripEnum(String raw) {
+        if (raw == null) return "";
+        int i = raw.lastIndexOf("_STATE_");
+        if (i >= 0) return raw.substring(i + 7);
+        return raw;
+    }
+    private static String fmtHz(float hz) {
+        if (hz <= 0) return "0";
+        return hz >= 10 ? String.valueOf(Math.round(hz)) : String.format(Locale.US, "%.1f", hz);
+    }
+    private static String quantumCn(String st) {
+        if (st == null || st.isEmpty()) return "—";
+        switch (st.replace("QUANTUM_TRAVEL_STATE_", "")) {
+            case "OFF": return "关闭";
+            case "IDLE": return "就绪";
+            case "ALIGNING": return "校准中";
+            case "CALIBRATING": return "校准中";
+            case "TRAVELING": return "跃迁中";
+            case "COOLDOWN": return "冷却中";
+            case "SPOOLING": return "蓄能中";
+            default: return stripEnum(st);
+        }
+    }
+    private void haptic(int ms) {
+        try {
+            if (ms >= 20) performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+            else performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+        } catch (Exception ignored) {}
+    }
+
+    // ----------------------------------------------------------------- touch
+    private Hit findHit(float x, float y) {
+        for (int i = topHits.size() - 1; i >= 0; i--) if (topHits.get(i).has(x, y)) return topHits.get(i);
+        for (int i = hits.size() - 1; i >= 0; i--) if (hits.get(i).has(x, y)) return hits.get(i);
+        return null;
+    }
+
+    private Btn findBtn(String id) {
+        for (Btn b : all) if (b.id.equals(id)) return b;
+        for (Btn b : playerBtns) if (b.id.equals(id)) return b;
+        for (Btn b : emoteBtns) if (b.id.equals(id)) return b;
+        return null;
+    }
+
+    @Override
+    public boolean onTouchEvent(MotionEvent ev) {
+        float px = ev.getX() / scale, py = ev.getY() / scale;
+        if (custOpen) return onCustTouch(ev, px, py);
+        switch (ev.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN: {
+                lpFired = false;
+                holdBtn = null; holdFired = false;
+                Hit h = findHit(px, py);
+                pressedKey = h == null ? null : h.key;
+                downX = px; downY = py;
+                if (K_SETTINGS.equals(pressedKey) || K_NOTIF.equals(pressedKey)
+                        || (pressedKey != null && (pressedKey.startsWith("emote:") || pressedKey.startsWith("ndel:")))) {
+                    handler.postDelayed(longPress, pressedKey.startsWith("emote:") ? 420 : 650);
+                }
+                Btn b = pressedKey == null ? null : findBtn(pressedKey);
+                if (b != null && b.hold) { holdBtn = b; holdStart = now(); b.progress = 0f; }
+                else if (b != null && !b.empty && slotIndexOf(mode(snap), pressedKey) >= 0) {
+                    handler.postDelayed(longPress, 650);      // long-press a slot → button customiser
+                }
+                invalidate();
+                return true;
+            }
+            case MotionEvent.ACTION_MOVE: {
+                if (dragging) { dragX = px; dragY = py; invalidate(); return true; }
+                if (pressedKey != null && !lpFired && holdBtn == null) {
+                    Hit cur = findHit(px, py);
+                    if (cur == null || !cur.key.equals(pressedKey)) {
+                        pressedKey = null;
+                        handler.removeCallbacks(longPress);
+                        invalidate();
+                    }
+                }
+                return true;
+            }
+            case MotionEvent.ACTION_UP: {
+                handler.removeCallbacks(longPress);
+                if (dragging) {
+                    boolean over = inHealthDrop(px, py);
+                    String id = dragId;
+                    dragging = false; dragId = null; pressedKey = null;
+                    if (over && id != null) {
+                        if (favorites.contains(id)) {
+                            // a favourite dragged back onto the health box leaves the favourites
+                            favorites.remove(id);
+                            rebuildEmotes();
+                            rebuildHits();
+                            if (listener != null) listener.onFavoritesChanged(getFavorites());
+                            notify(Lang.f("已取消收藏表情：{0}", Lang.t(labelOf(id))), true);
+                        } else if (favorites.size() >= FAV_MAX) {
+                            notify(Lang.f("表情收藏已满 · 最多 {0} 个", FAV_MAX), false);
+                        } else {
+                            favorites.add(id);
+                            ppage = 0;
+                            rebuildEmotes();
+                            rebuildHits();
+                            if (listener != null) listener.onFavoritesChanged(getFavorites());
+                            notify(Lang.f("已收藏表情：{0}", Lang.t(labelOf(id))), true);
+                        }
+                    }
+                    invalidate();
+                    return true;
+                }
+                String k = pressedKey;
+                pressedKey = null;
+                if (holdBtn != null) {
+                    if (!holdFired) { holdBtn.progress = 0f; }
+                    holdBtn = null;
+                    invalidate();
+                    return true;
+                }
+                if (k != null && !lpFired && !K_SETTINGS.equals(k)) fire(k);
+                invalidate();
+                return true;
+            }
+            case MotionEvent.ACTION_CANCEL:
+                handler.removeCallbacks(longPress);
+                if (holdBtn != null) { holdBtn.progress = 0f; holdBtn = null; }
+                dragging = false; dragId = null; pressedKey = null;
+                invalidate();
+                return true;
+            default:
+                return super.onTouchEvent(ev);
+        }
+    }
+
+    private void fire(String k) {
+        if (K_LANG.equals(k)) { haptic(12); setLangOpen(!langOpen); return; }
+        if (K_LANG_CLOSE.equals(k)) { haptic(12); setLangOpen(false); return; }
+        if (k.startsWith("lang:")) {
+            haptic(12);
+            setLanguage(k.substring(5));
+            return;
+        }
+        if (K_LINK.equals(k)) { haptic(12); setOverlay(!overlay); return; }
+        if (K_CLOSE.equals(k)) { haptic(12); setOverlay(false); return; }
+        if (K_APPLY.equals(k)) {
+            haptic(20);
+            commitInput();
+            if (listener != null) listener.onLinkApply(linkHost, linkPass, linkToken);
+            setOverlay(false);
+            return;
+        }
+        if (k.startsWith("field:")) {
+            haptic(12);
+            String f = k.substring(6);
+            inputField = f;
+            inputText = "host".equals(f) ? linkHost : "passphrase".equals(f) ? linkPass : linkToken;
+            if (listener != null) listener.onInputRequested(f, inputText);
+            invalidate();
+            return;
+        }
+        if (K_NOTIF.equals(k)) {
+            // tap the bar / the expanded stack: expand everything, tap again to fold it back
+            haptic(12);
+            if (notifs.isEmpty()) return;
+            notifExpand = !notifExpand;
+            notifAnimAt = now();
+            rebuildHits(); invalidate();
+            return;
+        }
+        if (k.startsWith("ndel:")) {
+            haptic(12);
+            int i = Integer.parseInt(k.substring(5));
+            if (i >= 0 && i < notifs.size()) notifs.remove(i);
+            if (notifs.isEmpty()) notifExpand = false;
+            rebuildHits(); invalidate();
+            return;
+        }
+        if (K_SET_CLOSE.equals(k)) { haptic(12); setNotifSettings(false); return; }
+        if (k.startsWith("ntog:")) {
+            haptic(12);
+            String id = k.substring(5);
+            if (notifOn.contains(id)) notifOn.remove(id); else notifOn.add(id);
+            if (listener != null) listener.onNotifSettingsChanged(getNotifEnabled());
+            invalidate();
+            return;
+        }
+        if (K_PREV.equals(k)) {
+            haptic(12);
+            // edge pages are ignored: no cross-fade, no redraw
+            if (mode(snap) == MODE_PLAYER) setPlayerPage(ppage - 1);
+            else setPage(page - 1);
+            return;
+        }
+        if (K_NEXT.equals(k)) {
+            haptic(12);
+            if (mode(snap) == MODE_PLAYER) setPlayerPage(ppage + 1);
+            else setPage(page + 1);
+            return;
+        }
+        if (K_START.equals(k)) {
+            haptic(20);
+            bootStart = now();
+            if (listener != null) {
+                boolean fr = avail == null || avail.contains("v_flightready");
+                listener.onFireAction(fr ? "v_flightready" : "v_power_set_on");
+            }
+            rebuildHits();
+            invalidate();
+            return;
+        }
+        if (K_MODE.equals(k)) {
+            haptic(12);
+            Snapshot s = snap;
+            boolean scm = s != null && s.masterMode != null && s.masterMode.contains("SCM");
+            if (listener != null) listener.onFireAction(scm ? "v_master_mode_set_nav" : "v_master_mode_set_scm");
+            return;
+        }
+        if (K_TURRET.equals(k)) {
+            // one button: 1st turret → 2nd → 3rd → … → leave remote-turret control, then start over.
+            // Leaving a turret never leaves the seat.
+            haptic(12);
+            int n = turretCount();
+            if (n <= 0) { notify("这艘飞船没有可用的远程炮塔", false); return; }
+            if (listener == null) return;
+            String act = turretIdx + 1 <= n ? "v_enter_remote_turret_" + (turretIdx + 1) : null;
+            if (act == null) {
+                act = turretExitAction();
+                if (act == null) {
+                    // the game exposes no way to leave the turret from here — say so instead of ejecting
+                    notify("游戏未提供退出炮塔的动作", false);
+                    listener.onRefreshActions();
+                    return;
+                }
+                turretIdx = 0;
+            } else {
+                turretIdx++;
+            }
+            turretOpen = false;
+            updateStates(snap);
+            invalidate();
+            listener.onFireAction(act);
+            listener.onRefreshActions();
+            return;
+        }
+        if (k.startsWith("emote:")) k = k.substring(6);
+        Btn b = findBtn(k);
+        if (b == null || listener == null) return;
+        if (b.empty) return;
+        haptic(12);
+        if (!b.available) { notify(Lang.f("「{0}」当前不可用", Lang.t(b.cn)), false); return; }
+        if (K_MINING.equals(b.id) || K_SALVAGE.equals(b.id)) {
+            // each industrial key toggles its own mode: tap once to enter, tap again to return
+            // to the master mode's primary operator mode (combat → guns/turret, cruise → quantum)
+            boolean mining = K_MINING.equals(b.id);
+            String raw = snap != null && snap.hasActor && snap.operatorMode != null ? snap.operatorMode : "";
+            boolean active = raw.contains(mining ? "MINING" : "SALVAGE");
+            if (active) {
+                listener.onFireAction(masterReturnAction());
+                notify("已返回主模式", true);
+            } else {
+                listener.onFireAction(mining ? "v_set_mining_mode" : "v_set_salvage_mode");
+            }
+            return;
+        }
+        if ("v_transform_cycle".equals(b.id)) {
+            // Only command an explicit target state when telemetry tells us where the wings are; the
+            // explicit deploy / retract actions are ignored by some ships, so a command that does not
+            // move the wings switches the button back to the game's own cycle action.
+            boolean deployed = xformBelieved();
+            String act = "v_transform_cycle";
+            boolean explicit = false;
+            if (xformTeleKnown() && !xformExplicitBroken) {
+                String want = deployed ? "v_transform_retract" : "v_transform_deploy";
+                if (avail == null || avail.contains(want)) { act = want; explicit = true; }
+            }
+            xformLocal = !deployed;
+            xformAt = now();
+            xformCmdAt = xformAt;
+            xformCmdExplicit = explicit;
+            xformExpectDeployed = !deployed;
+            updateStates(snap);
+            invalidate();
+            listener.onFireAction(act);
+            return;
+        }
+        if ("v_transform_deploy".equals(b.id) || "v_transform_retract".equals(b.id)) {
+            xformLocal = "v_transform_deploy".equals(b.id);
+            xformAt = now();
+            updateStates(snap);
+            invalidate();
+        }
+        listener.onFireAction(b.id);
+    }
+
+    /**
+     * Leaving mining / salvage returns to the operator mode tied to the current master mode:
+     * combat (SCM) → guns / turret mode, cruise (NAV) → quantum navigation. Falls back to the
+     * flight mode when the primary action is not exposed by the ship.
+     */
+    private String masterReturnAction() {
+        Snapshot s = snap;
+        String m = s != null && s.masterMode != null ? s.masterMode : "";
+        String act;
+        if (m.contains("NAV")) act = "v_set_quantum_mode";
+        else if (m.contains("SCM")) act = "v_set_guns_mode";
+        else act = "v_set_flight_mode";
+        if (avail != null && !avail.contains(act)) {
+            if (avail.contains("v_set_flight_mode")) act = "v_set_flight_mode";
+            else if (m.contains("NAV") && avail.contains("v_set_guns_mode")) act = "v_set_guns_mode";
+            else if (!m.contains("NAV") && avail.contains("v_set_quantum_mode")) act = "v_set_quantum_mode";
+        }
+        return act;
+    }
+
+    /** True when telemetry reports a definite wing state (not UNSPECIFIED / missing). */
+    private boolean xformTeleKnown() {
+        Snapshot s = snap;
+        if (s == null || !s.hasTransform) return false;
+        String tr = stripEnum(s.transform);
+        return "DEPLOYED".equals(tr) || "DEPLOYING".equals(tr) || "RETRACTED".equals(tr) || "RETRACTING".equals(tr);
+    }
+
+    private boolean xformTeleDeployed() {
+        String tr = stripEnum(snap.transform);
+        return "DEPLOYED".equals(tr) || "DEPLOYING".equals(tr);
+    }
+
+    /** Wing state as far as we know it: telemetry first, the local belief otherwise. */
+    private boolean xformBelieved() {
+        if (xformTeleKnown()) return xformTeleDeployed();
+        return xformLocal;
+    }
+
+    /** Called from onDraw so the long-press progress bar animates. */
+    private void tickHold() {
+        if (holdBtn == null) return;
+        float p = clamp01((now() - holdStart) / (float) HOLD_MS);
+        holdBtn.progress = p;
+        if (p >= 1f && !holdFired) {
+            holdFired = true;
+            haptic(28);
+            if (listener != null) listener.onFireActionHold(holdBtn.id, (int) HOLD_MS);
+        }
+    }
+}

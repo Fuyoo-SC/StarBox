@@ -1,0 +1,457 @@
+package com.scmfd.app;
+
+import android.app.Activity;
+import android.content.SharedPreferences;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.Editable;
+import android.text.InputType;
+import android.text.TextWatcher;
+import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
+import android.view.WindowManager;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+
+/**
+ * 星盒 v9 — the phone cockpit for Star Citizen. Four ship pages of large buttons, a sliding notification
+ * stack, a hull / shield emblem in the centre, a speedometer at the bottom, an on-foot emote screen and a
+ * game-link panel whose passphrase / bridge address are typed straight into the panel itself.
+ */
+public class MainActivity extends Activity implements CockpitView.Listener, TelemetryClient.Listener {
+    private CockpitView view;
+    private TelemetryClient client;
+    private SoundFx fx;
+    private SharedPreferences prefs;
+    private EditText input;                 // invisible field that only carries the soft keyboard
+    private boolean inputInternal = false;
+    private String lastShipClass = "";
+    private int lastMode = -1;
+    private long lastActionFetch = 0;
+
+    // bridge auto-discovery: the PC address changes with the network (hotspot vs. shared Wi-Fi)
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private boolean scanning = false;
+    private long lastScanAt = 0;
+    /** Last discovered-but-unconfirmed bridge address and when it was offered, for notification throttling. */
+    private String offeredHost = "";
+    private long offeredAt = 0;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        prefs = getSharedPreferences("scmfd", MODE_PRIVATE);
+        fx = new SoundFx(this);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        if (Build.VERSION.SDK_INT >= 28) {
+            WindowManager.LayoutParams lp = getWindow().getAttributes();
+            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            getWindow().setAttributes(lp);
+        }
+
+        FrameLayout root = new FrameLayout(this);
+        view = new CockpitView(this);
+        view.setListener(this);
+        root.addView(view, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
+        // The keyboard carrier: a 1 px high, fully transparent EditText pinned to the bottom edge. The
+        // cockpit view draws the field itself and mirrors whatever is typed here.
+        input = new EditText(this);
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        input.setImeOptions(EditorInfo.IME_ACTION_DONE);
+        input.setSingleLine(true);
+        input.setBackgroundColor(0x00000000);
+        input.setTextColor(0x00000000);
+        input.setHintTextColor(0x00000000);
+        input.setCursorVisible(false);
+        input.setPadding(0, 0, 0, 0);
+        input.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void onTextChanged(CharSequence s, int a, int b, int c) {
+                if (!inputInternal) view.setInputText(s.toString());
+            }
+            @Override public void afterTextChanged(Editable e) {}
+        });
+        input.setOnEditorActionListener((v, actionId, event) -> {
+            boolean done = actionId == EditorInfo.IME_ACTION_DONE
+                    || (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER);
+            if (!done) return false;
+            view.commitInput();
+            hideKeyboard();
+            return true;
+        });
+        FrameLayout.LayoutParams ilp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, Math.max(1, dp(1)));
+        ilp.gravity = Gravity.BOTTOM | Gravity.START;
+        root.addView(input, ilp);
+        setContentView(root);
+
+        String host = prefs.getString("host", "192.168.137.1:8787");
+        String savedPass = prefs.getString("passphrase", "");
+        String savedToken = prefs.getString("token", "");
+        view.setHost(host);
+        view.setLinkValues(host, savedPass, savedToken);
+        view.setPassphraseSet(prefs.getBoolean("passphrase_set", false));
+        view.setPage(prefs.getInt("page", 0));
+        if (prefs.contains("notif_on")) {
+            Set<String> stored = prefs.getStringSet("notif_on", null);
+            view.setNotifEnabled(stored == null ? null : new HashSet<>(stored));
+        }
+        view.setFavorites(readFavorites());
+        Lang.set(prefs.getString("lang", "zh"));
+        view.setSlots(prefs.getString("slots_ship", null), prefs.getString("slots_player", null));
+
+        client = new TelemetryClient(host, this);
+        client.setToken(savedToken);
+        client.start();
+        refreshActions();
+        if (!savedPass.isEmpty()) {
+            // the bridge may have been restarted since this phone last saved its passphrase
+            client.setSession(savedPass, (ok, msg) -> {
+                prefs.edit().putBoolean("passphrase_set", ok).apply();
+                view.setPassphraseSet(ok);
+            });
+        }
+
+        if (!prefs.getBoolean("tip_shown_v16", false)) {
+            prefs.edit().putBoolean("tip_shown_v16", true).apply();
+            view.notify(Lang.t(savedToken.isEmpty()
+                    ? "首次使用：打开右上角「游戏连接」填入桥接控制台打印的 6 位配对码"
+                    : "长按任意按钮可自定义 · 左上角 L 可切换语言"), true);
+        }
+
+        // the saved bridge address may belong to another network (hotspot vs. Wi-Fi): look for the bridge
+        autoDiscover(true);
+    }
+
+    /**
+     * Probe the configured bridge address; when it does not answer, scan the local network and
+     * switch to the bridge that is found — automatically, but only after it proves it holds our
+     * pairing secret (HMAC challenge on /api/hello). A rogue device on the LAN can mimic
+     * /api/status, yet cannot answer that challenge, so it never receives the token or passphrase.
+     * Legacy six-digit codes are first traded for the bridge's long-lived device token (/api/pair).
+     */
+    private void autoDiscover(final boolean startup) {
+        if (scanning) return;
+        long now = System.currentTimeMillis();
+        if (!startup && now - lastScanAt < 6000) return;
+        lastScanAt = now;
+        scanning = true;
+        final String current = view.getHost();
+        final String token0 = view.getLinkToken() == null ? "" : view.getLinkToken().trim();
+        final String pass0 = view.getLinkPass() == null ? "" : view.getLinkPass().trim();
+        new Thread(() -> {
+            if (!current.isEmpty() && BridgeFinder.isBridge(current)) {
+                main.post(() -> scanning = false);
+                return;
+            }
+            BridgeFinder.find(current, hosts -> new Thread(() -> {
+                final String first = hosts.isEmpty() ? "" : hosts.get(0);
+                boolean verified = false;
+                String upgraded = null;
+                if (!first.isEmpty() && !first.equals(current)) {
+                    if (token0.isEmpty()) {
+                        // fresh install: there is no secret to leak yet, the address is all we need
+                        verified = pass0.isEmpty();
+                    } else if (token0.matches("\\d{6}")) {
+                        String t2 = BridgeFinder.pair(first, token0);
+                        if (t2 != null && BridgeFinder.proves(first, t2)) {
+                            verified = true;
+                            upgraded = t2;
+                        }
+                    } else {
+                        verified = BridgeFinder.proves(first, token0);
+                    }
+                }
+                final boolean ok = verified;
+                final String nt = upgraded;
+                main.post(() -> {
+                    scanning = false;
+                    if (first.isEmpty()) {
+                        if (startup) {
+                            view.notify(Lang.t("未找到桥接 · 请确认电脑已运行 start-mfd.bat 且与手机在同一 Wi-Fi"), false);
+                        }
+                        return;
+                    }
+                    if (first.equals(current)) return;
+                    if (!ok) {
+                        long nowMs = System.currentTimeMillis();
+                        if (first.equals(offeredHost) && nowMs - offeredAt < 60000) return;
+                        offeredHost = first;
+                        offeredAt = nowMs;
+                        view.notify(Lang.f("发现未认证的桥接 {0} · 未自动切换", first), false);
+                        return;
+                    }
+                    prefs.edit().putString("host", first).apply();
+                    if (nt != null) {
+                        prefs.edit().putString("token", nt).apply();
+                        client.setToken(nt);
+                    }
+                    view.setLinkValues(first, pass0, nt != null ? nt : token0);
+                    view.setHost(first);
+                    client.setHost(first);
+                    lastShipClass = "";
+                    lastMode = -1;
+                    refreshActions();
+                    view.notify(Lang.f("已自动找到桥接 {0}", first), true);
+                    if (!pass0.isEmpty()) {
+                        client.setSession(pass0, (ok2, msg) -> {
+                            prefs.edit().putBoolean("passphrase_set", ok2).apply();
+                            view.setPassphraseSet(ok2);
+                        });
+                    }
+                });
+            }, "sc-mfd-verify").start());
+        }, "sc-mfd-probe").start();
+    }
+
+    private int dp(float v) { return Math.round(v * getResources().getDisplayMetrics().density); }
+
+    private void hideKeyboard() {
+        InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+        if (imm != null) imm.hideSoftInputFromWindow(input.getWindowToken(), 0);
+        input.clearFocus();
+    }
+
+    private List<String> readFavorites() {
+        List<String> out = new ArrayList<>();
+        String raw = prefs.getString("fav_emotes", "");
+        if (raw == null || raw.isEmpty()) return out;
+        for (String s : raw.split(",")) {
+            String t = s.trim();
+            if (!t.isEmpty()) out.add(t);
+        }
+        return out;
+    }
+
+    private void saveFavorites(List<String> list) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < list.size(); i++) {
+            if (i > 0) sb.append(',');
+            sb.append(list.get(i));
+        }
+        prefs.edit().putString("fav_emotes", sb.toString()).apply();
+    }
+
+    /** Pull the triggerable-action list of whatever the player is currently flying / walking in. */
+    private void refreshActions() {
+        lastActionFetch = System.currentTimeMillis();
+        client.fetchActions((Set<String> names, boolean ok) -> {
+            if (ok) view.setAvailableActions(names);
+        });
+    }
+
+    // ----------------------------------------------------------- listener
+    @Override
+    public void onFireAction(String action) {
+        final String label = view.labelOf(action);
+        client.trigger(action, (ok, msg) ->
+                view.notify(ok ? Lang.f("{0} · 已执行", Lang.t(label))
+                        : Lang.f("{0} · 未执行", Lang.t(label)) + errSuffix(msg), ok));
+    }
+
+    @Override
+    public void onRefreshActions() {
+        refreshActions();
+    }
+
+    @Override
+    public void onFireActionHold(String action, int holdMs) {
+        final String label = view.labelOf(action);
+        client.trigger(action, holdMs, (ok, msg) ->
+                view.notify(ok ? Lang.f("{0} · 已长按执行", Lang.t(label))
+                        : Lang.f("{0} · 未执行", Lang.t(label)) + errSuffix(msg), ok));
+    }
+
+    /** "（原因）" suffix for a failed action, empty when the bridge gave no reason. */
+    private static String errSuffix(String msg) {
+        return msg == null || msg.isEmpty() ? "" : Lang.f("（{0}）", msg);
+    }
+
+    @Override
+    public void onPageChanged(int page) {
+        prefs.edit().putInt("page", page).apply();
+    }
+
+    @Override
+    public void onSettingsRequested() {
+        view.setOverlay(true);      // long-pressing the status capsule opens the game-link panel
+    }
+
+    @Override
+    public void onNotifSettingsChanged(Set<String> enabled) {
+        prefs.edit().putStringSet("notif_on", new HashSet<>(enabled)).apply();
+    }
+
+    @Override
+    public void onFavoritesChanged(List<String> favorites) {
+        saveFavorites(favorites);
+    }
+
+    @Override
+    public void onSlotsChanged(String shipCsv, String playerCsv) {
+        prefs.edit().putString("slots_ship", shipCsv).putString("slots_player", playerCsv).apply();
+    }
+
+    @Override
+    public void onLanguageChanged(String code) {
+        prefs.edit().putString("lang", code).apply();
+    }
+
+    @Override
+    public void onInputRequested(String field, String current) {
+        inputInternal = true;
+        input.setText(current == null ? "" : current);
+        input.setSelection(input.getText().length());
+        inputInternal = false;
+        input.requestFocus();
+        InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+        if (imm != null) imm.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT);
+    }
+
+    @Override
+    public void onLinkApply(String host, String passphrase, String token) {
+        hideKeyboard();
+        String h = host == null ? "" : host.trim();
+        h = h.replace("http://", "").replace("https://", "");
+        while (h.endsWith("/")) h = h.substring(0, h.length() - 1);
+        if (!h.isEmpty() && !h.equals(view.getHost())) {
+            prefs.edit().putString("host", h).apply();
+            view.setHost(h);
+            client.setHost(h);
+            lastShipClass = "";
+            lastMode = -1;
+            refreshActions();
+        }
+        final String pw = passphrase == null ? "" : passphrase.trim();
+        final String tk = token == null ? "" : token.trim();
+        final String target = h.isEmpty() ? view.getHost() : h;
+        if (tk.matches("\\d{6}")) {
+            // Trade the six-digit pairing code for the bridge's long-lived device token first.
+            new Thread(() -> {
+                String t2 = BridgeFinder.pair(target, tk);
+                main.post(() -> {
+                    if (t2 == null) {
+                        view.notify(Lang.t("配对码无效或桥接未响应"), false);
+                        return;
+                    }
+                    applyLink(target, pw, t2);
+                });
+            }, "sc-mfd-pair").start();
+            return;
+        }
+        applyLink(target, pw, tk);
+    }
+
+    /** Store the link credentials, hand them to the client and re-connect the game session. */
+    private void applyLink(final String h, final String pw, final String tk) {
+        prefs.edit().putString("passphrase", pw).putString("token", tk).apply();
+        view.setLinkValues(h, pw, tk);
+        client.setToken(tk);
+        client.setSession(pw, (ok, msg) -> {
+            boolean on = ok && !pw.isEmpty();
+            prefs.edit().putBoolean("passphrase_set", on).apply();
+            view.setPassphraseSet(on);
+            lastShipClass = "";
+            lastMode = -1;
+            refreshActions();
+            view.notify(ok ? Lang.t(pw.isEmpty() ? "已改回本机配置的口令" : "口令已保存 · 桥接已重新连接")
+                    : Lang.t("口令未生效") + errSuffix(msg), ok);
+        });
+    }
+
+    // ----------------------------------------------------------- telemetry
+    @Override
+    public void onSnapshot(Snapshot s) {
+        int mode = 0;
+        if (s != null && "live".equals(s.bridgeStatus)) {
+            if (s.hasVehicle) mode = 1;
+            else if (s.hasActor && !s.seated()) mode = 2;
+        }
+        view.setSnapshot(s);        // the view re-tints itself (and cross-fades) to the ship's brand
+        String cls = s == null ? "" : s.shipClass;
+        boolean changed = !cls.equals(lastShipClass) || mode != lastMode;
+        if (changed || System.currentTimeMillis() - lastActionFetch > 120000) {
+            lastShipClass = cls;
+            lastMode = mode;
+            refreshActions();
+        }
+    }
+
+    @Override
+    public void onDisconnected(String reason) {
+        Snapshot s = new Snapshot();
+        s.bridgeStatus = "none";
+        view.setSnapshot(s);
+        autoDiscover(false);      // the PC may have moved to another address
+    }
+
+    // ----------------------------------------------------------- window
+    private void hideSystemBars() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsController c = getWindow().getInsetsController();
+            if (c != null) {
+                c.hide(WindowInsets.Type.systemBars());
+                c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            }
+        }
+        getWindow().getDecorView().setSystemUiVisibility(
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                        | View.SYSTEM_UI_FLAG_FULLSCREEN
+                        | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                        | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                        | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                        | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) hideSystemBars();
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (view != null && view.isLangOpen()) {
+            view.setLangOpen(false);
+            return;
+        }
+        if (view != null && view.isCustomiserOpen()) {
+            view.setCustomiser(false, 0);
+            return;
+        }
+        if (view != null && view.isOverlayOpen()) {
+            view.setOverlay(false);
+            hideKeyboard();
+            return;
+        }
+        moveTaskToBack(true);
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (client != null) client.stop();
+        if (fx != null) fx.release();
+        super.onDestroy();
+    }
+
+    /** Every touch that lands anywhere in the cockpit gets the short sci-fi click. */
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent ev) {
+        if (ev.getActionMasked() == MotionEvent.ACTION_DOWN && fx != null) fx.play();
+        return super.dispatchTouchEvent(ev);
+    }
+}

@@ -1,0 +1,204 @@
+package com.scmfd.app;
+
+import java.util.Locale;
+
+/**
+ * Cockpit colour themes by ship manufacturer. The dashboard re-tints itself to match the brand of the
+ * ship currently being flown; the on-foot (player) screen uses its own sky-blue palette.
+ *
+ * Palette hues follow each manufacturer's official logo / livery identity and the pilot-supplied
+ * colour table (Crusader blue, Vanduul red, ARGO orange, Aegis cyan, MISC yellow). Dark backgrounds
+ * are tinted with the same hue so every brand keeps its own distinct cockpit mood.
+ */
+public final class Theme {
+    private Theme() {}
+
+    public static String current = "RSI";
+
+    /** One brand: key, display name, and its palette. */
+    private static final class Brand {
+        final String key, cn, en;
+        final int bg, panel, panel2, line, line2, accent, text, dim, dim2, hot;
+        Brand(String key, String cn, String en,
+              int bg, int panel, int panel2, int line, int line2,
+              int accent, int text, int dim, int dim2, int hot) {
+            this.key = key; this.cn = cn; this.en = en;
+            this.bg = bg; this.panel = panel; this.panel2 = panel2; this.line = line; this.line2 = line2;
+            this.accent = accent; this.text = text; this.dim = dim; this.dim2 = dim2; this.hot = hot;
+        }
+    }
+
+    private static final Brand[] BRANDS = {
+        // RSI — navy + periwinkle steel blue + amber (sampled from the live Galaxy cockpit MFD)
+        new Brand("RSI", "罗伯茨太空工业", "ROBERTS SPACE INDUSTRIES",
+                0xFF06101F, 0xFF0A1B33, 0xFF123059, 0xFF1B3B68, 0xFF3C72B5,
+                0xFF9FC8FF, 0xFFE6F0FF, 0xFF86A8D4, 0xFF3F6296, 0xFFFFB03A),
+        // Aegis Dynamics — deep teal + cyan (pilot colour table: Aegis = cyan)
+        new Brand("AEGS", "圣盾动力", "AEGIS DYNAMICS",
+                0xFF04151A, 0xFF08242C, 0xFF0C323D, 0xFF124957, 0xFF1D6C7C,
+                0xFF5FE8E0, 0xFFE4FAF8, 0xFF82BDBB, 0xFF3E7478, 0xFFFFC24D),
+        // Anvil Aerospace — military olive green + warm white
+        new Brand("ANVL", "铁砧航天", "ANVIL AEROSPACE",
+                0xFF08130D, 0xFF0F2418, 0xFF163222, 0xFF234A35, 0xFF366B4E,
+                0xFF9EDB87, 0xFFEAF5E4, 0xFF85AD7D, 0xFF456E4C, 0xFFFFC24D),
+        // Drake Interplanetary — soot black + rust orange (Drake liveries / yellow lettering)
+        new Brand("DRAK", "德雷克星际", "DRAKE INTERPLANETARY",
+                0xFF130B07, 0xFF23150D, 0xFF301D12, 0xFF4A2E1C, 0xFF7A4A2A,
+                0xFFFF9B5C, 0xFFF5E6D8, 0xFF9E8675, 0xFF5C4232, 0xFFFFC24D),
+        // Origin Jumpworks — black + white + gold (Origin signature colours)
+        new Brand("ORIG", "起源跳跃", "ORIGIN JUMPWORKS",
+                0xFF0E0E10, 0xFF1A1A1D, 0xFF232327, 0xFF3A3A3E, 0xFF6B6B72,
+                0xFFEDEDED, 0xFFFAF7EF, 0xFFA2A2A8, 0xFF5C5C64, 0xFFE8C36A),
+        // Crusader Industries — sky blue + white (logo #1772D5; pilot colour table: Crusader = blue)
+        new Brand("CRUS", "十字军工业", "CRUSADER INDUSTRIES",
+                0xFF051120, 0xFF0A223D, 0xFF102F54, 0xFF1B4772, 0xFF3470AD,
+                0xFF6FB6FF, 0xFFEEF6FF, 0xFF84A6C8, 0xFF45668F, 0xFFFFC15A),
+        // MISC — industrial charcoal + golden yellow (pilot colour table: MISC = yellow)
+        new Brand("MISC", "武藏工业", "MISC INDUSTRIAL",
+                0xFF141207, 0xFF221E0C, 0xFF2E2810, 0xFF473D1B, 0xFF776726,
+                0xFFFFE066, 0xFFFCF6DB, 0xFFB9AE7C, 0xFF6A6040, 0xFFFF9A3A),
+        // Consolidated Outland — frontier amber / gold
+        new Brand("CNOU", "联合外域", "CONSOLIDATED OUTLAND",
+                0xFF141007, 0xFF241D0C, 0xFF302712, 0xFF4A3D1C, 0xFF7A632E,
+                0xFFFFC857, 0xFFF7F0DC, 0xFFB5A67E, 0xFF6B5E42, 0xFFFF9A3A),
+        // Argo Astronautics — work orange + black (logo #C85520; pilot colour table: ARGO = orange)
+        new Brand("ARGO", "南船座宇航", "ARGO ASTRONAUTICS",
+                0xFF140C07, 0xFF24160C, 0xFF301D0F, 0xFF4C2F1A, 0xFF804C25,
+                0xFFFF9442, 0xFFF7E9DA, 0xFFB38F70, 0xFF6A4E34, 0xFFFFD24D),
+        // Banu Souli — violet + gold
+        new Brand("BANU", "巴努苏利", "BANU SOULI",
+                0xFF110B1A, 0xFF1E1430, 0xFF291B40, 0xFF3D2A5E, 0xFF64469A,
+                0xFFC9A8FF, 0xFFF2ECFF, 0xFF9C8CC0, 0xFF5A4A82, 0xFFE8B85A),
+        // Vanduul — blood red on black (pilot colour table: Vanduul = red)
+        new Brand("VNCL", "剜度", "VANDUUL",
+                0xFF130607, 0xFF230B0D, 0xFF311012, 0xFF4E1A1E, 0xFF7F2A30,
+                0xFFFF5A5A, 0xFFF9E6E6, 0xFFB88A8D, 0xFF6A4347, 0xFFFFA23A),
+        // Gatac Manufacture — Xi'an plum purple (logo #5E2368)
+        new Brand("GAMA", "加塔克制造", "GATAC MANUFACTURE",
+                0xFF120A18, 0xFF1E1026, 0xFF291635, 0xFF432454, 0xFF693B82,
+                0xFFD08CFF, 0xFFF4E8FF, 0xFFA68CB8, 0xFF624A72, 0xFFFFC24D),
+        // Aopoa (Xi'an) — lime green (logo #8EB82C)
+        new Brand("AOPOA", "奥波亚", "AOPOA",
+                0xFF0C1206, 0xFF161F0A, 0xFF1F2B0E, 0xFF334617, 0xFF4E6B23,
+                0xFFB6E855, 0xFFEEF7DC, 0xFF9CAF7A, 0xFF56663E, 0xFFFFC24D),
+        // Esperia — terracotta brick red (logo #B24535)
+        new Brand("ESPR", "埃斯佩里亚", "ESPERIA",
+                0xFF150B09, 0xFF231310, 0xFF301A15, 0xFF4E2A22, 0xFF7A4236,
+                0xFFFF8E73, 0xFFF8E9E3, 0xFFB9968D, 0xFF6D4A42, 0xFFFFC24D),
+        // Kruger Intergalactic — silver + white (updated logo: silver/white replaced red/yellow)
+        new Brand("KRIG", "克鲁格星际", "KRUGER INTERGALACTIC",
+                0xFF0D0F12, 0xFF171A1F, 0xFF21252C, 0xFF343A44, 0xFF596270,
+                0xFFE6EDF5, 0xFFF7FAFD, 0xFFA3ADBA, 0xFF5C6673, 0xFFFFC24D),
+        // Tumbril Land Systems — olive drab + amber
+        new Brand("TMBL", "坦布里尔", "TUMBRIL",
+                0xFF0D1009, 0xFF181D11, 0xFF212819, 0xFF343F25, 0xFF586B3D,
+                0xFFC3DC8E, 0xFFEFF5E2, 0xFF94A57C, 0xFF556248, 0xFFFFBE4A),
+        // Greycat Industrial — safety orange + steel grey (logo #FFA72B / #6E6F71)
+        new Brand("GREY", "灰猫工业", "GREYCAT INDUSTRIAL",
+                0xFF121110, 0xFF1F1D1A, 0xFF2B2824, 0xFF443F38, 0xFF6A6257,
+                0xFFFFA72B, 0xFFF8F2E8, 0xFFB8AC98, 0xFF6C6355, 0xFFFFD24D),
+        // Mirai — racing red + white on carbon grey (logo #EA1D25)
+        new Brand("MIRAI", "未来重工", "MIRAI",
+                0xFF0F0F12, 0xFF1A1A20, 0xFF24242C, 0xFF383843, 0xFF5E5E6E,
+                0xFFFF4D5A, 0xFFFBF3F4, 0xFFB0A6AA, 0xFF665B60, 0xFFFFD166),
+    };
+
+    public static String detect(String manufacturer, String className) {
+        String s = ((manufacturer == null ? "" : manufacturer) + " " + (className == null ? "" : className)).toLowerCase(Locale.US);
+        if (s.contains("rsi") || s.contains("roberts") || s.contains("罗伯茨")) return "RSI";
+        if (s.contains("aegs") || s.contains("aegis") || s.contains("圣盾")) return "AEGS";
+        if (s.contains("anvl") || s.contains("anvil") || s.contains("铁砧") || s.contains("安威尔")) return "ANVL";
+        if (s.contains("drak") || s.contains("drake") || s.contains("德雷克")) return "DRAK";
+        if (s.contains("orig") || s.contains("origin") || s.contains("起源")) return "ORIG";
+        if (s.contains("crus") || s.contains("十字军")) return "CRUS";
+        if (s.contains("misc") || s.contains("musashi") || s.contains("武藏")) return "MISC";
+        if (s.contains("cnou") || s.contains("consolidated") || s.contains("联合外域") || s.contains("外域")) return "CNOU";
+        if (s.contains("argo") || s.contains("阿尔戈") || s.contains("南船座")) return "ARGO";
+        if (s.contains("banu") || s.contains("巴努")) return "BANU";
+        if (s.contains("vncl") || s.contains("vanduul") || s.contains("范杜尔") || s.contains("剜度")) return "VNCL";
+        if (s.contains("gama") || s.contains("gatac") || s.contains("加塔克")) return "GAMA";
+        if (s.contains("aopoa") || s.contains("xi'an") || s.contains("xian") || s.contains("奥波亚") || s.contains("希安")) return "AOPOA";
+        if (s.contains("espr") || s.contains("esperia") || s.contains("埃斯佩里亚")) return "ESPR";
+        if (s.contains("krig") || s.contains("kruger") || s.contains("克鲁格")) return "KRIG";
+        if (s.contains("tmbl") || s.contains("tumbril") || s.contains("坦布里尔")) return "TMBL";
+        if (s.contains("grey") || s.contains("灰猫")) return "GREY";
+        if (s.contains("mirai") || s.contains("未来")) return "MIRAI";
+        return "RSI";
+    }
+
+    private static Brand brand(String key) {
+        for (Brand b : BRANDS) if (b.key.equals(key)) return b;
+        return BRANDS[0];
+    }
+
+    /** Apply the cockpit palette for a manufacturer. Returns true when the theme changed. */
+    public static boolean apply(String manufacturer, String className) {
+        String k = detect(manufacturer, className);
+        boolean changed = !k.equals(current);
+        current = k;
+        Brand b = brand(k);
+        set(b.bg, b.panel, b.panel2, b.line, b.line2, b.accent, b.text, b.dim, b.dim2, b.hot);
+        return changed;
+    }
+
+    /** On-foot palette: sky blue on a dark background (used by the player / emote screen). */
+    public static boolean applyPlayer() {
+        boolean changed = !"PLAYER".equals(current);
+        current = "PLAYER";
+        set(0xFF04121C, 0xFF07202E, 0xFF0B2E40, 0xFF124359, 0xFF1F6C8C,
+                0xFF7FD8FF, 0xFFE8F8FF, 0xFF7FB2C8, 0xFF3E6C80, 0xFFFFC24D);
+        return changed;
+    }
+
+    private static void set(int bg, int panel, int panel2, int line, int line2,
+                            int accent, int text, int dim, int dim2, int hot) {
+        // Backgrounds stay deep, but never black: every brand gets a visible tinted backdrop and a
+        // lighter, more uniform UI layer (panels / buttons / lines / secondary text).
+        C.BG = lift(bg, 52);
+        C.PANEL = lift(panel, 70);
+        C.PANEL2 = lift(panel2, 98);
+        C.LINE = lift(line, 128);
+        C.LINE2 = lift(line2, 168);
+        C.MINT = accent; C.CREAM = text; C.DIM = lift(dim, 150); C.DIM2 = lift(dim2, 138);
+        C.SKY = mix(accent, 0xFF9FD8FF, 0.35f);
+        C.BLUE = mix(accent, 0xFF6C9BFF, 0.45f);
+        C.VIOLET = mix(accent, 0xFFB79BFF, 0.4f);
+        C.PINK = mix(accent, 0xFFFF8FC7, 0.4f);
+        C.AMBER = hot;
+        C.HOT = hot;
+        C.ORANGE = mix(hot, 0xFFFF7A35, 0.45f);
+        C.RED = 0xFFFF6B6B;
+        C.LIME = 0xFF9FE6A8;
+        C.YELLOW = mix(hot, 0xFFFFE066, 0.5f);
+        C.PALETTE = new int[]{C.MINT, C.CREAM, C.SKY, hot, C.ORANGE, C.RED, C.YELLOW, C.LIME, C.VIOLET, C.PINK, 0xFFFFFFFF};
+    }
+
+    /** Raise a colour so its brightest channel is at least {@code floor} — keeps the hue, kills black. */
+    private static int lift(int c, int floor) {
+        int r = (c >> 16) & 0xFF, g = (c >> 8) & 0xFF, b = c & 0xFF;
+        int mx = Math.max(r, Math.max(g, b));
+        if (mx >= floor) return 0xFF000000 | (r << 16) | (g << 8) | b;
+        float k = floor / (float) Math.max(1, mx);
+        r = Math.min(255, Math.round(r * k));
+        g = Math.min(255, Math.round(g * k));
+        b = Math.min(255, Math.round(b * k));
+        return 0xFF000000 | (r << 16) | (g << 8) | b;
+    }
+
+    private static int mix(int a, int b, float t) {
+        int r = (int) (((a >> 16) & 0xFF) * (1 - t) + ((b >> 16) & 0xFF) * t);
+        int g = (int) (((a >> 8) & 0xFF) * (1 - t) + ((b >> 8) & 0xFF) * t);
+        int bl = (int) ((a & 0xFF) * (1 - t) + (b & 0xFF) * t);
+        return 0xFF000000 | (Math.min(255, r) << 16) | (Math.min(255, g) << 8) | Math.min(255, bl);
+    }
+
+    public static String label() {
+        if ("PLAYER".equals(current)) return "步行模式配色";
+        Brand b = brand(current);
+        return b.cn + " · " + b.en;
+    }
+
+    public static String brandCn() { return brand(current).cn; }
+
+    public static String brandEn() { return brand(current).en; }
+}
