@@ -24,12 +24,6 @@
 <canvas id="cockpit" aria-label="星盒 StarBox 驾驶舱" tabindex="0"></canvas>
 <div id="rotateHint"><svg viewBox="0 0 24 24"><rect x="7" y="3" width="10" height="18" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M2 10a10 10 0 0 1 5-5M22 14a10 10 0 0 1-5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><span>请横屏使用</span></div>
 
-<!-- 悬浮控制（仅浏览器里显示：全屏 / 安装） -->
-<div id="floatCtl">
-  <button id="btnFullscreen" type="button" title="全屏显示">⛶ 全屏</button>
-  <button id="btnInstall" type="button" hidden>安装到桌面</button>
-</div>
-
 <!-- 配对 / 连接弹窗 -->
 <div class="modal-mask" id="linkModal" hidden>
   <div class="modal-card" role="dialog" aria-modal="true">
@@ -44,6 +38,7 @@
     <p class="modal-err" id="linkErr" hidden></p>
     <div class="modal-btns">
       <button class="modal-btn ghost" id="linkCancel" type="button">取消</button>
+      <button class="modal-btn ghost" id="linkInstall" type="button">全屏/安装指引</button>
       <button class="modal-btn ghost" id="linkCheckUpdate" type="button">检测新版本</button>
       <button class="modal-btn primary" id="linkOk" type="button">连接并保存</button>
     </div>
@@ -56,6 +51,7 @@
     <div class="modal-title" id="installTitle">全屏与桌面图标</div>
     <div class="modal-desc" id="installBody"></div>
     <div class="modal-btns">
+      <button class="modal-btn ghost" id="installFullscreen" type="button" hidden>进入全屏</button>
       <button class="modal-btn primary" id="installClose" type="button">知道了</button>
     </div>
   </div>

@@ -1711,6 +1711,7 @@ function drawCustSlotLayer(s, t) {
 function resizeCanvas() {
   const cssW = window.innerWidth, cssH = window.innerHeight;
   const dpr = Math.min(2.5, window.devicePixelRatio || 1);
+  S.dpr = dpr;
   const pw = Math.max(1, Math.round(cssW * dpr)), ph = Math.max(1, Math.round(cssH * dpr));
   if (canvas.width !== pw || canvas.height !== ph) { canvas.width = pw; canvas.height = ph; }
   const probe = $('safeProbe'), cs = getComputedStyle(probe);
@@ -1949,6 +1950,7 @@ function setCustomizerFromSlot(hit) {
 function onPointerDown(ev) {
   if (ev.button !== undefined && ev.button !== 0 && ev.pointerType === 'mouse') return;
   ev.preventDefault();
+  keepAwake();
   try { canvas.setPointerCapture(ev.pointerId); } catch (_) {}
   const p = vxy(ev), hit = hitAt(p.x, p.y);
   S.down = { x: p.x, y: p.y, ox: p.x, oy: p.y, hit, moved: false, scroll: null };
@@ -2033,11 +2035,13 @@ function openInstallHelp() {
     body = '推荐用 Safari 打开本页：\n1. 点底部（或地址栏）的「分享」\n2. 选择「添加到主屏幕」\n3. iOS 26 请保持「作为网页 App 打开」开启（旧版显示为「打开为 Web App」）\n4. 点「添加」，从主屏幕图标启动即无地址栏、全屏沉浸。\n\niOS 16.4 及以上，Chrome / Edge / Firefox 的分享菜单也能「添加到主屏幕」并以独立窗口运行；体验最稳的仍是 Safari。网页无法锁定横屏，请横握设备。';
   } else if (isAndroid) {
     title = 'Android 全屏使用';
-    body = '推荐使用 Chrome 或三星浏览器：\n菜单 →「安装应用 / 添加到主屏幕」，安装后从桌面图标启动即无地址栏。\n\n如果使用 Edge 等浏览器仍显示地址栏：\n点右下角「⛶ 全屏」按钮进入全屏（隐藏地址栏）；也可以换用 Chrome 安装为应用。\n\n横屏后应用会自动铺满屏幕。';
+    body = '推荐使用 Chrome 或三星浏览器：\n菜单 →「安装应用 / 添加到主屏幕」，安装后从桌面图标启动即无地址栏。\n\n如果使用 Edge 等浏览器仍显示地址栏：\n点本弹窗里的「进入全屏」隐藏地址栏；也可以换用 Chrome 安装为应用。\n\n横屏后应用会自动铺满屏幕。';
   } else {
-    body = '点击右下角「⛶ 全屏」进入全屏；在手机浏览器中可「添加到主屏幕 / 安装应用」，从桌面图标启动即可隐藏地址栏。';
+    body = '点击本弹窗里的「进入全屏」进入全屏；在手机浏览器中可「添加到主屏幕 / 安装应用」，从桌面图标启动即可隐藏地址栏。';
   }
   if (isStandalone) body = '已从主屏幕 / 独立窗口运行，当前已是全屏沉浸模式。';
+  const canFs = !isStandalone && !isIOS && !!(document.documentElement.requestFullscreen || document.documentElement.webkitRequestFullscreen);
+  $('installFullscreen').hidden = !canFs;
   $('installTitle').textContent = title; $('installBody').textContent = body; $('installModal').hidden = false;
 }
 function toggleFullscreen() {
@@ -2051,7 +2055,17 @@ function toggleFullscreen() {
     req.call(el).then(() => { try { if (screen.orientation && screen.orientation.lock) screen.orientation.lock('landscape').catch(() => {}); } catch (_) {} }).catch(() => openInstallHelp());
   } else openInstallHelp();
 }
-let deferredPrompt = null;
+let wakeLock = null;
+function keepAwake() {
+  try {
+    if ('wakeLock' in navigator && !wakeLock && document.visibilityState === 'visible') {
+      navigator.wakeLock.request('screen').then(l => {
+        wakeLock = l;
+        try { l.addEventListener('release', () => { wakeLock = null; }); } catch (_) {}
+      }).catch(() => {});
+    }
+  } catch (_) {}
+}
 function init() {
   restoreLink();
   refreshActions(true);
@@ -2060,6 +2074,7 @@ function init() {
   S._demo = demoSnapshot();
   resizeCanvas();
   applyCurrentTheme(true);
+  keepAwake();
   window.addEventListener('resize', resizeCanvas);
   window.addEventListener('orientationchange', () => setTimeout(resizeCanvas, 200));
   if (window.visualViewport) window.visualViewport.addEventListener('resize', resizeCanvas);
@@ -2083,8 +2098,10 @@ function init() {
     notify(T('正在连接桥接…'), true);
   };
   $('linkCheckUpdate').onclick = () => { $('linkModal').hidden = true; checkUpdate(true); };
+  $('linkInstall').onclick = () => { $('linkModal').hidden = true; openInstallHelp(); };
   $('inToken').addEventListener('keydown', e => { if (e.key === 'Enter') $('linkOk').click(); });
   $('installClose').onclick = () => { $('installModal').hidden = true; };
+  $('installFullscreen').onclick = () => { $('installModal').hidden = true; toggleFullscreen(); };
   $('installModal').onclick = e => { if (e.target === $('installModal')) $('installModal').hidden = true; };
   $('updateYes').onclick = () => {
     const info = S.updateInfo; $('updateModal').hidden = true;
@@ -2097,10 +2114,8 @@ function init() {
     window.open(u, '_blank', 'noopener');
   };
   $('updateNo').onclick = () => { if (S.updateInfo) localStorage.setItem('update_skip_version', S.updateInfo.version); $('updateModal').hidden = true; };
-  $('btnFullscreen').onclick = toggleFullscreen;
-  $('btnInstall').onclick = openInstallHelp;
-  window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); deferredPrompt = e; $('btnInstall').hidden = false; });
-  window.addEventListener('appinstalled', () => { deferredPrompt = null; $('btnInstall').hidden = true; notify(T('已安装到桌面'), true); });
+  window.addEventListener('appinstalled', () => { notify(T('已安装到桌面'), true); });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { keepAwake(); resizeCanvas(); } });
   if (HARMONY) document.body.classList.add('harmony');
   if (window.matchMedia('(display-mode: standalone)').matches || navigator.standalone) document.body.classList.add('standalone');
   // service worker + manifest head already static
