@@ -149,10 +149,12 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
             view.setNotifEnabled(stored == null ? null : new HashSet<>(stored));
         }
         view.setFavorites(readFavorites());
+        view.setEmoteOrder(prefs.getString("emote_order", null));
         Lang.set(prefs.getString("lang", "zh"));
         view.setSlots(prefs.getString("slots_ship", null), prefs.getString("slots_player", null));
         view.setCatalogOrder(prefs.getString("catalog_order", null));
         view.setVitalSlots(prefs.getString("slots_vitals", null));
+        view.setThemeChoice(prefs.getBoolean("theme_follow", true), prefs.getString("theme_key", "RSI"));
 
         client = new TelemetryClient(host, this);
         client.setToken(savedToken);
@@ -433,8 +435,19 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
     }
 
     @Override
+    public void onEmoteOrderChanged(String csv) {
+        prefs.edit().putString("emote_order", csv).apply();
+    }
+
+    @Override
     public void onLanguageChanged(String code) {
         prefs.edit().putString("lang", code).apply();
+    }
+
+    @Override
+    public void onThemeChanged(boolean followShip, String key) {
+        prefs.edit().putBoolean("theme_follow", followShip)
+                .putString("theme_key", key == null ? "RSI" : key).apply();
     }
 
 
@@ -596,6 +609,10 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
         }
         if (view != null && view.isLangOpen()) {
             view.setLangOpen(false);
+            return;
+        }
+        if (view != null && view.isThemeOpen()) {
+            view.setThemeOpen(false);
             return;
         }
         if (view != null && view.isCustomiserOpen()) {

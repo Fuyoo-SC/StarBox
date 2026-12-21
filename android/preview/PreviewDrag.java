@@ -24,10 +24,24 @@ import javax.imageio.ImageIO;
 public class PreviewDrag {
     private static int pass = 0, fail = 0;
 
+    @SuppressWarnings("unchecked")
     public static void run(int w, int h, String dir) throws Exception {
         CockpitView v = newView(w, h);
-        float[] hr = (float[]) get(v, "healthR");
-        float hx = (hr[0] + hr[2]) / 2f, hy = (hr[1] + hr[3]) / 2f;
+        float[][] pb = (float[][]) get(v, "playerBtnR");
+        float hx = (pb[1][0] + pb[1][2]) / 2f, hy = (pb[1][1] + pb[1][3]) / 2f;
+
+        // --- v16.9.5 on-foot layout: three bottom custom keys, 8 emote side buttons per page
+        String[] defSlots = (String[]) get(v, "playerSlots");
+        check("player defaults: flashlight / mobiglas / inventory",
+                Arrays.equals(defSlots, new String[]{"toggle_flashlight", "mobiglas", "pc_pit_inventory"}));
+        check("page 0 shows 8 emote buttons", emoteBtns(v).size() == 8);
+        List<Object> eb0 = emoteBtns(v);
+        float[] left0 = rectOf(eb0.get(0)), left3 = rectOf(eb0.get(3));
+        float[] right4 = rectOf(eb0.get(4)), right7 = rectOf(eb0.get(7));
+        check("left column 1-4 stacks top-down, right column 5-8 mirrors it",
+                left0[1] < left3[1] && right4[1] < right7[1]
+                        && Math.abs(left0[1] - right4[1]) < 0.5f && Math.abs(left3[1] - right7[1]) < 0.5f
+                        && left0[2] < w / 2f && right4[0] > w / 2f);
 
         // --- screenshots: guidance while held, hovered add, hovered remove, list full
         v.setFavorites(new ArrayList<>(Arrays.asList("emote_wave", "emote_salute", "emote_dance")));
@@ -35,114 +49,125 @@ public class PreviewDrag {
         dragShot(v, w, h, new File(dir, "drag-add-hover.png"), firstEmote(v, false), hx, hy);
         dragShot(v, w, h, new File(dir, "drag-remove-hover.png"), "emote_wave", hx, hy);
         v.setFavorites(new ArrayList<>(Arrays.asList("emote_agree", "emote_angry", "emote_atease", "emote_attention",
-                "emote_blah", "emote_bored", "emote_bow", "emote_burp", "emote_cheer", "emote_chicken")));
+                "emote_blah", "emote_bored", "emote_bow", "emote_burp")));
         v.setPlayerPage(1);
         Thread.sleep(260);
         dragShot(v, w, h, new File(dir, "drag-full-hover.png"), firstEmote(v, false), hx, hy);
         v.setFavorites(new ArrayList<>());
+        v.setPlayerPage(0);
 
-        // 1. drag a non-favourite onto the health box -> added
+        // 1. drag a non-favourite onto the centre bottom key -> added to favourites (page 0)
         String id = firstEmote(v, false);
         drag(v, id, hx, hy);
-        check("drag non-favourite onto health -> added", v.getFavorites().equals(Arrays.asList(id)));
+        check("drag non-favourite onto centre key -> added", v.getFavorites().equals(Arrays.asList(id)));
         check("added -> notification", lastNotif(v).contains("已收藏表情"));
+        check("favourite lands in slot 1 on the favourites page",
+                id.equals(emoteIdAt(v, 0)) && Integer.valueOf(0).equals(get(v, "ppage")));
 
-        // 2. same emote (now a favourite) dragged onto the box again -> removed
+        // 2. same emote (now a favourite) dragged onto the centre key again -> removed
         drag(v, id, hx, hy);
-        check("drag favourite onto health -> removed", v.getFavorites().isEmpty());
+        check("drag favourite onto centre key -> removed", v.getFavorites().isEmpty());
         check("removed -> notification", lastNotif(v).contains("已取消收藏表情"));
 
-        // 3. drop away from the box -> nothing changes
+        // 3. drop away from the centre key and away from any emote -> nothing changes
         drag(v, firstEmote(v, false), hx, hy - 280f);
-        check("drop outside the health box is ignored", v.getFavorites().isEmpty());
+        check("drop outside the centre key is ignored", v.getFavorites().isEmpty());
 
-        // 4. cap: 10 favourites is the maximum; >10 loaded from prefs is clamped; an 11th is refused
+        // 4. cap: 8 favourites is the maximum; >8 loaded from prefs is clamped; a 9th is refused
         v.setFavorites(new ArrayList<>(Arrays.asList("emote_agree", "emote_angry", "emote_atease", "emote_attention",
-                "emote_blah", "emote_bored", "emote_bow", "emote_burp", "emote_cheer", "emote_chicken",
-                "emote_clap", "emote_come")));
-        check("setFavorites clamps to 10", v.getFavorites().size() == 10);
+                "emote_blah", "emote_bored", "emote_bow", "emote_burp", "emote_cheer", "emote_chicken")));
+        check("setFavorites clamps to 8", v.getFavorites().size() == 8);
         v.setPlayerPage(1);
         String extra = firstEmote(v, false);
         drag(v, extra, hx, hy);
-        check("11th favourite refused", v.getFavorites().size() == 10 && !v.getFavorites().contains(extra));
+        check("9th favourite refused", v.getFavorites().size() == 8 && !v.getFavorites().contains(extra));
         check("full -> warning notification", lastNotif(v).contains("表情收藏已满"));
 
-        // 5. from the full list a favourite can still be removed, freeing a slot for the 11th
+        // 5. from the full list a favourite can still be removed, freeing a slot for the 9th
         v.setPlayerPage(0);
         drag(v, "emote_agree", hx, hy);
-        check("remove works while full", v.getFavorites().size() == 9 && !v.getFavorites().contains("emote_agree"));
-        drag(v, firstEmote(v, false), hx, hy);
-        check("freed slot accepts a new favourite", v.getFavorites().size() == 10);
+        check("remove works while full", v.getFavorites().size() == 7 && !v.getFavorites().contains("emote_agree"));
+        String fill = firstEmote(v, false);
+        drag(v, fill, hx, hy);
+        check("freed slot accepts a new favourite", v.getFavorites().size() == 8);
 
-        // 6. holding an emote enters drag mode (health value replaced by the drop hint) until cancel
-        float[] r = emoteRect(v, "emote_agree");
+        // 6. holding an emote enters drag mode until cancel; the held emote is darkened
+        float[] r = emoteRect(v, "emote_angry");
         touch(v, MotionEvent.ACTION_DOWN, (r[0] + r[2]) / 2f, (r[1] + r[3]) / 2f);
-        check("press starts drag", Boolean.TRUE.equals(get(v, "dragging")) && get(v, "dragId") != null);
-        touch(v, MotionEvent.ACTION_CANCEL, (r[0] + r[2]) / 2f, (r[1] + r[3]) / 2f);
-        check("cancel ends drag", !Boolean.TRUE.equals(get(v, "dragging")) && get(v, "dragId") == null);
+        check("press starts drag", Boolean.TRUE.equals(get(v, "dragging")) && "emote_angry".equals(get(v, "dragId")));
+        touch(v, MotionEvent.ACTION_MOVE, hx, hy - 280f);
+        shot(v, w, h, new File(dir, "drag-ghost-dim.png"));
+        touch(v, MotionEvent.ACTION_CANCEL, hx, hy - 280f);
+        check("cancel ends drag", !Boolean.TRUE.equals(get(v, "dragging")) && get(v, "dragId") == null
+                && get(v, "dragHoverEmote") == null && !Boolean.TRUE.equals(get(v, "dragOver")));
 
-        // --- v16.8.0 vitals board: any two locations swap, the drop target is outlined while hovering
-        // board positions follow VITAL_INFO: 0 heart, 1 oxygen, 2 bodytemp, 3 gravity, 4 pressure, 5 intox
-        // locations: 0..8 = board position, 9 = left card, 10 = right card
-        v.setVitalsOpen(true);
-        String[] board = (String[]) get(v, "boardSlot");
-        String[] cards = (String[]) get(v, "vitalSlot");
-        float[] wR = (float[]) get(v, "waterR"), huR = (float[]) get(v, "hungerR");
-        float wx = (wR[0] + wR[2]) / 2f, wy = (wR[1] + wR[3]) / 2f;
-        float hux = (huR[0] + huR[2]) / 2f, huy = (huR[1] + huR[3]) / 2f;
-        check("defaults: water + hunger on the cards, drug level at tile 5",
-                "thirst".equals(cards[0]) && "hunger".equals(cards[1]) && "intox".equals(board[5]));
+        // --- same-page swaps: non-favourites trade places on page 1, favourites on page 0
+        v.setFavorites(new ArrayList<>());
+        v.setPlayerPage(1);
+        Thread.sleep(230);
+        String oa = emoteIdAt(v, 0), ob = emoteIdAt(v, 5);
+        List<String> orderBefore = new ArrayList<>((List<String>) get(v, "emoteOrder"));
+        int pa = orderBefore.indexOf(oa), pbIdx = orderBefore.indexOf(ob);
+        float[] ra = emoteRect(v, oa), rb = emoteRect(v, ob);
+        float rax = (ra[0] + ra[2]) / 2f, ray = (ra[1] + ra[3]) / 2f;
+        float rbx = (rb[0] + rb[2]) / 2f, rby = (rb[1] + rb[3]) / 2f;
+        touch(v, MotionEvent.ACTION_DOWN, rax, ray);
+        touch(v, MotionEvent.ACTION_MOVE, (rax + rbx) / 2f, (ray + rby) / 2f);
+        touch(v, MotionEvent.ACTION_MOVE, rbx, rby);
+        check("hovering another emote marks it as the swap target",
+                ob.equals(get(v, "dragHoverEmote")) && oa.equals(get(v, "dragId")));
+        shot(v, w, h, new File(dir, "drag-swap-hover.png"));
+        touch(v, MotionEvent.ACTION_UP, rbx, rby);
+        check("same-page swap trades the two slots and stays on the same page",
+                ob.equals(emoteIdAt(v, 0)) && oa.equals(emoteIdAt(v, 5)) && Integer.valueOf(1).equals(get(v, "ppage")));
+        List<String> orderAfter = (List<String>) get(v, "emoteOrder");
+        check("swap is persisted to the emote order", ob.equals(orderAfter.get(pa)) && oa.equals(orderAfter.get(pbIdx)));
+        check("swap notification shown", lastNotif(v).contains("已互换"));
+        check("release clears hover", get(v, "dragHoverEmote") == null && !Boolean.TRUE.equals(get(v, "dragging")));
 
-        // 1. board tile -> side card
-        dragLoc(v, 5, wx, wy);
-        check("tile 5 -> water card: card shows drug level, tile 5 shows water",
-                "intox".equals(cards[0]) && "thirst".equals(board[5]) && "hunger".equals(cards[1]));
+        // emote order CSV round-trip + malformed fallback
+        String emoteCsv = v.getEmoteOrderCsv();
+        CockpitView v2 = newView(w, h);
+        v2.setEmoteOrder(emoteCsv);
+        check("emote order CSV round-trip", emoteCsv.equals(v2.getEmoteOrderCsv()));
+        v2.setEmoteOrder("broken,data");
+        check("malformed emote order falls back to defaults", !emoteCsv.equals(v2.getEmoteOrderCsv())
+                && v2.getEmoteOrderCsv().split(",", -1).length == 34);
 
-        // 2. board tile -> board tile
-        float[] t2 = locCenter(v, 2);
-        dragLoc(v, 5, t2[0], t2[1]);
-        check("tile 5 -> tile 2: the two readings trade places",
-                "bodytemp".equals(board[5]) && "thirst".equals(board[2]));
+        // favourites swap on page 0
+        v.setFavorites(new ArrayList<>(Arrays.asList("emote_agree", "emote_angry", "emote_atease")));
+        v.setPlayerPage(0);
+        dragToEmote(v, "emote_agree", "emote_angry");
+        check("favourite swap reorders the favourites page",
+                Arrays.asList("emote_angry", "emote_agree", "emote_atease").equals(v.getFavorites())
+                        && "emote_angry".equals(emoteIdAt(v, 0)) && "emote_agree".equals(emoteIdAt(v, 1)));
 
-        // 3. side card -> board tile (long-press a card and drag it into the board)
-        float[] t5 = locCenter(v, 5);
-        dragLoc(v, 10, t5[0], t5[1]);
-        check("hunger card -> tile 5: card shows body temp, tile 5 shows hunger",
-                "bodytemp".equals(cards[1]) && "hunger".equals(board[5]));
+        // mixed swap: favourite in slot 1 swapped with a plain emote on the same page trades place + star
+        String fav0 = v.getFavorites().get(0);
+        String plain = emoteIdAt(v, 5);
+        dragToEmote(v, fav0, plain);
+        check("favourite <-> plain swap exchanges their slots and the favourite star",
+                v.getFavorites().contains(plain) && !v.getFavorites().contains(fav0)
+                        && plain.equals(emoteIdAt(v, 0)) && fav0.equals(emoteIdAt(v, 5)));
 
-        // 4. card <-> card
-        dragLoc(v, 9, hux, huy);
-        check("card <-> card: the two cards trade places",
-                "bodytemp".equals(cards[0]) && "intox".equals(cards[1]));
-
-        // 5. the hovered target is highlighted while dragging and the highlight is gone after release
-        float[] src = locCenter(v, 5);
-        touch(v, MotionEvent.ACTION_DOWN, src[0], src[1]);
-        touch(v, MotionEvent.ACTION_MOVE, hux, huy);
-        check("hovering the right card marks it as the drop target",
-                Integer.valueOf(10).equals(get(v, "vitalHover")) && Boolean.TRUE.equals(get(v, "vitalsDrag")));
-        touch(v, MotionEvent.ACTION_UP, hux, huy);
-        check("release clears the highlight and the drag",
-                Integer.valueOf(-1).equals(get(v, "vitalHover")) && !Boolean.TRUE.equals(get(v, "vitalsDrag")));
-        check("that drop swapped tile 5 with the right card",
-                "hunger".equals(cards[1]) && "intox".equals(board[5]));
-
-        // 6. drop on empty space: nothing changes
-        String before = v.getVitalSlotsCsv();
-        dragLoc(v, 5, 30f, 300f);          // over the left button column: no location there
-        check("drop outside every location is ignored", before.equals(v.getVitalSlotsCsv()));
-
-        // 7. csv round-trip restores cards + board exactly
-        String csv = v.getVitalSlotsCsv();
-        v.setVitalSlots("thirst,hunger");
-        check("reset csv restores defaults",
-                "thirst".equals(cards[0]) && "hunger".equals(cards[1]) && "intox".equals(board[5]));
-        v.setVitalSlots(csv);
-        check("csv round-trip restores the swapped board",
-                "bodytemp".equals(cards[0]) && "hunger".equals(cards[1])
-                        && "thirst".equals(board[2]) && "intox".equals(board[5]));
-        v.setVitalsOpen(false);
-        v.setVitalSlots("thirst,hunger");
+        // 7. bottom three keys never change with the page; page arrows wrap around (player)
+        v.setFavorites(new ArrayList<>());
+        v.setPlayerPage(0);
+        String slotsCsv = ((String[]) get(v, "playerSlots"))[0] + "," + ((String[]) get(v, "playerSlots"))[1]
+                + "," + ((String[]) get(v, "playerSlots"))[2];
+        float[] next = (float[]) get(v, "nextR");
+        touch(v, MotionEvent.ACTION_DOWN, (next[0] + next[2]) / 2f, (next[1] + next[3]) / 2f);
+        touch(v, MotionEvent.ACTION_UP, (next[0] + next[2]) / 2f, (next[1] + next[3]) / 2f);
+        check("next arrow advances the emote page", Integer.valueOf(1).equals(get(v, "ppage")));
+        String slotsCsv2 = ((String[]) get(v, "playerSlots"))[0] + "," + ((String[]) get(v, "playerSlots"))[1]
+                + "," + ((String[]) get(v, "playerSlots"))[2];
+        check("bottom keys stay the same across pages", slotsCsv.equals(slotsCsv2));
+        int pages = (Integer) invoke(v, "playerPages");
+        check("player has 5 emote pages", pages == 5);
+        for (int i = 1; i < pages; i++) clickRect(v, (float[]) get(v, "nextR"));
+        check("next on the last page wraps to page 0", Integer.valueOf(0).equals(get(v, "ppage")));
+        clickRect(v, (float[]) get(v, "prevR"));
+        check("prev on page 0 wraps to the last page", Integer.valueOf(pages - 1).equals(get(v, "ppage")));
 
         customiserChecks(w, h, dir);
         heartChecks(w, h, dir);
@@ -151,6 +176,40 @@ public class PreviewDrag {
         if (fail > 0) throw new AssertionError(fail + " drag check(s) failed");
     }
 
+    private static void clickRect(CockpitView v, float[] r) throws Exception {
+        float cx = (r[0] + r[2]) / 2f, cy = (r[1] + r[3]) / 2f;
+        touch(v, MotionEvent.ACTION_DOWN, cx, cy);
+        touch(v, MotionEvent.ACTION_UP, cx, cy);
+    }
+
+    private static Object invoke(Object o, String name) throws Exception {
+        java.lang.reflect.Method m = o.getClass().getDeclaredMethod(name);
+        m.setAccessible(true);
+        return m.invoke(o);
+    }
+
+    private static String emoteIdAt(CockpitView v, int idx) throws Exception {
+        Object b = emoteBtns(v).get(idx);
+        Field f = b.getClass().getDeclaredField("id");
+        f.setAccessible(true);
+        return (String) f.get(b);
+    }
+
+    private static float[] rectOf(Object b) throws Exception {
+        Field f = b.getClass().getDeclaredField("r");
+        f.setAccessible(true);
+        return (float[]) f.get(b);
+    }
+
+    private static void dragToEmote(CockpitView v, String fromId, String toId) throws Exception {
+        float[] a = emoteRect(v, fromId), b = emoteRect(v, toId);
+        float ax = (a[0] + a[2]) / 2f, ay = (a[1] + a[3]) / 2f;
+        float bx = (b[0] + b[2]) / 2f, by = (b[1] + b[3]) / 2f;
+        touch(v, MotionEvent.ACTION_DOWN, ax, ay);
+        touch(v, MotionEvent.ACTION_MOVE, (ax + bx) / 2f, (ay + by) / 2f);
+        touch(v, MotionEvent.ACTION_MOVE, bx, by);
+        touch(v, MotionEvent.ACTION_UP, bx, by);
+    }
     // ---- v16.9.0 button customiser (ship + player): hidden in-service buttons, menu-tile and
     //      side-slot swaps, drop-target hover, CSV round-trip
     @SuppressWarnings("unchecked")
@@ -278,9 +337,8 @@ public class PreviewDrag {
         pv.setCustomiser(false, 2);
     }
 
-    // ---- heart-rate alert: yellow at 95+, red at 170+, on the board tile and on either side card
+    // ---- heart-rate alert: yellow at 95+, red at 170+, checked through the real helper
     private static void heartChecks(int w, int h, String dir) throws Exception {
-        File out = new File(dir);
         java.lang.reflect.Method m = CockpitView.class.getDeclaredMethod("heartAlertCol", Snapshot.class);
         m.setAccessible(true);
         Snapshot s = new Snapshot();
@@ -298,39 +356,7 @@ public class PreviewDrag {
         Snapshot none = new Snapshot();
         none.pHeart = 180f;
         check("missing heart reading -> no alert", Integer.valueOf(0).equals(m.invoke(null, none)));
-
-        CockpitView v = newFootView(w, h, 112f, true);
-        v.setVitalsOpen(true);
-        v.setVitalsLayout(3);
-        Thread.sleep(260);                         // let the vitals panel fade-in finish
-        shot(v, w, h, new File(out, "vitals-heart-yellow.png"));
-        v.setSnapshot(footSnapshot(182f, true));
-        shot(v, w, h, new File(out, "vitals-heart-red.png"));
-
-        // heart moved to the left card: the ECG trace and the alert must follow it
-        v.setVitalSlots("heart,hunger,thirst,oxygen,bodytemp,gravity,pressure,intox,rad,exttemp,breath");
-        check("heart moved to the left card", "heart".equals(v.getVitalSlot(0)));
-        v.setSnapshot(footSnapshot(112f, true));
-        shot(v, w, h, new File(out, "heart-card-yellow.png"));
-        v.setSnapshot(footSnapshot(182f, true));
-        shot(v, w, h, new File(out, "heart-card-red.png"));
-        v.setVitalsOpen(false);
-        shot(v, w, h, new File(out, "heart-card-red-closed.png"));
-
-        // and the right card
-        v.setVitalSlots("thirst,heart,hunger,oxygen,bodytemp,gravity,pressure,intox,rad,exttemp,breath");
-        check("heart moved to the right card", "heart".equals(v.getVitalSlot(1)));
-        shot(v, w, h, new File(out, "heart-card-right-red.png"));
-
-        // heart swapped into a small board tile: the trace and the alert follow it there too
-        v.setSnapshot(footSnapshot(182f, true));
-        v.setVitalsOpen(true);
-        v.setVitalSlots("thirst,hunger,gravity,oxygen,bodytemp,heart,pressure,intox,rad,exttemp,breath");
-        v.setVitalsLayout(3);
-        Thread.sleep(250);
-        shot(v, w, h, new File(out, "vitals-heart-small-red.png"));
     }
-
     private static void shot(CockpitView v, int w, int h, File f) throws Exception {
         BufferedImage img = new BufferedImage(w, h, BufferedImage.TYPE_INT_ARGB);
         v.onDraw(new Canvas(img));

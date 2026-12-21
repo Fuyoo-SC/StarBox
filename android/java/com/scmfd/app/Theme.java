@@ -9,11 +9,18 @@ import java.util.Locale;
  * Palette hues follow each manufacturer's official logo / livery identity and the pilot-supplied
  * colour table (Crusader blue, Vanduul red, ARGO orange, Aegis cyan, MISC yellow). Dark backgrounds
  * are tinted with the same hue so every brand keeps its own distinct cockpit mood.
+ *
+ * Besides the 18 manufacturers there are three neutral themes (纯黑 / 纯白 / 中性灰). They use an
+ * exact palette instead of the lifted dark one — 纯黑 is a true black cockpit and 纯白 is a light
+ * porcelain one (the UI helpers pick a dark ink for text on light fills).
  */
 public final class Theme {
     private Theme() {}
 
     public static String current = "RSI";
+
+    /** Number of real ship manufacturers at the head of {@link #BRANDS}. */
+    public static final int SHIP_COUNT = 18;
 
     /** One brand: key, display name, and its palette. */
     private static final class Brand {
@@ -101,7 +108,59 @@ public final class Theme {
         new Brand("MIRAI", "未来重工", "MIRAI",
                 0xFF0F0F12, 0xFF1A1A20, 0xFF24242C, 0xFF383843, 0xFF5E5E6E,
                 0xFFFF4D5A, 0xFFFBF3F4, 0xFFB0A6AA, 0xFF665B60, 0xFFFFD166),
+        // ---- neutral themes (exact palettes, see setExact)
+        // 纯黑 — true black + crisp white
+        new Brand("BLACK", "纯黑", "PURE BLACK",
+                0xFF000000, 0xFF08090B, 0xFF101216, 0xFF1E2127, 0xFF3A3F48,
+                0xFFF0F3F8, 0xFFF7F9FC, 0xFF9EA6B2, 0xFF5A626E, 0xFFFFC857),
+        // 纯白 — porcelain white + steel ink
+        new Brand("WHITE", "纯白", "PURE WHITE",
+                0xFFE7EBF0, 0xFFF3F6F9, 0xFFFFFFFF, 0xFFC4CEDB, 0xFF95A3B6,
+                0xFF2A5F92, 0xFF111821, 0xFF3E4A5A, 0xFF6F7C8C, 0xFFB25B00),
+        // 中性灰 — graphite + silver
+        new Brand("GRAY", "中性灰", "NEUTRAL GRAY",
+                0xFF0A0C0E, 0xFF14171A, 0xFF1E2227, 0xFF2D3239, 0xFF4E5661,
+                0xFFD4D9E0, 0xFFF1F3F6, 0xFFA2A9B3, 0xFF626A75, 0xFFFFB454),
     };
+
+    /** Short community-style Chinese names shown on the theme picker buttons (same order as BRANDS). */
+    private static final String[] SHORT = {
+            "RSI", "圣盾", "铁砧", "德雷克", "起源", "十字军", "武藏", "联合外域", "南船座",
+            "巴努", "剜度", "加塔克", "奥波亚", "埃斯佩里亚", "克鲁格", "坦布里尔", "灰猫", "未来重工",
+            "黑", "白", "灰",
+    };
+
+    public static int count() { return BRANDS.length; }
+    public static String keyAt(int i) { return BRANDS[i].key; }
+    public static String shortAt(int i) { return SHORT[Math.max(0, Math.min(SHORT.length - 1, i))]; }
+    public static String shortOf(String key) {
+        for (int i = 0; i < BRANDS.length; i++) if (BRANDS[i].key.equals(key)) return SHORT[i];
+        return "";
+    }
+    private static boolean neutral(Brand b) {
+        return "BLACK".equals(b.key) || "WHITE".equals(b.key) || "GRAY".equals(b.key);
+    }
+    private static boolean neutralKey(String key) {
+        return "BLACK".equals(key) || "WHITE".equals(key) || "GRAY".equals(key);
+    }
+    /** The brand colour used as the fill of its picker button (brighter than the cockpit panel). */
+    public static int fillAt(int i) {
+        Brand b = BRANDS[i];
+        if ("BLACK".equals(b.key)) return 0xFF0E1013;
+        if ("WHITE".equals(b.key)) return 0xFFF4F6F9;
+        if ("GRAY".equals(b.key)) return 0xFF5B626C;
+        return lift(b.panel2, 118);
+    }
+    public static int accentAt(int i) { return BRANDS[i].accent; }
+    public static int textAt(int i) { return BRANDS[i].text; }
+    public static int bgAt(int i) { return neutral(BRANDS[i]) ? BRANDS[i].bg : lift(BRANDS[i].bg, 52); }
+    public static boolean has(String key) {
+        if (key == null) return false;
+        for (Brand b : BRANDS) if (b.key.equals(key)) return true;
+        return false;
+    }
+    /** True while the active theme is the light 纯白 palette (text on bright fills needs dark ink). */
+    public static boolean light() { return "WHITE".equals(current); }
 
     public static String detect(String manufacturer, String className) {
         String s = ((manufacturer == null ? "" : manufacturer) + " " + (className == null ? "" : className)).toLowerCase(Locale.US);
@@ -136,8 +195,16 @@ public final class Theme {
         String k = detect(manufacturer, className);
         boolean changed = !k.equals(current);
         current = k;
-        Brand b = brand(k);
-        set(b.bg, b.panel, b.panel2, b.line, b.line2, b.accent, b.text, b.dim, b.dim2, b.hot);
+        applyBrand(brand(k));
+        return changed;
+    }
+
+    /** Apply the palette of a brand key picked in the theme panel (never the on-foot palette). */
+    public static boolean applyKey(String key) {
+        if (!has(key)) return false;
+        boolean changed = !key.equals(current);
+        current = key;
+        applyBrand(brand(key));
         return changed;
     }
 
@@ -148,6 +215,42 @@ public final class Theme {
         set(0xFF04121C, 0xFF07202E, 0xFF0B2E40, 0xFF124359, 0xFF1F6C8C,
                 0xFF7FD8FF, 0xFFE8F8FF, 0xFF7FB2C8, 0xFF3E6C80, 0xFFFFC24D);
         return changed;
+    }
+
+    private static void applyBrand(Brand b) {
+        if (neutral(b)) {
+            setExact(b);
+        } else {
+            set(b.bg, b.panel, b.panel2, b.line, b.line2, b.accent, b.text, b.dim, b.dim2, b.hot);
+        }
+    }
+
+    /**
+     * Raw (non-lifted) palette for the neutral themes: 纯黑 keeps the background truly black and
+     * 纯白 uses a light porcelain palette with dark ink text. Everything else mirrors {@link #set}.
+     */
+    private static void setExact(Brand b) {
+        boolean light = "WHITE".equals(b.key);
+        C.PANEL = b.panel;
+        C.PANEL2 = b.panel2;
+        C.LINE = b.line;
+        C.LINE2 = b.line2;
+        C.MINT = b.accent;
+        C.CREAM = b.text;
+        C.DIM = b.dim;
+        C.DIM2 = b.dim2;
+        C.SKY = mix(b.accent, 0xFF9FD8FF, 0.35f);
+        C.BLUE = mix(b.accent, 0xFF6C9BFF, 0.45f);
+        C.VIOLET = mix(b.accent, 0xFFB79BFF, 0.4f);
+        C.PINK = mix(b.accent, 0xFFFF8FC7, 0.4f);
+        C.AMBER = b.hot;
+        C.HOT = b.hot;
+        C.ORANGE = mix(b.hot, 0xFFFF7A35, 0.45f);
+        C.RED = light ? 0xFFD93636 : 0xFFFF6B6B;
+        C.LIME = light ? 0xFF2F8F5B : 0xFF9FE6A8;
+        C.YELLOW = mix(b.hot, 0xFFFFE066, 0.5f);
+        C.BG = b.bg;
+        C.PALETTE = new int[]{C.MINT, C.CREAM, C.SKY, b.hot, C.ORANGE, C.RED, C.YELLOW, C.LIME, C.VIOLET, C.PINK, 0xFFFFFFFF};
     }
 
     private static void set(int bg, int panel, int panel2, int line, int line2,

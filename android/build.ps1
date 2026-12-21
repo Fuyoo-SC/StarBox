@@ -75,11 +75,15 @@ Write-Host '[6/7] zipalign'
 if ($LASTEXITCODE -ne 0) { throw 'zipalign failed' }
 
 Write-Host '[7/7] sign'
+# Release key: the original scmfd-release.keystore certificate — keeping the same signer is what
+# lets in-app / browser updates install over the existing app and keep all saved data. Explicit
+# v1 + v2 + v3 signatures keep older and newer Android installers happy.
+$KS_PASS = 'android'
 if (-not (Test-Path $KS)) {
     & "$JDK\bin\keytool.exe" -genkeypair -v -keystore $KS -alias scmfd -keyalg RSA -keysize 2048 -validity 10000 -storepass android -keypass android -dname 'CN=SC-MFD,O=StarCitizen Deck,C=CN'
     if ($LASTEXITCODE -ne 0) { throw 'keytool failed' }
 }
-& "$BT\apksigner.bat" sign --ks $KS --ks-key-alias scmfd --ks-pass pass:android --key-pass pass:android --out "$OUT\StarBox.apk" "$BUILD\aligned.apk"
+& "$BT\apksigner.bat" sign --ks $KS --ks-key-alias scmfd --ks-pass "pass:$KS_PASS" --key-pass "pass:$KS_PASS" --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true --min-sdk-version 24 --out "$OUT\StarBox.apk" "$BUILD\aligned.apk"
 if ($LASTEXITCODE -ne 0) { throw 'apksigner sign failed' }
 & "$BT\apksigner.bat" verify --verbose --print-certs "$OUT\StarBox.apk" | Select-Object -First 8
 

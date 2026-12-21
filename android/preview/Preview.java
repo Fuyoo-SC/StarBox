@@ -306,6 +306,15 @@ public class Preview {
         // v16.4.3: self-destruct hold-to-confirm fires a tap; cold ship shows / accepts one-key start
         PreviewActions.run(w, h, dir);
 
+        // v16.9.2: intro notification-bar reveal, offline preview mode, theme-colour picker
+        PreviewV1692.run(w, h, dir);
+
+        // v16.9.4: symmetric C button, neutral themes, page wrap-around, overall alert system
+        PreviewV1694.run(w, h, dir);
+
+        // v16.9.5: rebuilt on-foot cockpit + quick alert fades + on-foot health alerts
+        PreviewV1695.run(w, h, dir);
+
         // real link loss (telemetry stream gone) — the only case that shows 已断开连接
         Snapshot lost = sample();
         lost.bridgeStatus = "offline";

@@ -423,8 +423,10 @@ public class PreviewActions {
         public void onFavoritesChanged(List<String> favorites) {}
         public void onSlotsChanged(String shipCsv, String playerCsv) {}
         public void onCatalogOrderChanged(String csv) {}
+        public void onEmoteOrderChanged(String csv) {}
         public void onVitalSlotsChanged(String csv) {}
         public void onLanguageChanged(String code) {}
+        public void onThemeChanged(boolean followShip, String key) {}
         public void onInputRequested(String field, String current) {}
         public void onLinkApply(String host, String passphrase, String token) {}
         int checks = 0, updateCalls = 0;
