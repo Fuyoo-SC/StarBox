@@ -1,5 +1,5 @@
 /* 星盒 StarBox Web / PWA 驾驶舱
- * 与 Android v16.9.5 同一套界面语言与交互：Canvas 虚拟画布 1500×≥900、船厂主题色（18+黑白灰+跟随）、
+ * 与 Android v16.9.6 同一套界面语言与交互：Canvas 虚拟画布 1500×≥900、船厂主题色（18+黑白灰+跟随）、
  * 飞船/玩家双模式、页面轮转、长按自定义、表情收藏拖拽互换、整体告警、预览模式、16 种语言、通知中心。
  */
 (function () {
@@ -8,7 +8,7 @@
 const DATA = window.SB_DATA, LANG = window.SB_LANG;
 const $ = (id) => document.getElementById(id);
 const canvas = $('cockpit'), ctx = canvas.getContext('2d', { alpha: false });
-const VERSION = '16.9.5';
+const VERSION = '16.9.6';
 const HARMONY = typeof window.StarBoxNative !== 'undefined' || /ArkWeb|HarmonyOS/i.test(navigator.userAgent || '') || /[?&]platform=harmony/.test(location.search);
 const BASE_H = 900, MIN_W = 1500;
 const M = 14, GAP = 12, CUT = 11;

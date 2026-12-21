@@ -12,8 +12,8 @@
 ## 一、下载
 
 - 打开右侧 [**Releases**](https://github.com/Fuyoo-SC/StarBox/releases/latest)，下载 **`StarBox.zip`**（完整分发包，推荐）或单独下载 `StarBox.apk`。
-- **iPhone / iPad**：无需安装包，解压 `StarBox.zip` 后按第 3 步用 Safari 打开网页并「添加到主屏幕」，即可全屏使用（功能已对齐 Android v16.9.5，详见 [`IOS用户看这里.txt`](IOS用户看这里.txt)）。
-- **鸿蒙 HarmonyOS NEXT**：原生 ArkTS 工程在 [`harmony/`](harmony/) 目录，功能 100% 对齐 Android v16.9.5；可自行用 DevEco Studio 构建签名，Release 的 `StarBox.hap` 供下载/备份（鸿蒙手机不能直接安装下载的 HAP，需走应用市场或开发者模式 hdc，详见 [`鸿蒙用户看这里.txt`](鸿蒙用户看这里.txt)）。
+- **iPhone / iPad**：无需安装包，解压 `StarBox.zip` 后按第 3 步用 Safari 打开网页并「添加到主屏幕」，即可全屏使用（功能已对齐 Android v16.9.6，详见 [`IOS用户看这里.txt`](IOS用户看这里.txt)）。
+- **鸿蒙 HarmonyOS NEXT**：原生 ArkTS 工程在 [`harmony/`](harmony/) 目录，功能 100% 对齐 Android v16.9.6；可自行用 DevEco Studio 构建签名，Release 的 `StarBox.hap` 供下载/备份（鸿蒙手机不能直接安装下载的 HAP，需走应用市场或开发者模式 hdc，详见 [`鸿蒙用户看这里.txt`](鸿蒙用户看这里.txt)）。
 
 ## 二、解压后你会看到什么
 
@@ -55,13 +55,13 @@
 - **心率告警**：心率超过阈值变黄色告警，危险值变红色告警（边框闪烁、心电同步变色）。
 - **远程炮塔**：按飞船 / 座位实际可用的遥控炮塔数量循环（圣骑士 1 个，C2 2 个）。官方遥测接口不开放「退出遥控炮塔」动作，点「退出炮塔」会提示你在游戏内按 **Y** 退出，退出后按钮自动复位。
 - **通知与语言**：27 类游戏通知（点通知栏展开、长按进设置）；界面支持 16 种语言；自动检测新版本。
-- **全终端适配**：手机、平板、折叠屏自动排版；Android 原生 App；鸿蒙 HarmonyOS NEXT ArkTS 原生 HAP；iPhone / iPad 用 Safari PWA 网页版（添加到主屏幕后全屏运行，功能与 Android v16.9.5 一致）。
+- **全终端适配**：手机、平板、折叠屏自动排版；Android 原生 App；鸿蒙 HarmonyOS NEXT ArkTS 原生 HAP；iPhone / iPad 用 Safari PWA 网页版（添加到主屏幕后全屏运行，功能与 Android v16.9.6 一致）。
 
 ## 五、目录（仓库源码）
 
 | 路径 | 内容 |
 |---|---|
-| `app/` | Node.js 桥接（gRPC → SSE）+ 手机网页（PWA，与 Android v16.9.5 同套 Canvas 驾驶舱） |
+| `app/` | Node.js 桥接（gRPC → SSE）+ 手机网页（PWA，与 Android v16.9.6 同套 Canvas 驾驶舱） |
 | `android/` | Android 原生 App 源码（纯 Java Canvas） |
 | `harmony/` | 鸿蒙 HarmonyOS NEXT 原生工程（ArkTS + ArkWeb 离线驾驶舱，HAP） |
 | `IOS用户看这里.txt` / `鸿蒙用户看这里.txt` | 移动端平台使用说明（iOS Safari PWA / 鸿蒙原生版） |
