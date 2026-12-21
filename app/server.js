@@ -524,9 +524,14 @@ const MIME = {
   '.webmanifest': 'application/manifest+json',
 };
 
+const CORS_HEADERS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Headers': 'X-MFD-Token, Content-Type',
+  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+};
 function sendJson(res, obj, code = 200) {
   const body = JSON.stringify(obj);
-  res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+  res.writeHead(code, Object.assign({ 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, CORS_HEADERS));
   res.end(body);
 }
 
@@ -541,6 +546,7 @@ function serveStatic(req, res, urlPath) {
     res.writeHead(200, {
       'Content-Type': MIME[ext] || 'application/octet-stream',
       'Cache-Control': (ext === '.html' || ext === '.webmanifest' || path.basename(filePath) === 'sw.js') ? 'no-cache' : 'public, max-age=300',
+      'Access-Control-Allow-Origin': '*',
     });
     res.end(buf);
   });
@@ -572,9 +578,11 @@ function fetchLatestRelease(cb) {
         const tag = String(j.tag_name || '').trim();
         const latest = tag.replace(/^v/i, '');
         if (!latest) { finish(null); return; }
-        let apkUrl = '';
+        let apkUrl = '', hapUrl = '';
         for (const a of (j.assets || [])) {
-          if (String(a.name || '').toLowerCase() === 'starbox.apk') { apkUrl = a.browser_download_url || ''; break; }
+          const nm = String(a.name || '').toLowerCase();
+          if (nm === 'starbox.apk') apkUrl = a.browser_download_url || '';
+          if (nm === 'starbox.hap') hapUrl = a.browser_download_url || '';
         }
         const data = {
           ok: true,
@@ -582,6 +590,7 @@ function fetchLatestRelease(cb) {
           tag: tag || ('v' + latest),
           htmlUrl: j.html_url || `https://github.com/${UPDATE_REPO}/releases/latest`,
           apkUrl,
+          hapUrl,
           notes: String(j.body || '').slice(0, 2000),
         };
         updateCache = { at: Date.now(), data };
@@ -594,6 +603,11 @@ function fetchLatestRelease(cb) {
 }
 
 const server = http.createServer((req, res) => {
+  if (req.method === 'OPTIONS') {
+    res.writeHead(204, CORS_HEADERS);
+    res.end();
+    return;
+  }
   const u = new URL(req.url, 'http://localhost');
   const p = u.pathname;
 

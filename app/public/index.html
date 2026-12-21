@@ -2,271 +2,83 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, minimum-scale=1, user-scalable=no, viewport-fit=cover">
 <meta name="theme-color" content="#050a0b">
 <meta name="color-scheme" content="dark">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-touch-fullscreen" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="apple-mobile-web-app-title" content="SC-MFD">
-<meta name="application-name" content="SC-MFD">
+<meta name="apple-mobile-web-app-title" content="星盒 StarBox">
+<meta name="application-name" content="星盒 StarBox">
 <meta name="format-detection" content="telephone=no">
-<title>SC-MFD · 星际公民遥测仪表</title>
-<link rel="icon" href="data:,">
+<title>星盒 StarBox · 星际公民手机仪表盘</title>
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
 <link rel="manifest" href="manifest.webmanifest">
-<link rel="apple-touch-icon" sizes="192x192" href="icons/icon-192.png">
-<link rel="apple-touch-icon" sizes="512x512" href="icons/icon-512.png">
+<link rel="apple-touch-icon" href="icons/icon-512.png">
+<link rel="apple-touch-icon" sizes="180x180" href="icons/icon-192.png">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<!-- icon sprite -->
-<svg width="0" height="0" style="position:absolute" aria-hidden="true">
-  <symbol id="i-pwr" viewBox="0 0 24 24"><path d="M13 2 4.5 13.5H10L9 22l8.5-11.5H12L13 2z"/></symbol>
-  <symbol id="i-wpn" viewBox="0 0 24 24"><circle cx="12" cy="12" r="6.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="12" cy="12" r="1.6"/></symbol>
-  <symbol id="i-thr" viewBox="0 0 24 24"><path d="M4 4l7 8-7 8M11 4l7 8-7 8M18 4l3 8-3 8" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
-  <symbol id="i-shld" viewBox="0 0 24 24"><path d="M12 2.5 20 5.5v5.8c0 5-3.3 8.7-8 10.7-4.7-2-8-5.7-8-10.7V5.5L12 2.5z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></symbol>
-  <symbol id="i-cool" viewBox="0 0 24 24"><path d="M12 2v20M3.3 7l17.4 10M20.7 7 3.3 17M12 2l-2.2 2.2M12 2l2.2 2.2M12 22l-2.2-2.2M12 22l2.2-2.2" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></symbol>
-  <symbol id="i-qdrv" viewBox="0 0 24 24"><circle cx="12" cy="12" r="2.6"/><ellipse cx="12" cy="12" rx="9.5" ry="4" fill="none" stroke="currentColor" stroke-width="1.8" transform="rotate(30 12 12)"/><ellipse cx="12" cy="12" rx="9.5" ry="4" fill="none" stroke="currentColor" stroke-width="1.8" transform="rotate(-60 12 12)"/></symbol>
-  <symbol id="i-radr" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.3" fill="none" stroke="currentColor" stroke-width="1.9"/><circle cx="12" cy="12" r="4.6" fill="none" stroke="currentColor" stroke-width="1.4" opacity=".6"/><path d="M12 12 18 6.3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="12" cy="12" r="1.5"/></symbol>
-  <symbol id="i-couple" viewBox="0 0 24 24"><path d="M9.5 14.5 14.5 9.5M7.7 12.2l-2.6 2.6a3.6 3.6 0 0 0 5.1 5.1l2.6-2.6M16.3 11.8l2.6-2.6a3.6 3.6 0 0 0-5.1-5.1l-2.6 2.6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
-  <symbol id="i-cruise" viewBox="0 0 24 24"><path d="M4 13.5c2.8-4.2 7.4-6 12.5-5.1 1.6.3 2.8 1 3.5 2.4M4 13.5l2.8 3.6M4 13.5h6.3M20 10.8l-1.6 3.4-4.7.6" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></symbol>
-  <symbol id="i-gear" viewBox="0 0 24 24"><path d="M12 3v8M8 7l4 4 4-4M5 19h14M7.5 19l2-4M16.5 19l-2-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
-  <symbol id="i-vtol" viewBox="0 0 24 24"><path d="M12 4v14M7 9l5-5 5 5M9 20l3 1 3-1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
-  <symbol id="i-decoy" viewBox="0 0 24 24"><path d="M12 2v4M12 18v4M2 12h4M18 12h4M5 5l2.8 2.8M16.2 16.2 19 19M19 5l-2.8 2.8M7.8 16.2 5 19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="12" cy="12" r="2.8"/></symbol>
-  <symbol id="i-noise" viewBox="0 0 24 24"><path d="M4 14c1.5-1.8 2.8-1.8 4.2 0s2.8 1.8 4.2 0 2.8-1.8 4.2 0 2.8 1.8 3.4.9M4 9c1.5-1.8 2.8-1.8 4.2 0s2.8 1.8 4.2 0 2.8-1.8 4.2 0 2.8 1.8 3.4.9" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/></symbol>
-</svg>
-
-<div id="stage">
-  <div class="conn" id="conn"><i></i><span id="connText">连接中…</span></div>
-  <button class="install-btn" id="installBtn" hidden>安装到手机桌面</button>
-
-  <!-- ============================ TOP ============================ -->
-  <div class="top">
-
-    <!-- LEFT : ship hero -->
-    <section class="panel hero">
-      <span class="corner tl"></span><span class="corner tr"></span><span class="corner bl"></span><span class="corner br"></span>
-
-      <div class="mini" title="总图（船体）">
-        <b id="miniHull">—</b>
-        <span>总图</span>
-      </div>
-
-      <div class="ring-wrap">
-        <svg class="ring" viewBox="0 0 400 400">
-          <defs>
-            <linearGradient id="ringGrad" x1="0" y1="0" x2="1" y2="1">
-              <stop offset="0" stop-color="#2fd9a8"/>
-              <stop offset="0.55" stop-color="#7df5c9"/>
-              <stop offset="1" stop-color="#c9ffec"/>
-            </linearGradient>
-          </defs>
-          <circle cx="200" cy="200" r="172" fill="none" stroke="#11312d" stroke-width="13"/>
-          <circle id="ringTrack2" cx="200" cy="200" r="190" fill="none" stroke="rgba(125,245,201,.22)" stroke-width="2.5" stroke-dasharray="3 16"/>
-          <circle id="ringFill" cx="200" cy="200" r="172" fill="none" stroke="url(#ringGrad)" stroke-width="13" stroke-linecap="round" stroke-dasharray="1080.7" stroke-dashoffset="0" transform="rotate(-90 200 200)"/>
-          <g stroke="rgba(125,245,201,.55)" stroke-width="2">
-            <path d="M200 14v16M200 370v16M14 200h16M370 200h16"/>
-          </g>
-          <g fill="rgba(125,245,201,.75)">
-            <circle cx="200" cy="10" r="3.5"/><circle cx="200" cy="390" r="3.5"/>
-            <circle cx="10" cy="200" r="3.5"/><circle cx="390" cy="200" r="3.5"/>
-          </g>
-        </svg>
-
-        <div class="ring-top"><span>护盾</span> <b id="shieldRingPct">—</b></div>
-
-        <svg class="ship" id="shipSvg" viewBox="0 0 220 220" aria-hidden="true">
-          <g fill="#f3efe4">
-            <!-- nose + fuselage -->
-            <path d="M110 10 C114 10 117 18 118 30 L121 66 L128 92 L127 150 L119 182 L110 176 L101 182 L93 150 L92 92 L99 66 L102 30 C103 18 106 10 110 10 Z"/>
-            <!-- main wings -->
-            <path d="M96 74 L58 108 L20 138 L16 152 L40 146 L64 133 L92 121 Z"/>
-            <path d="M124 74 L162 108 L200 138 L204 152 L180 146 L156 133 L128 121 Z"/>
-            <!-- wing guns -->
-            <path d="M28 140 L10 143 L10 148 L30 145 Z"/>
-            <path d="M192 140 L210 143 L210 148 L190 145 Z"/>
-            <!-- tail fins -->
-            <path d="M95 146 L72 170 L70 180 L88 172 L100 160 Z"/>
-            <path d="M125 146 L148 170 L150 180 L132 172 L120 160 Z"/>
-          </g>
-          <!-- cockpit / engine details -->
-          <ellipse cx="110" cy="62" rx="5.5" ry="17" fill="#0b1315"/>
-          <path d="M104 128h12v22h-12z" fill="#0b1315" opacity=".85"/>
-          <circle cx="110" cy="166" r="7" fill="#0b1315"/>
-          <circle cx="110" cy="166" r="3" fill="#7df5c9"/>
-        </svg>
-        <!-- 当前驾驶飞船的真实俯视轮廓（由桥接按 vehicle.className 提供） -->
-        <img class="ship-img" id="shipImg" alt="" hidden>
-      </div>
-
-      <div class="hero-foot">
-        <span class="maker"><svg viewBox="0 0 24 24"><path d="M12 1.5 14 10l8.5 2L14 14l-2 8.5L10 14 1.5 12 10 10z" fill="currentColor"/></svg><span id="makerName">—</span></span>
-        <span class="vline"></span>
-        <span class="ship-name" id="shipName">—</span>
-      </div>
-
-      <div class="notice" id="notice"></div>
-    </section>
-
-    <!-- MIDDLE : system status -->
-    <section class="panel sys">
-      <div class="sys-title"><i>‹</i> 系统状态 <i>›</i></div>
-      <ul class="sys-list">
-        <li id="row-pwr"><svg class="ic"><use href="#i-pwr"/></svg><span class="nm">电力</span><span class="st">—</span></li>
-        <li id="row-wpn"><svg class="ic"><use href="#i-wpn"/></svg><span class="nm">武器</span><span class="st">—</span></li>
-        <li id="row-thr"><svg class="ic"><use href="#i-thr"/></svg><span class="nm">推进器</span><span class="st">—</span></li>
-        <li id="row-shld"><svg class="ic"><use href="#i-shld"/></svg><span class="nm">护盾</span><span class="st">—</span></li>
-        <li id="row-cool"><svg class="ic"><use href="#i-cool"/></svg><span class="nm">冷却</span><span class="st">—</span></li>
-        <li id="row-qdrv"><svg class="ic"><use href="#i-qdrv"/></svg><span class="nm">量子引擎</span><span class="st">—</span></li>
-        <li id="row-radr"><svg class="ic"><use href="#i-radr"/></svg><span class="nm">雷达</span><span class="st">—</span></li>
-      </ul>
-      <div class="sys-foot" id="sysFoot">—</div>
-    </section>
-
-    <!-- RIGHT : flight instruments -->
-    <section class="panel right">
-      <div class="r-main">
-
-        <div class="speed-block">
-          <div class="speed-left">
-            <div class="lbl">速度</div>
-            <div class="speed-val"><span id="speedVal">0</span><span class="unit">m/s</span></div>
-          </div>
-          <svg class="speed-dial" viewBox="0 0 120 120">
-            <path d="M18 96 A 54 54 0 1 1 102 96" fill="none" stroke="#123632" stroke-width="8" stroke-linecap="round"/>
-            <path id="speedArc" d="M18 96 A 54 54 0 1 1 102 96" fill="none" stroke="#7df5c9" stroke-width="8" stroke-linecap="round" stroke-dasharray="220" stroke-dashoffset="220"/>
-            <g id="speedNeedle" transform="rotate(-120 60 60)">
-              <path d="M60 60 L60 14" stroke="#dffcf2" stroke-width="4" stroke-linecap="round"/>
-              <circle cx="60" cy="60" r="6" fill="#dffcf2"/>
-            </g>
-          </svg>
-        </div>
-
-        <div class="speed-scale">
-          <div class="scale-labels">
-            <span class="sl-scm">SCM <b id="scmMax">—</b></span>
-            <span class="sl-ost">OST <b id="ostMax">—</b></span>
-          </div>
-          <div class="scale-bar"><i id="speedBar"></i><em id="speedPtr"></em></div>
-        </div>
-
-        <div class="cm-bar" id="cmBar">反制措施</div>
-
-        <div class="cm-counts">
-          <div class="cm-item" data-key="decoy" id="cmDecoy"><svg class="ic"><use href="#i-decoy"/></svg><span class="nm">诱饵余额</span><b id="decoyVal">—</b></div>
-          <div class="cm-item" data-key="noise" id="cmNoise"><svg class="ic"><use href="#i-noise"/></svg><span class="nm">噪声余额</span><b id="noiseVal">—</b></div>
-        </div>
-
-        <div class="wpn-row">
-          <svg class="ic"><use href="#i-wpn"/></svg>
-          <span class="nm">武器</span>
-          <b id="wpnReady">—</b>
-        </div>
-
-        <div class="bar-row">
-          <div class="bar-head"><span>护盾</span><b id="shieldPct">—</b></div>
-          <div class="bar"><i id="shieldBar"></i></div>
-        </div>
-
-        <div class="bar-row hull">
-          <div class="bar-head"><span>船体</span><b id="hullPct">—</b></div>
-          <div class="bar thick"><i id="hullBar"></i></div>
-        </div>
-
-      </div>
-
-      <div class="v-gauge" title="推力储备">
-        <span class="vg-top" id="vgTop">—</span>
-        <div class="vg-track"><i id="vgFill"></i><u class="m50"></u></div>
-        <span class="vg-bot">0</span>
-      </div>
-    </section>
-  </div>
-
-  <!-- ============================ BOTTOM ============================ -->
-  <div class="bottom">
-    <div class="row-main">
-
-      <div class="ctrl-grid">
-        <div class="ctrl" data-key="couple" id="ctrlCouple"><svg class="ic"><use href="#i-couple"/></svg><span class="nm">耦合</span><span class="st" id="coupleVal">—</span><span class="sq" id="coupleSq"></span></div>
-        <div class="ctrl" data-key="gear" id="ctrlGear"><svg class="ic"><use href="#i-gear"/></svg><span class="nm">起落架</span><span class="st" id="gearVal">—</span><span class="sq" id="gearSq"></span></div>
-        <div class="ctrl" data-key="cruise" id="ctrlCruise"><svg class="ic"><use href="#i-cruise"/></svg><span class="nm">巡航</span><span class="st" id="cruiseVal">—</span><span class="sq" id="cruiseSq"></span></div>
-        <div class="ctrl" id="ctrlVtol"><svg class="ic"><use href="#i-vtol"/></svg><span class="nm">垂直起降</span><span class="st" id="vtolVal">—</span><span class="sq" id="vtolSq"></span></div>
-      </div>
-
-      <div class="master" data-key="master_scm" id="masterBox">
-        <span class="m1" id="masterLine1">SCM</span>
-        <span class="m2" id="masterLine2">模式</span>
-      </div>
-
-      <div class="alerts">
-        <div class="chip" id="chipHit"><i></i>受击</div>
-        <div class="chip" id="chipMisl"><i></i>导弹</div>
-        <div class="chip" id="chipProx"><i></i>接近</div>
-      </div>
-
-      <div class="altbox">
-        <div class="kv"><span class="k">海拔高度</span><b class="v" id="altVal">—</b></div>
-        <div class="kv"><span class="k">雷达离地高度</span><b class="v" id="radarAltVal">—</b></div>
-      </div>
-
-      <div class="locbox">
-        <div class="loc-name" id="locName">—</div>
-        <div class="kv"><span class="k">司法管辖区</span><b class="v" id="jurName">—</b></div>
-      </div>
-    </div>
-
-    <div class="footer">
-      <div class="advisory" id="advisory">未提供故障通告 —</div>
-      <div class="stats">
-        <div class="stat"><span class="k">遥测频率</span><b><span id="statHz">—</span><small>Hz</small></b></div>
-        <div class="stat"><span class="k">最平滑帧率</span><b><span id="statFps">—</span><small>FPS</small></b></div>
-        <div class="stat"><span class="k">延迟</span><b><span id="statPing">—</span><small>ms</small></b></div>
-        <div class="stat"><span class="k">UTC</span><b><span id="statUtc">--:--:--</span></b></div>
-      </div>
-    </div>
-
-    <div class="disclaimer">非官方粉丝工具 · 与 RSI / CIG 无关 · Unofficial fan tool, not affiliated with RSI or CIG</div>
-  </div>
-
-  <div class="toast" id="toast"></div>
-</div>
-
-<!-- portrait blocker sits at viewport level so it covers the whole screen on iOS too -->
-<div class="rotate-hint"><svg viewBox="0 0 24 24"><rect x="7" y="3" width="10" height="18" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M2 10a10 10 0 0 1 5-5M22 14a10 10 0 0 1-5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><span>请横屏使用</span></div>
-
-<!-- safe-area probe (iOS notch / home indicator) and body-level modals: pairing + iOS install help -->
 <div id="safeProbe" aria-hidden="true"></div>
+<canvas id="cockpit" aria-label="星盒 StarBox 驾驶舱" tabindex="0"></canvas>
+<div id="rotateHint"><svg viewBox="0 0 24 24"><rect x="7" y="3" width="10" height="18" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M2 10a10 10 0 0 1 5-5M22 14a10 10 0 0 1-5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><span>请横屏使用</span></div>
 
-<div class="modal-mask" id="pairModal" hidden>
-  <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="pairTitle">
-    <div class="modal-title" id="pairTitle">连接桥接</div>
-    <p class="modal-desc">请输入电脑桥接窗口里打印的 6 位配对码（PAIRING CODE）。配对一次后会自动记住。</p>
-    <input class="modal-input" id="pairInput" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="64" placeholder="6 位配对码">
-    <p class="modal-err" id="pairErr" hidden>配对码不正确或桥接未响应，请查看电脑上的配对码后重试。</p>
+<!-- 悬浮控制（仅浏览器里显示：全屏 / 安装） -->
+<div id="floatCtl">
+  <button id="btnFullscreen" type="button" title="全屏显示">⛶ 全屏</button>
+  <button id="btnInstall" type="button" hidden>安装到桌面</button>
+</div>
+
+<!-- 配对 / 连接弹窗 -->
+<div class="modal-mask" id="linkModal" hidden>
+  <div class="modal-card" role="dialog" aria-modal="true">
+    <div class="modal-title" id="linkTitle">游戏连接</div>
+    <p class="modal-desc">填写电脑桥接窗口中显示的地址与 6 位配对码（PAIRING CODE）。同一 Wi-Fi 下只需填一次。</p>
+    <label class="modal-label">桥接地址（默认当前网页地址）</label>
+    <input class="modal-input" id="inHost" type="text" inputmode="url" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="192.168.1.2:8787">
+    <label class="modal-label">配对码 / 设备令牌</label>
+    <input class="modal-input" id="inToken" type="text" inputmode="numeric" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="128" placeholder="6 位配对码">
+    <label class="modal-label">遥测密码（可选，一般留空）</label>
+    <input class="modal-input" id="inPass" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="桥接未设置时留空">
+    <p class="modal-err" id="linkErr" hidden></p>
     <div class="modal-btns">
-      <button class="modal-btn ghost" id="pairCancel" type="button">稍后</button>
-      <button class="modal-btn primary" id="pairOk" type="button">连接</button>
+      <button class="modal-btn ghost" id="linkCancel" type="button">取消</button>
+      <button class="modal-btn ghost" id="linkCheckUpdate" type="button">检测新版本</button>
+      <button class="modal-btn primary" id="linkOk" type="button">连接并保存</button>
     </div>
   </div>
 </div>
 
-<div class="modal-mask" id="iosHint" hidden>
-  <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="iosHintTitle">
-    <div class="modal-title" id="iosHintTitle">添加到主屏幕 · iPhone / iPad</div>
-    <p class="modal-desc">在 Safari 中打开本页后，点击底部工具栏的「分享」按钮，再选择「添加到主屏幕」，即可像 App 一样全屏运行。</p>
-    <div class="ios-share">
-      <svg viewBox="0 0 24 24"><path d="M12 3v12M8 7l4-4 4 4M6 11H5a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7a2 2 0 0 0-2-2h-1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-      <span>分享 → 添加到主屏幕</span>
-    </div>
-    <p class="modal-note">iOS 不支持网页「自动安装」和「锁定横屏」，请横握设备使用；若会自动息屏，可在 设置 → 显示与亮度 → 自动锁定 中调长时间。连接电脑桥接后所有仪表与操作均可正常使用。</p>
+<!-- 安装 / 全屏帮助 -->
+<div class="modal-mask" id="installModal" hidden>
+  <div class="modal-card" role="dialog" aria-modal="true">
+    <div class="modal-title" id="installTitle">全屏与桌面图标</div>
+    <div class="modal-desc" id="installBody"></div>
     <div class="modal-btns">
-      <button class="modal-btn primary" id="iosHintClose" type="button">知道了</button>
+      <button class="modal-btn primary" id="installClose" type="button">知道了</button>
     </div>
   </div>
 </div>
 
-<script src="app.js"></script>
+<!-- 更新提示 -->
+<div class="modal-mask" id="updateModal" hidden>
+  <div class="modal-card" role="dialog" aria-modal="true">
+    <div class="modal-title" id="updateTitle">发现新版本</div>
+    <p class="modal-desc" id="updateBody"></p>
+    <div class="modal-btns">
+      <button class="modal-btn ghost" id="updateNo" type="button">稍后</button>
+      <button class="modal-btn primary" id="updateYes" type="button">是，更新</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast" hidden></div>
+<input id="hiddenInput" type="text" autocomplete="off" aria-hidden="true" tabindex="-1"
+       style="position:fixed;left:-9999px;top:0;opacity:0;width:1px;height:1px">
+
+<script src="lang.js"></script>
+<script src="cockpit-data.js"></script>
+<script src="cockpit.js"></script>
 </body>
 </html>

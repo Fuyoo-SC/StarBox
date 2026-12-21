@@ -1,0 +1,81 @@
+html, body {
+  margin: 0; padding: 0; width: 100%; height: 100%;
+  background: #040a10; color: #e6f0ff; overflow: hidden;
+  overscroll-behavior: none; touch-action: none;
+  -webkit-user-select: none; user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans SC", "HarmonyOS Sans SC", system-ui, sans-serif;
+}
+#cockpit {
+  position: fixed; left: 0; top: 0; width: 100%; height: 100%;
+  display: block; touch-action: none; outline: none;
+}
+#safeProbe {
+  position: fixed; left: 0; top: 0; width: 0; height: 0; visibility: hidden;
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  padding-left: env(safe-area-inset-left, 0px);
+}
+#rotateHint {
+  display: none; position: fixed; inset: 0; z-index: 90;
+  background: #040a10; color: #9fc8ff; align-items: center; justify-content: center;
+  flex-direction: column; gap: 18px; font-size: 20px; letter-spacing: 2px;
+}
+#rotateHint svg { width: 64px; height: 64px; animation: rot 2.2s ease-in-out infinite; }
+@keyframes rot { 0%, 25% { transform: rotate(0deg); } 65%, 100% { transform: rotate(90deg); } }
+@media (orientation: portrait) and (max-width: 760px) {
+  #rotateHint { display: flex; }
+}
+#floatCtl {
+  position: fixed; right: max(10px, env(safe-area-inset-right, 0px));
+  bottom: max(8px, env(safe-area-inset-bottom, 0px));
+  z-index: 40; display: flex; gap: 6px; opacity: .55; transition: opacity .2s;
+}
+#floatCtl:hover, #floatCtl:active { opacity: 1; }
+#floatCtl button {
+  border: 1px solid rgba(150, 200, 255, .45); background: rgba(6, 20, 34, .78);
+  color: #dcebff; border-radius: 8px; padding: 5px 9px; font-size: 12px;
+  backdrop-filter: blur(4px); cursor: pointer;
+}
+#floatCtl button:active { background: rgba(40, 90, 140, .9); }
+body.standalone #floatCtl, body.harmony #floatCtl { display: none; }
+.modal-mask {
+  position: fixed; inset: 0; z-index: 100; display: flex; align-items: center; justify-content: center;
+  background: rgba(2, 8, 14, .72); backdrop-filter: blur(3px); padding: 16px;
+  -webkit-user-select: text; user-select: text;
+}
+.modal-mask[hidden] { display: none; }
+.modal-card {
+  width: min(440px, 100%); max-height: 92vh; overflow: auto; box-sizing: border-box;
+  background: linear-gradient(160deg, #0c2238, #071523);
+  border: 1px solid rgba(130, 180, 240, .55); border-radius: 14px;
+  padding: 20px 20px 16px; box-shadow: 0 18px 60px rgba(0, 0, 0, .65), inset 0 0 0 1px rgba(255, 255, 255, .04);
+}
+.modal-title { font-size: 19px; font-weight: 700; color: #f0f6ff; margin-bottom: 8px; letter-spacing: .5px; }
+.modal-desc { font-size: 13.5px; line-height: 1.65; color: #a9c2df; margin: 0 0 12px; white-space: pre-line; }
+.modal-label { display: block; font-size: 12px; color: #84a8cf; margin: 10px 0 4px; }
+.modal-input {
+  width: 100%; box-sizing: border-box; padding: 10px 12px; font-size: 15px;
+  background: #061421; color: #f0f6ff; border: 1px solid rgba(110, 160, 220, .55);
+  border-radius: 9px; outline: none; font-family: inherit;
+}
+.modal-input:focus { border-color: #8fc4f5; box-shadow: 0 0 0 2px rgba(143, 196, 245, .2); }
+.modal-err { color: #ff8a8a; font-size: 12.5px; margin: 10px 0 0; }
+.modal-btns { display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px; flex-wrap: wrap; }
+.modal-btn {
+  border-radius: 9px; padding: 10px 15px; font-size: 14px; font-weight: 600; cursor: pointer;
+  border: 1px solid rgba(130, 180, 240, .5); background: rgba(20, 48, 84, .6); color: #dcebff;
+  font-family: inherit;
+}
+.modal-btn.primary { background: #8fc4f5; color: #071522; border-color: #cfe6ff; }
+.modal-btn:active { transform: translateY(1px); filter: brightness(1.15); }
+#toast {
+  position: fixed; left: 50%; bottom: max(74px, calc(env(safe-area-inset-bottom, 0px) + 58px));
+  transform: translateX(-50%); z-index: 70; pointer-events: none;
+  background: rgba(5, 18, 30, .92); color: #d9f2ff; border: 1px solid rgba(130, 200, 255, .55);
+  border-radius: 10px; padding: 8px 16px; font-size: 13.5px; max-width: 80vw; text-align: center;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, .5);
+}
+#toast.bad { border-color: rgba(255, 120, 120, .7); color: #ffd6d6; }
+#toast[hidden] { display: none; }

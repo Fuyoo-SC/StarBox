@@ -12,6 +12,12 @@ app/*.log
 app/demo-frame.json
 
 # 构建产物
+harmony/**/oh_modules/
+harmony/.hvigor/
+harmony/**/build/
+harmony/**/.preview/
+harmony/local.properties
+*.hap
 android/out/
 android/build/
 android/build.log

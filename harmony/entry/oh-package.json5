@@ -1,0 +1,9 @@
+{
+  "name": "entry",
+  "version": "16.9.5",
+  "description": "星盒 StarBox 鸿蒙入口模块",
+  "main": "",
+  "author": "Fuyoo",
+  "license": "MIT",
+  "dependencies": {}
+}

@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "星盒 StarBox 驾驶舱"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "星际公民手机仪表盘鸿蒙版"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "星盒 StarBox"
+    }
+  ]
+}

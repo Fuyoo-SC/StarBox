@@ -12,7 +12,8 @@
 ## 一、下载
 
 - 打开右侧 [**Releases**](https://github.com/Fuyoo-SC/StarBox/releases/latest)，下载 **`StarBox.zip`**（完整分发包，推荐）或单独下载 `StarBox.apk`。
-- **iPhone / iPad**：不用装东西，解压 `StarBox.zip` 后按第 3 步用 Safari 打开网页即可（功能比安卓版少）。
+- **iPhone / iPad**：无需安装包，解压 `StarBox.zip` 后按第 3 步用 Safari 打开网页并「添加到主屏幕」，即可全屏使用（功能已对齐 Android v16.9.5，详见 [`IOS用户看这里.txt`](IOS用户看这里.txt)）。
+- **鸿蒙 HarmonyOS NEXT**：原生 ArkTS 工程在 [`harmony/`](harmony/) 目录，功能 100% 对齐 Android v16.9.5，自行构建签名或下载 Release 的 `StarBox.hap`，详见 [`鸿蒙用户看这里.txt`](鸿蒙用户看这里.txt)。
 
 ## 二、解压后你会看到什么
 
@@ -38,7 +39,8 @@
 **第 3 步 · 手机连接**
 手机和电脑连同一个 Wi-Fi（或电脑热点）：
 - **安卓**：把 `StarBox.apk` 传到手机安装；打开 App → 右上角「游戏连接」→ 填 6 位配对码 → 点「连接并保存」。配对码只需填一次。
-- **iPhone / iPad**：Safari 打开 `http://电脑IP:8787` → 点「分享 → 添加到主屏幕」。在 App 里同样填配对码连接。
+- **iPhone / iPad**：Safari 打开 `http://电脑IP:8787` → 点「分享 → 添加到主屏幕」（iOS 26 保持「作为网页 App 打开」开启）。在 App 里同样填配对码连接。
+- **鸿蒙 HarmonyOS NEXT**：安装签名后的 `StarBox.hap`（DevEco Studio 构建，或从 Release 下载）→ 右上角「游戏连接」填 `电脑IP:8787` 与 6 位配对码。详见 `鸿蒙用户看这里.txt`。
 
 坐进驾驶座自动显示飞船仪表；离开驾驶座切到玩家模式；没电的飞船会直接显示「一键启动」。
 
@@ -53,14 +55,16 @@
 - **心率告警**：心率超过阈值变黄色告警，危险值变红色告警（边框闪烁、心电同步变色）。
 - **远程炮塔**：按飞船 / 座位实际可用的遥控炮塔数量循环（圣骑士 1 个，C2 2 个）。官方遥测接口不开放「退出遥控炮塔」动作，点「退出炮塔」会提示你在游戏内按 **Y** 退出，退出后按钮自动复位。
 - **通知与语言**：27 类游戏通知（点通知栏展开、长按进设置）；界面支持 16 种语言；自动检测新版本。
-- **全终端适配**：手机、平板、折叠屏自动排版；Android 有原生 App，iPhone / iPad 用 Safari 网页版（添加到主屏幕后全屏运行）。
+- **全终端适配**：手机、平板、折叠屏自动排版；Android 原生 App；鸿蒙 HarmonyOS NEXT ArkTS 原生 HAP；iPhone / iPad 用 Safari PWA 网页版（添加到主屏幕后全屏运行，功能与 Android v16.9.5 一致）。
 
 ## 五、目录（仓库源码）
 
 | 路径 | 内容 |
 |---|---|
-| `app/` | Node.js 桥接（gRPC → SSE）+ 手机网页（PWA） |
+| `app/` | Node.js 桥接（gRPC → SSE）+ 手机网页（PWA，与 Android v16.9.5 同套 Canvas 驾驶舱） |
 | `android/` | Android 原生 App 源码（纯 Java Canvas） |
+| `harmony/` | 鸿蒙 HarmonyOS NEXT 原生工程（ArkTS + ArkWeb 离线驾驶舱，HAP） |
+| `IOS用户看这里.txt` / `鸿蒙用户看这里.txt` | 移动端平台使用说明（iOS Safari PWA / 鸿蒙原生版） |
 | `proto/` | CIG 官方遥测接口定义 |
 | `start-mfd.bat` | 启动电脑端桥接（桥接 v1.6.1；检测到旧版会自动停掉并重启） |
 | `使用说明.md` | 完整文档：遥测字段、动作清单、排错、自定义按钮 |

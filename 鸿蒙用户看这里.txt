@@ -1,0 +1,55 @@
+星盒 StarBox · 鸿蒙 HarmonyOS NEXT 使用指南
+=============================================
+鸿蒙 NEXT 不兼容 Android APK，星盒提供 ArkTS 原生 HAP 工程（工程目录：harmony/）。
+应用内离线内置与 Android v16.9.5 完全一致的驾驶舱引擎，功能 100% 对齐：
+飞船 / 玩家双模式、4 页轮转、自定义按键、表情收藏拖拽、主题色、整体告警、
+预览模式、16 种语言、通知中心、更新检测。
+
+【地址】
+  工程目录：https://github.com/Fuyoo-SC/StarBox/tree/main/harmony
+  发布页面：https://github.com/Fuyoo-SC/StarBox/releases/latest
+  桥接地址：http://电脑IP:8787（电脑启动星盒桥接后窗口中显示的局域网地址）
+
+【一、获取 / 构建 HAP】
+  方式 A（自行构建，推荐开发者）：
+    1. 安装 DevEco Studio 5.0 及以上（API 12）。
+    2. File → Open 打开本仓库的 harmony 文件夹，等待 Sync 完成
+       （如提示 hvigor 版本不匹配，按提示一键 Sync 即可）。
+    3. File → Project Structure → Signing Configs，勾选
+       「Automatically generate signature」（需登录华为账号，自动调试签名）。
+    4. Build → Build Hap(s)/APP(s) → Build Hap(s)。
+       产物：harmony/entry/build/default/outputs/default/entry-default-signed.hap
+  方式 B（下载分发）：
+    关注 GitHub Release。开发者把签名后的 HAP 命名为 StarBox.hap 上传到 Release 附件，
+    手机浏览器下载后安装即可；应用内「检测新版本」也会优先打开 StarBox.hap 下载。
+
+【二、安装到手机】
+  1. 手机开启开发者模式：设置 → 关于手机 → 连续点击版本号（HarmonyOS 版本）7 次；
+     再到 设置 → 系统 → 开发者选项，打开「USB 调试」或「无线调试」。
+  2. USB 连接电脑（或无线调试配对），在电脑执行：
+       hdc install entry-default-signed.hap
+     也可以在 DevEco Studio 中选中设备后直接点击 Run。
+  3. 重要提示：HarmonyOS NEXT 零售机对侧载签名 HAP 有限制，未签名或签名不受信任的
+     HAP 可能被系统拒绝安装。可行方式：
+       · 开发者模式 + DevEco 自动调试签名（适合个人自用）；
+       · 华为应用市场 / 企业内部分发（适合公开发布）；
+       · 新版系统如限制 ADB 侧载，请以华为官方开发者文档为准。
+  4. 更新时直接覆盖安装新版 HAP 即可（包名相同 com.scmfd.starbox），本地保存的
+     键位、收藏、主题与语言不会丢失，无需卸载旧版。
+
+【三、连接与使用】
+  1. 电脑启动星盒桥接并保持运行，手机与电脑连接同一个 Wi-Fi。
+     注意：鸿蒙版通过内置网页引擎访问桥接，需要电脑桥接支持跨域（仓库最新 app/server.js，
+     已在 /api/*、/events 与静态资源加入 Access-Control-Allow-Origin）。旧版桥接请更新
+     app\server.js 后重新启动，否则可能提示连接失败。
+  2. 打开「星盒 StarBox」，首次启动会弹出「游戏连接」：
+     地址填 电脑IP:8787（例 192.168.1.20:8787），配对码填桥接窗口里的 6 位数字，
+     点「连接并保存」。下次打开自动连接。
+  3. 应用自动横屏全屏、保持亮屏；操作与 Android 版完全一致。
+  4. 断线时点「预览模式」可离线熟悉界面和自定义键位，不会向游戏发送任何输入。
+
+【四、应用内更新（自行下载分发）】
+  · 顶部 L 语言面板 →「检测新版本」，或启动后自动检测。
+  · 发现新版本会弹窗；点「是，更新」→ 调用系统浏览器打开 GitHub Release 的
+    StarBox.hap 下载链接 → 下载完成后打开安装，覆盖旧版即可保留数据。
+  · 若弹窗提示没有 HAP 附件，会打开 Release 页面，可下载最新 StarBox.hap。

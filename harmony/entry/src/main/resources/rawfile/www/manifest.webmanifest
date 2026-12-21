@@ -1,0 +1,21 @@
+{
+  "name": "星盒 StarBox · 星际公民手机仪表盘",
+  "short_name": "星盒 StarBox",
+  "description": "《星际公民》手机驾驶舱：飞船状态、生命体征、自定义按键、表情收藏、整体告警与船厂主题色。",
+  "id": "./",
+  "start_url": "./",
+  "scope": "./",
+  "display": "fullscreen",
+  "display_override": ["fullscreen", "standalone"],
+  "orientation": "landscape",
+  "background_color": "#040a10",
+  "theme_color": "#050a0b",
+  "lang": "zh-CN",
+  "categories": ["games", "utilities"],
+  "icons": [
+    { "src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
