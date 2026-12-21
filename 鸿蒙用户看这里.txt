@@ -19,9 +19,10 @@
        「Automatically generate signature」（需登录华为账号，自动调试签名）。
     4. Build → Build Hap(s)/APP(s) → Build Hap(s)。
        产物：harmony/entry/build/default/outputs/default/entry-default-signed.hap
-  方式 B（下载分发）：
-    关注 GitHub Release。开发者把签名后的 HAP 命名为 StarBox.hap 上传到 Release 附件，
-    手机浏览器下载后安装即可；应用内「检测新版本」也会优先打开 StarBox.hap 下载。
+  方式 B（下载 / 分发说明）：
+    GitHub Release 可以放签名后的 StarBox.hap 供下载，但请注意：
+    鸿蒙 NEXT 普通用户只能从华为应用市场安装应用，手机浏览器下载的 HAP 点开不会安装；
+    调试签名 HAP 绑定设备 UDID，也只能在开发者模式下用电脑 hdc 安装。详见下方【二】。
 
 【二、安装到手机】
   1. 手机开启开发者模式：设置 → 关于手机 → 连续点击版本号（HarmonyOS 版本）7 次；
@@ -29,13 +30,17 @@
   2. USB 连接电脑（或无线调试配对），在电脑执行：
        hdc install entry-default-signed.hap
      也可以在 DevEco Studio 中选中设备后直接点击 Run。
-  3. 重要提示：HarmonyOS NEXT 零售机对侧载签名 HAP 有限制，未签名或签名不受信任的
-     HAP 可能被系统拒绝安装。可行方式：
-       · 开发者模式 + DevEco 自动调试签名（适合个人自用）；
-       · 华为应用市场 / 企业内部分发（适合公开发布）；
-       · 新版系统如限制 ADB 侧载，请以华为官方开发者文档为准。
-  4. 更新时直接覆盖安装新版 HAP 即可（包名相同 com.scmfd.starbox），本地保存的
-     键位、收藏、主题与语言不会丢失，无需卸载旧版。
+  3. 重要提示：HarmonyOS NEXT 对 HAP 安装有严格限制，没有“手机点一下 HAP 就安装”的
+     通用方式。可行方式：
+       · 个人自用 / 小范围测试：开发者模式 + DevEco 自动调试签名（绑定设备 UDID），
+         用电脑 hdc install 或 DevEco Run；换手机需把新设备 UDID 加入 Profile 重新打包。
+       · 公开发布 / 多人一键安装更新：上架华为应用市场（或 AppGallery Connect
+         邀请测试 / 内部测试），用户从应用市场安装与更新；这是普通用户唯一的安装通道。
+       · 企业批量：申请 In-house 企业账号走专用 Deeplink，或 MDM 离线安装（均面向企业）。
+       · 华为开发者文档中的「本地安装」目前仅支持 PC/2in1（API 26.0.1+），不适用于手机。
+     Release 里的 HAP 适合备份、开发者自用或配合电脑 hdc 安装，不能当作手机端一键安装包。
+  4. 更新时，同包名（com.scmfd.starbox）、同签名的 HAP 覆盖安装即可，本地保存的
+     键位、收藏、主题与语言不会丢失；但普通用户仍受上面的安装通道限制。
 
 【三、连接与使用】
   1. 电脑启动星盒桥接并保持运行，手机与电脑连接同一个 Wi-Fi。
@@ -48,8 +53,10 @@
   3. 应用自动横屏全屏、保持亮屏；操作与 Android 版完全一致。
   4. 断线时点「预览模式」可离线熟悉界面和自定义键位，不会向游戏发送任何输入。
 
-【四、应用内更新（自行下载分发）】
-  · 顶部 L 语言面板 →「检测新版本」，或启动后自动检测。
-  · 发现新版本会弹窗；点「是，更新」→ 调用系统浏览器打开 GitHub Release 的
-    StarBox.hap 下载链接 → 下载完成后打开安装，覆盖旧版即可保留数据。
-  · 若弹窗提示没有 HAP 附件，会打开 Release 页面，可下载最新 StarBox.hap。
+【四、应用内更新说明】
+  · 顶部 L 语言面板 →「检测新版本」，或启动后自动检测；发现新版本会弹窗并打开
+    Release / StarBox.hap 下载。
+  · 受鸿蒙 NEXT 限制，下载的 HAP 不能由应用直接拉起安装，也无法在应用内一键覆盖升级。
+  · 若上架华为应用市场，可在应用内接入 AppGallery Kit（checkAppUpdate /
+    showUpdateDialog）实现真正的系统级一键更新；HAP 直接覆盖安装仅适用于开发者模式
+    + hdc / DevEco 的自用与测试场景。

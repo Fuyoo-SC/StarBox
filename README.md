@@ -13,7 +13,7 @@
 
 - 打开右侧 [**Releases**](https://github.com/Fuyoo-SC/StarBox/releases/latest)，下载 **`StarBox.zip`**（完整分发包，推荐）或单独下载 `StarBox.apk`。
 - **iPhone / iPad**：无需安装包，解压 `StarBox.zip` 后按第 3 步用 Safari 打开网页并「添加到主屏幕」，即可全屏使用（功能已对齐 Android v16.9.5，详见 [`IOS用户看这里.txt`](IOS用户看这里.txt)）。
-- **鸿蒙 HarmonyOS NEXT**：原生 ArkTS 工程在 [`harmony/`](harmony/) 目录，功能 100% 对齐 Android v16.9.5，自行构建签名或下载 Release 的 `StarBox.hap`，详见 [`鸿蒙用户看这里.txt`](鸿蒙用户看这里.txt)。
+- **鸿蒙 HarmonyOS NEXT**：原生 ArkTS 工程在 [`harmony/`](harmony/) 目录，功能 100% 对齐 Android v16.9.5；可自行用 DevEco Studio 构建签名，Release 的 `StarBox.hap` 供下载/备份（鸿蒙手机不能直接安装下载的 HAP，需走应用市场或开发者模式 hdc，详见 [`鸿蒙用户看这里.txt`](鸿蒙用户看这里.txt)）。
 
 ## 二、解压后你会看到什么
 
@@ -40,7 +40,7 @@
 手机和电脑连同一个 Wi-Fi（或电脑热点）：
 - **安卓**：把 `StarBox.apk` 传到手机安装；打开 App → 右上角「游戏连接」→ 填 6 位配对码 → 点「连接并保存」。配对码只需填一次。
 - **iPhone / iPad**：Safari 打开 `http://电脑IP:8787` → 点「分享 → 添加到主屏幕」（iOS 26 保持「作为网页 App 打开」开启）。在 App 里同样填配对码连接。
-- **鸿蒙 HarmonyOS NEXT**：安装签名后的 `StarBox.hap`（DevEco Studio 构建，或从 Release 下载）→ 右上角「游戏连接」填 `电脑IP:8787` 与 6 位配对码。详见 `鸿蒙用户看这里.txt`。
+- **鸿蒙 HarmonyOS NEXT**：用 DevEco Studio 构建并签名 `StarBox.hap` 后，在开发者模式下通过电脑 `hdc install` 安装（或上架华为应用市场后从应用市场安装）→ 右上角「游戏连接」填 `电脑IP:8787` 与 6 位配对码。详见 `鸿蒙用户看这里.txt`。
 
 坐进驾驶座自动显示飞船仪表；离开驾驶座切到玩家模式；没电的飞船会直接显示「一键启动」。
 
