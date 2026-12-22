@@ -1,10 +1,9 @@
 {
-  vnamev: ventryv,
-  vversionv: v17.0.0v,
-  vdescriptionv: v星盒 StarBox 鸿蒙入口模块v,
-  vmainv: vv,
-  vauthorv: vFuyoov,
-  vlicensev: vMITv,
-  vdependenciesv: {}
+  "name": "entry",
+  "version": "17.0.2",
+  "description": "星盒 StarBox 鸿蒙入口模块",
+  "main": "",
+  "author": "Fuyoo",
+  "license": "MIT",
+  "dependencies": {}
 }
-

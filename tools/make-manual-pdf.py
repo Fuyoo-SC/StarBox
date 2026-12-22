@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""星盒 StarBox 17.0.1 正式版 使用说明书（图文完整功能与按键操作版）"""
+"""星盒 StarBox 17.0.2 正式版 使用说明书（图文完整功能与按键操作版）"""
 import os
 from PIL import Image as PILImage
 from reportlab.lib.pagesizes import A4
@@ -32,13 +32,13 @@ def page_bg(c, doc):
     if doc.page == 1:
         c.setFillColor(HexColor('#0B1B33')); c.rect(0, 0, A4[0], A4[1], stroke=0, fill=1)
         c.setFillColor(HexColor('#12345A')); c.rect(0, A4[1]-10*mm, A4[0], 10*mm, stroke=0, fill=1)
-        c.setFillColor(HexColor('#56C8FF')); c.setFont('YH', 8.5); c.drawString(16*mm, A4[1]-7*mm, '星盒 StarBox 17.0.1 正式版 · 使用说明书')
+        c.setFillColor(HexColor('#56C8FF')); c.setFont('YH', 8.5); c.drawString(16*mm, A4[1]-7*mm, '星盒 StarBox 17.0.2 正式版 · 使用说明书')
         c.setFillColor(HexColor('#8FA6C4')); c.drawRightString(A4[0]-16*mm, 10*mm, '作者游戏内 ID：Fuyoo')
     else:
         c.setFillColor(HexColor('#F5F8FC')); c.rect(0, 0, A4[0], A4[1], stroke=0, fill=1)
         c.setFillColor(HexColor('#0B1B33')); c.rect(0, A4[1]-11*mm, A4[0], 11*mm, stroke=0, fill=1)
         c.setFillColor(HexColor('#56C8FF')); c.rect(0, A4[1]-12*mm, A4[0], 1.2*mm, stroke=0, fill=1)
-        c.setFillColor(HexColor('#E8F0F8')); c.setFont('YH', 8.5); c.drawString(16*mm, A4[1]-7.2*mm, '星盒 StarBox 17.0.1 正式版 · 使用说明书')
+        c.setFillColor(HexColor('#E8F0F8')); c.setFont('YH', 8.5); c.drawString(16*mm, A4[1]-7.2*mm, '星盒 StarBox 17.0.2 正式版 · 使用说明书')
         c.setFillColor(HexColor('#7C91A8')); c.drawRightString(A4[0]-16*mm, 10*mm, '第 %d 页 · 作者游戏内 ID：Fuyoo' % doc.page)
     c.restoreState()
 
@@ -72,7 +72,7 @@ def table(rows, widths, font=9.0, lead=13.5):
 # ---------- cover ----------
 S.append(Spacer(1, 10*mm))
 S.append(Paragraph('星盒 <font color="#56C8FF">StarBox</font>', st('t', 34, 42, white, True, TA_CENTER, 4)))
-S.append(Paragraph('17.0.1 正式版 使用说明书', st('t2', 16, 22, HexColor('#56C8FF'), False, TA_CENTER, 4)))
+S.append(Paragraph('17.0.2 正式版 使用说明书', st('t2', 16, 22, HexColor('#56C8FF'), False, TA_CENTER, 4)))
 S.append(Paragraph('星际公民 · 手机 / 平板遥测仪表盘 ｜ 电脑端 · 桥接程序 · 移动端', st('t3', 10.5, 16, HexColor('#8FA6C4'), False, TA_CENTER, 8)))
 picture('cover.png', 162, 92)
 S.append(Spacer(1, 8*mm))
@@ -160,7 +160,7 @@ table([
 PB()
 
 # ---------- 5 ----------
-P('五、语音环形菜单与语音播报设置（17.0.1 重点）', h1)
+P('五、语音环形菜单与语音播报设置（17.0.2 重点）', h1)
 P('点击中央中心圈打开语音环形菜单。根菜单保留：播报总开关、识别语言、AI 音色、播报项目、试听播报、AI 大脑、语音播报设置、辅助降落、语音状态；原「声音大小」入口已合并到「语音播报设置」。', body)
 P('「语音播报设置」为 2 页可调参数，每个可调项的扇区内侧（靠中心圈）是「−」，外侧是「+」；点按后立即生效，顶部气泡显示调整后的当前值，到达上 / 下限时提示「已到边界」。', body)
 table([
@@ -176,7 +176,7 @@ table([
     ['饥饿提醒阈值', '5–60%，每档 5%', '玩家饥饿低于该值时提醒进食。'],
     ['诱饵余量提醒', '1–10 发，每档 1 发', '热诱弹 / 诱饵余量不高于该值时提醒。'],
 ], [36*mm, 58*mm, 74*mm])
-P('17.0.1 语音播报修复：收紧全局播报间隔、同一语音短时间去重与持续告警复播间隔；水分、饥饿、燃料等低量提醒首次进入阈值立即播报一次，之后按设定频率提示，数值恢复后重新计数，解决低水分时反复刷屏。此改动同步电脑端、Android、iOS / Web 与 HarmonyOS。', body)
+P('17.0.2 语音播报修复：收紧全局播报间隔、同一语音短时间去重与持续告警复播间隔；水分、饥饿、燃料等低量提醒首次进入阈值立即播报一次，之后按设定频率提示，数值恢复后重新计数，解决低水分时反复刷屏。此改动同步电脑端、Android、iOS / Web 与 HarmonyOS。', body)
 PB()
 
 # ---------- 6 ----------
@@ -255,9 +255,9 @@ P('6. 游戏内地面载具部分功能不可用？', h2)
 P('官方地面载具遥测数据存在缺失，星盒正持续适配；可能遇到小 bug，请以游戏实际反馈为准。IOS 及鸿蒙端未经逐机测试，请结合压缩包内说明尝试。')
 SP(3)
 P('温馨提示', h2)
-P('星盒制作非常不易，17.0.1 由作者一个人连续和豆包鏖战数天熬大夜做出，希望能带给您不错的星际公民移动遥测体验。若使用满意，欢迎在设置页通过爱发电或 ko-fi 支持作者。')
+P('星盒制作非常不易，17.0.2 由作者一个人连续和豆包鏖战数天熬大夜做出，希望能带给您不错的星际公民移动遥测体验。若使用满意，欢迎在设置页通过爱发电或 ko-fi 支持作者。')
 SP(4)
-P('星盒 StarBox 17.0.1 正式版（第 46 版 / Android versionCode 46 / HarmonyOS versionCode 170001）  ·  非官方粉丝工具，与 Roberts Space Industries / Cloud Imperium Games 无关。', st('foot',9.2,14.5,DIM,False,TA_CENTER,2))
+P('星盒 StarBox 17.0.2 正式版（第 47 版 / Android versionCode 47 / HarmonyOS versionCode 170002）  ·  非官方粉丝工具，与 Roberts Space Industries / Cloud Imperium Games 无关。', st('foot',9.2,14.5,DIM,False,TA_CENTER,2))
 P('项目地址：https://github.com/Fuyoo-SC/StarBox  ·  作者游戏内 ID：Fuyoo', st('foot2',9.2,14.5,DIM,False,TA_CENTER,2))
 doc.build(S)
 print('PDF ok', os.path.getsize(OUT))

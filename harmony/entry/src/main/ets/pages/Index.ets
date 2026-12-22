@@ -38,7 +38,7 @@ struct Index {
 
   build() {
     Column() {
-      // 离线内置与 Android / Web v17.0.0 完全一致的驾驶舱引擎（Canvas 虚拟画布 1500×900）
+      // 离线内置与 Android / Web v17.0.2 完全一致的驾驶舱引擎（Canvas 虚拟画布 1500×900）
       Web({ src: $rawfile('www/index.html'), controller: this.controller })
         .javaScriptAccess(true)
         .domStorageAccess(true)

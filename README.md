@@ -1,39 +1,79 @@
-**简体中文**　·　**[下载 17.0.1 正式版](https://github.com/Fuyoo-SC/StarBox/releases/download/v17.0.1/StarBox.zip)**　·　[快速开始](#第一次使用)　·　[更新记录](https://github.com/Fuyoo-SC/StarBox/releases/tag/v17.0.1)
+**简体中文**　·　**[下载 17.0.2 正式版](https://github.com/Fuyoo-SC/StarBox/releases/download/v17.0.2/StarBox.zip)**　·　[快速开始](#第一次使用)　·　[更新记录](https://github.com/Fuyoo-SC/StarBox/releases/tag/v17.0.2)
 
-![星盒 StarBox 17.0.1 正式版](docs/release/cover.png)
+![星盒 StarBox 17.0.2 正式版](docs/release/cover.png)
 
 **把《星际公民》的遥测仪表装进口袋。** 星盒 StarBox 是一套开源、免费的《星际公民》移动 / 桌面遥测仪表盘：电脑端桥接程序读取游戏遥测，手机、平板与桌面端实时显示飞船和玩家状态，并可将触控按键发回游戏。
 
-17.0.1 正式版（第 46 版）相比 16.9.2 完成了桌面端、桥接程序、星动栏、移动端适配与语音播报的系统性升级。**第一次打开？** 下载 `StarBox.zip` 完整解压，先双击 `StarBoxBridge.exe`，再安装 `StarBox.apk` 或按 `IOS用户看这里.txt` / `鸿蒙用户看这里.txt` 连接同一 Wi-Fi。
+17.0.2 正式版（第 47 版）重点升级：**语音播报与语音环形菜单、星动栏状态联动、每艘飞船专属登机动画、全面视效与震感音效、Windows 电脑端、桥接程序**；同时修复旧版测试中的震动设置保存、离线预览闪退与设置落盘问题。
 
-## 桥接程序 StarBoxBridge.exe
+## 语音播报与语音环形菜单
 
-电脑上的数据与语音中枢，界面与星盒驾驶舱使用同一套切角组件、字体、配色和动效。中央是与玩家 / 飞船模式相同的动态雷达中心圈，6 位配对码直接显示在圈内；顶栏星动栏实时显示语音播报连接状态。
+星盒的语音播报能力来自开源项目 **VerseCopilot**，感谢原作者开源与持续维护。原项目地址：[https://github.com/fuchunqing/VerseCopilot](https://github.com/fuchunqing/VerseCopilot)　·　作者 B 站：**是小黑咯**
 
-<p align="center"><img width="48%" src="docs/release/01-bridge-connected.png" alt="桥接已连接：绿色主题、LINK 滚动大字与配对码">
-<img width="48%" src="docs/release/09-bridge-starting.png" alt="桥接未连接：橙色主题与 NONE 滚动大字"></p>
+点击中心圈即可打开语音环形菜单，在「语音播报设置」中集中管理语音与告警：
 
-- **连接状态**　已连接为青绿主题、边框绿色高亮、背景只滚动粗体 **LINK**；未连接时界面平滑切换橙色主题、边框红色高亮、背景只滚动粗体 **NONE**，中心圈显示 **ERROR** 并弹出原因气泡。
-- **四角组件**　顶栏中心显示语音播报连接状态；左上「复制网络地址」、右上「复制网页版链接」（不直接显示网址）；底部「复制配对码」「隐藏至托盘」为等高等宽大按钮，仅自身响应按压动效。
-- **彻底退出**　右上角 X 会直接结束桥接程序与 8787 后台服务。
-- **内嵌运行时**　首次运行自动把 `app`、`proto`、`voice`（含语音引擎与 Python 运行库）解压到 `%LOCALAPPDATA%\StarBox\core`，无需额外目录；保留配对与设备令牌，重启不丢连接。
+<p align="center"><img width="48%" src="docs/release/10-voice-ring.png" alt="语音播报设置第一页">
+<img width="48%" src="docs/release/10-voice-ring-2.png" alt="语音播报设置第二页"></p>
 
-## Windows 桌面端 StarBox.exe
+- **环形菜单交互**　靠中心圈侧「−」、靠外侧「+」，支持连续点按；调整即时生效并以气泡提示当前值，到边界提示已到边界。
+- **可调项目**　语速、音量、告警频率、普通告警防刷屏冷却、护盾危险阈值、氢燃料 / 量子燃料低量阈值、水分 / 饥饿提醒阈值、诱饵弹余量提醒。
+- **告警频率与限频**　告警频率提供跟随冷却、每 10 / 20 / 30 / 60 秒、仅提醒一次六档；全局冷却、同类告警复播间隔与同一语音短时间去重同时生效，修复水分 / 燃料较低时反复播报的问题；恢复正常后重新计数。
+- **原有语音能力**　播报总开关、AI 音色、识别语言、播报项目开关、试听、AI 大脑、辅助降落与语音状态均保留。
+- **全端同步**　Windows 桌面端、Android、Web / iOS、HarmonyOS 内置网页均支持同一套语音环形菜单与设置。
 
-与移动端共用同一套驾驶舱引擎、界面、动效与设置，首次启动自动读取桥接配对码并连接，无需手动输入。
+## 星动栏
+
+顶栏星动栏持续显示飞船 / 载具 / 地点与连接状态，统一驱动以下状态与动效：
+
+- **着陆**　起落架放下 / 收起、降落状态与着陆提示。
+- **跃迁**　量子跃迁准备、跃迁中与到达状态。
+- **导弹预警**　来袭导弹警告与高亮提醒。
+- **受击联动**　受到攻击时与飞船状态联动反馈。
+- **加力条**　加力储备 / 推进输出状态条实时显示。
+- **桥接星动栏**　桥接窗口复用星盒星动栏造型语言，显示语音播报连接状态与断开 / 启动原因。
+
+## 登机动画
+
+- **每艘飞船均有专属登机动画**　进入驾驶座时按飞船身份播放对应登机序列，不再是通用占位动画；从步行状态登船、切换座位与登机完成状态均保持连续。
+- **玩家模式**　生命体征、环境数据、表情动作、收藏与拖拽互换完整保留。
+
+## 全面视效升级、震感反馈与音效
+
+- **全面视效**　切角组件、动态雷达中心圈、星动栏、主题配色与转场动效统一重做；飞船 / 玩家模式切换仅左右侧键和信息面板滑出 / 滑入，顶栏、中心圈与底栏保持静止。
+- **左右切换键**　与移动端一致的切角斜边外形 + 偏白浅色流动箭头。
+- **启动动画**　去掉原生第一段启动画面，只保留第二段进场动画；动画中心圈与进入界面后的中心圈同心对齐。
+- **音效**　提供关闭 / 清脆 / 气泡 / 机械 / 和弦五种按键音效与音量调节。
+- **震感反馈**　支持震动开关与 0–100 强度调节；开关与强度可跨重启保存，拖动强度不会自动重新开启震动。
+- **多屏适配**　手机、平板、折叠屏横竖屏自适应，竖屏统一提示「请横屏使用」。
+
+## Windows 电脑端 StarBox.exe
+
+与移动端共用同一套驾驶舱引擎、界面、动效与设置，首次启动自动读取桥接配对码并连接。
 
 <p align="center"><img width="48%" src="docs/release/02-desktop-ship.png" alt="桌面端飞船模式">
 <img width="48%" src="docs/release/03-desktop-player.png" alt="桌面端玩家模式"></p>
 
-- **飞船模式**　中心动态雷达圈、左右设备状态键、飞行数据与动力燃料面板、底部模式切换。
-- **玩家模式**　心率、血氧、水分、体温等生命体征与环境数据，表情动作、收藏与拖拽互换；中心圈生命值上方不再显示多余「生命 HEALTH」小字。
-- **切换动效**　页面与模式切换只让左右侧键和信息面板滑出 / 滑入，顶栏、中心圈和底栏保持静止；左右切换键采用移动端同款切角斜边与偏白浅色箭头。
-- **启动动画**　去掉原生第一段启动画面，只保留第二段进场动画；动画中心圈与进入界面后的中心圈同心对齐。
-- **预览模式**　即使桥接在线但游戏未启动，也可直接进入飞船 / 玩家预览；全屏、多开、记忆配对码与桌面按键音效均可用。
+- 支持全屏、多开、记忆配对码与桌面按键音效。
+- 桥接在线但游戏未启动时也可直接进入飞船 / 玩家预览。
+- 离线冷启动预览不再因遥测快照为空而闪退。
+- 17.0.2 修复震动设置持久化与设置同步落盘。
+
+## 桥接程序 StarBoxBridge.exe（桥接模式升级）
+
+电脑上的数据与语音中枢，界面与星盒驾驶舱使用同一套切角组件、字体、配色和动效。
+
+<p align="center"><img width="48%" src="docs/release/01-bridge-connected.png" alt="桥接已连接">
+<img width="48%" src="docs/release/09-bridge-starting.png" alt="桥接未连接"></p>
+
+- **状态主题**　已连接为青绿主题并滚动粗体 **LINK**；未连接平滑切换橙色主题、红色高亮并滚动 **NONE**，中心圈显示 **ERROR** 与原因气泡。
+- **中央配对码**　6 位配对码直接显示在动态雷达中心圈内。
+- **四角组件**　顶栏中心显示语音播报连接状态；左上「复制网络地址」、右上「复制网页版链接」、底部「复制配对码」「隐藏至托盘」。
+- **内嵌运行时**　单文件内嵌 `app`、`proto`、`voice`（含 Python 运行库），首次启动自动解压到 `%LOCALAPPDATA%\StarBox\core`，保留配对与设备令牌；版本升级自动替换旧运行时。
+- **彻底退出**　右上角 X 直接结束桥接程序与 8787 服务。
 
 ## 移动端：Android / iOS / HarmonyOS
 
-安卓安装 `StarBox.apk`；iPhone / iPad 用 Safari 打开电脑地址并「添加到主屏幕」；HarmonyOS 4 可安装 APK，HarmonyOS NEXT 可用浏览器访问同一地址或使用 `harmony/` 工程。手机横屏铺满，平板与折叠屏自动重排信息面板，竖屏统一提示「请横屏使用」。
+安卓安装 `StarBox.apk`；iPhone / iPad 用 Safari 打开电脑地址并「添加到主屏幕」；HarmonyOS 4 可安装 APK，HarmonyOS NEXT 可用浏览器访问同一地址或使用 `harmony/` 工程。
 
 <p align="center"><img width="48%" src="docs/release/05-mobile-ship.png" alt="手机横屏飞船模式">
 <img width="48%" src="docs/release/06-mobile-player.png" alt="手机横屏玩家模式"></p>
@@ -41,19 +81,9 @@
 <p align="center"><img width="48%" src="docs/release/07-tablet-ship.png" alt="平板横屏自适应">
 <img width="22%" src="docs/release/08-portrait-hint.png" alt="竖屏提示"></p>
 
-- **双模式驾驶舱**　飞船 / 玩家模式一键切换，4 页轮转，自定义按键、长按操作、表情收藏与拖拽互换。
-- **主题与语言**　船厂主题色、跟随飞船配色、整体告警配色、16 种语言。
-- **星动栏**　顶栏持续显示飞船 / 载具 / 地点与连接状态，覆盖降落、跃迁、加力、导弹预警、受击和玩家模式等状态。
-- **离线预览**　没开游戏也能体验全部界面与按键，不会向游戏发送输入。
-
-## 语音播报与环形菜单
-
-点击中心圈打开语音环，在「语音播报设置」中集中调节语音与告警：
-
-- **可调项目**　语速、音量、告警频率、普通告警防刷屏冷却，以及护盾危险阈值、氢燃料 / 量子燃料低量阈值、水分 / 饥饿提醒阈值、诱饵弹余量提醒。
-- **操作方式**　每个项目在靠中心圈侧提供「−」、靠外侧提供「+」，点按增减并即时应用；顶部气泡显示调整后的当前值。
-- **告警频率**　可选择跟随冷却、每 10 / 20 / 30 / 60 秒或仅提醒一次；同时收紧全局播报间隔、同一语音去重与持续告警复播间隔，解决水分 / 燃料较低时反复播报的问题。
-- **原有能力保留**　播报总开关、AI 音色、识别语言、播报项目开关、试听、AI 大脑、辅助降落与语音状态均在语音环内。
+- 17.0.2 修复震动关闭后重启自动开启、低强度重载变最大值的问题。
+- 修复离线冷启动立即点击「预览模式」的闪退。
+- 自定义按键、主题色、语言、音效、震动与连接信息跨重启保留。
 
 ## 设置页与作者的话
 
@@ -63,7 +93,7 @@
 
 ## 第一次使用
 
-1. 从 [v17.0.1 Release](https://github.com/Fuyoo-SC/StarBox/releases/tag/v17.0.1) 下载 `StarBox.zip` 并完整解压，`StarBox/` 下只有 7 个文件。
+1. 从 [v17.0.2 Release](https://github.com/Fuyoo-SC/StarBox/releases/tag/v17.0.2) 下载 `StarBox.zip` 并完整解压，`StarBox/` 下只有 7 个文件。
 2. 电脑安装 **Node.js 18+**；双击 **`StarBoxBridge.exe`**，等待窗口中央显示 6 位配对码。
 3. 在《星际公民》内开启 **Telemetry** 遥测；手机 / 平板与电脑连接**同一 Wi-Fi**。
 4. 选择设备：
@@ -102,3 +132,7 @@
 1.驾驶地面载具时可能会在使用上遇到一些小bug，星盒一直在全力制作地面载具适配，但由于官方地面载具遥测数据缺失，部分功能无法实现
 
 2.IOS及鸿蒙端未经测试，是否适用未知，请根据压缩包内相应文件进行尝试
+
+## English Overview
+
+StarBox 17.0.2 is the official release (build 47, Android versionCode 47, HarmonyOS 170002) of an open-source, free Star Citizen telemetry dashboard for Windows, Android, iOS and HarmonyOS. Its voice broadcast system is built on the open-source **VerseCopilot** project by **是小黑咯** on Bilibili (original project: https://github.com/fuchunqing/VerseCopilot), integrated into a voice ring menu for speech rate, volume, alert frequency, cooldown and fuel/shield/hydration/hunger/countermeasure thresholds, with strict rate limiting and duplicate suppression. The top Star Bar now visualizes landing, quantum travel, missile warnings, incoming-hit reactions and afterburner status. Every ship has its own dedicated boarding animation. The release also brings a comprehensive visual upgrade, configurable haptic feedback and key sound effects, the Windows desktop cockpit (StarBox.exe), and an upgraded single-file bridge console (StarBoxBridge.exe) with an embedded runtime. Android, Web/iOS and HarmonyOS share the same cockpit, persistence and voice settings; 17.0.2 fixes vibration-setting persistence and an offline preview crash found in earlier test builds. Known issues: minor ground-vehicle telemetry gaps remain because official telemetry is incomplete; iOS and HarmonyOS have not been tested on real devices and should be tried using the included instructions.

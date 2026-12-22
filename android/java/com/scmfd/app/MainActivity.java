@@ -199,13 +199,13 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
         if (!savedPass.isEmpty()) {
             // the bridge may have been restarted since this phone last saved its passphrase
             client.setSession(savedPass, (ok, msg) -> {
-                prefs.edit().putBoolean("passphrase_set", ok).apply();
+                prefs.edit().putBoolean("passphrase_set", ok).commit();
                 view.setPassphraseSet(ok);
             });
         }
 
         if (!prefs.getBoolean("tip_shown_v16", false)) {
-            prefs.edit().putBoolean("tip_shown_v16", true).apply();
+            prefs.edit().putBoolean("tip_shown_v16", true).commit();
             view.notify(Lang.t(savedToken.isEmpty()
                     ? "首次使用：打开右上角「游戏连接」填入桥接控制台打印的 6 位配对码"
                     : "长按任意按钮可自定义 · 左上角 L 可切换语言"), true);
@@ -312,9 +312,9 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
                         view.notify(Lang.f("发现未认证的桥接 {0} · 未自动切换", first), false);
                         return;
                     }
-                    prefs.edit().putString("host", first).apply();
+                    prefs.edit().putString("host", first).commit();
                     if (nt != null) {
-                        prefs.edit().putString("token", nt).apply();
+                        prefs.edit().putString("token", nt).commit();
                         client.setToken(nt);
                     }
                     view.setLinkValues(first, pass0, nt != null ? nt : token0);
@@ -327,7 +327,7 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
                     view.notify(Lang.f("已自动找到桥接 {0}", first), true);
                     if (!pass0.isEmpty()) {
                         client.setSession(pass0, (ok2, msg) -> {
-                            prefs.edit().putBoolean("passphrase_set", ok2).apply();
+                            prefs.edit().putBoolean("passphrase_set", ok2).commit();
                             view.setPassphraseSet(ok2);
                         });
                     }
@@ -394,7 +394,7 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
             if (i > 0) sb.append(',');
             sb.append(list.get(i));
         }
-        prefs.edit().putString("fav_emotes", sb.toString()).apply();
+        prefs.edit().putString("fav_emotes", sb.toString()).commit();
     }
 
     /** Pull the triggerable-action list of whatever the player is currently flying / walking in. */
@@ -438,12 +438,12 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
 
     @Override
     public void onVitalSlotsChanged(String csv) {
-        prefs.edit().putString("slots_vitals", csv).apply();
+        prefs.edit().putString("slots_vitals", csv).commit();
     }
 
     @Override
     public void onPageChanged(int page) {
-        prefs.edit().putInt("page", page).apply();
+        prefs.edit().putInt("page", page).commit();
     }
 
     @Override
@@ -453,7 +453,7 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
 
     @Override
     public void onNotifSettingsChanged(Set<String> enabled) {
-        prefs.edit().putStringSet("notif_on", new HashSet<>(enabled)).apply();
+        prefs.edit().putStringSet("notif_on", new HashSet<>(enabled)).commit();
     }
 
     @Override
@@ -463,33 +463,33 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
 
     @Override
     public void onSlotsChanged(String shipCsv, String playerCsv) {
-        prefs.edit().putString("slots_ship", shipCsv).putString("slots_player", playerCsv).apply();
+        prefs.edit().putString("slots_ship", shipCsv).putString("slots_player", playerCsv).commit();
     }
 
     @Override
     public void onCatalogOrderChanged(String csv) {
-        prefs.edit().putString("catalog_order", csv).apply();
+        prefs.edit().putString("catalog_order", csv).commit();
     }
 
     @Override
     public void onEmoteOrderChanged(String csv) {
-        prefs.edit().putString("emote_order", csv).apply();
+        prefs.edit().putString("emote_order", csv).commit();
     }
 
     @Override
     public void onLanguageChanged(String code) {
-        prefs.edit().putString("lang", code).apply();
+        prefs.edit().putString("lang", code).commit();
     }
 
     @Override
     public void onThemeChanged(boolean followShip, String key) {
         prefs.edit().putBoolean("theme_follow", followShip)
-                .putString("theme_key", key == null ? "RSI" : key).apply();
+                .putString("theme_key", key == null ? "RSI" : key).commit();
     }
 
     @Override
     public void onPlayerThemeChanged(String key) {
-        prefs.edit().putString("player_theme_key", key == null ? "" : key).apply();
+        prefs.edit().putString("player_theme_key", key == null ? "" : key).commit();
     }
 
 
@@ -509,7 +509,7 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
         h = h.replace("http://", "").replace("https://", "");
         while (h.endsWith("/")) h = h.substring(0, h.length() - 1);
         if (!h.isEmpty() && !h.equals(view.getHost())) {
-            prefs.edit().putString("host", h).apply();
+            prefs.edit().putString("host", h).commit();
             view.setHost(h);
             client.setHost(h);
             lastShipClass = "";
@@ -545,17 +545,24 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
         onKeyFeedback(sound, haptic, level, fbVolume);
     }
     @Override public void onKeyFeedback(int sound, boolean haptic, int level, int volume) {
-        if (sound >= 0) {
-            fbSound = Math.max(0, Math.min(4, sound));
-            fbVolume = Math.max(0, Math.min(100, volume));
-            prefs.edit().putInt("key_sound", fbSound).putInt("key_volume", fbVolume).apply();
-            if (fbSound > 0 && fbVolume > 0) playKeySound(fbSound, fbVolume);
+        int ns = sound >= 0 ? Math.max(0, Math.min(4, sound)) : fbSound;
+        int nv = sound >= 0 ? Math.max(0, Math.min(100, volume)) : fbVolume;
+        boolean nh = haptic;
+        int nl = Math.max(0, Math.min(100, level));
+        if (ns != fbSound || nv != fbVolume || nh != fbHaptic || nl != fbHapticLevel) {
+            fbSound = ns; fbVolume = nv; fbHaptic = nh; fbHapticLevel = nl;
+            // commit() writes synchronously so a swipe-away right after changing a setting cannot
+            // lose the preference (HyperOS / EMUI aggressively kills background processes).
+            prefs.edit().putInt("key_sound", fbSound).putInt("key_volume", fbVolume)
+                    .putBoolean("key_haptic", fbHaptic).putInt("key_haptic_str", fbHapticLevel).commit();
         }
-        if (haptic) {
-            fbHaptic = true; fbHapticLevel = Math.max(0, Math.min(100, level));
-            prefs.edit().putBoolean("key_haptic", fbHaptic).putInt("key_haptic_str", fbHapticLevel).apply();
-            vibrateKey(fbHapticLevel);
-        }
+        if (sound >= 0 && fbSound > 0 && fbVolume > 0) playKeySound(fbSound, fbVolume);
+        if (fbHaptic && fbHapticLevel > 0) vibrateKey(fbHapticLevel);
+    }
+    @Override public void onKeySound(int sound, int volume) {
+        int s = Math.max(0, Math.min(4, sound));
+        int v = Math.max(0, Math.min(100, volume));
+        if (s > 0 && v > 0) playKeySound(s, v);
     }
 
     /** 17.0.0: four clearly different synthesized key tones driven by the in-app volume slider. */
@@ -660,7 +667,7 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
         if (!update) {
             // "否": remember this version so later launches stay quiet until an even newer one appears
             if (version != null && !version.isEmpty()) {
-                prefs.edit().putString("update_skip_version", version).apply();
+                prefs.edit().putString("update_skip_version", version).commit();
             }
             return;
         }
@@ -682,12 +689,12 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
 
     /** Store the link credentials, hand them to the client and re-connect the game session. */
     private void applyLink(final String h, final String pw, final String tk) {
-        prefs.edit().putString("passphrase", pw).putString("token", tk).apply();
+        prefs.edit().putString("passphrase", pw).putString("token", tk).commit();
         view.setLinkValues(h, pw, tk);
         client.setToken(tk);
         client.setSession(pw, (ok, msg) -> {
             boolean on = ok && !pw.isEmpty();
-            prefs.edit().putBoolean("passphrase_set", on).apply();
+            prefs.edit().putBoolean("passphrase_set", on).commit();
             view.setPassphraseSet(on);
             lastShipClass = "";
             lastMode = -1;
@@ -709,7 +716,7 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
     }
 
     private void saveVoicePending() {
-        prefs.edit().putString("voice_pending", VoiceClient.pendingToJson(view.getVoicePending())).apply();
+        prefs.edit().putString("voice_pending", VoiceClient.pendingToJson(view.getVoicePending())).commit();
     }
 
     private void onBridgeBecameLive() {

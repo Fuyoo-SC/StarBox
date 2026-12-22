@@ -22,7 +22,7 @@ public sealed class MainForm : Form {
     DateTime lastSpawn = DateTime.MinValue;
 
     public MainForm(string[] args) {
-        Text = "星盒 StarBox 17.0.1";
+        Text = "星盒 StarBox 17.0.2";
         try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
         AutoScaleMode = AutoScaleMode.None;
         MinimumSize = new Size(MinW + 16, MinH + 39);
@@ -197,7 +197,7 @@ public sealed class MainForm : Form {
             int bootElapsed = 0;
             await core.AddScriptToExecuteOnDocumentCreatedAsync(
                 "window.__SB_BOOT_ELAPSED__ = " + bootElapsed + "; " +
-                "window.StarBoxDesktop = { version: '17.0.1', fullscreen: false, " +
+                "window.StarBoxDesktop = { version: '17.0.2', fullscreen: false, " +
                 "spawn: function(){ try { window.chrome.webview.postMessage('spawn'); } catch(e){} }, " +
                 "toggleFullscreen: function(){ try { window.chrome.webview.postMessage('fullscreen'); } catch(e){} } }; " +
                 "try { window.chrome.webview.addEventListener('message', function(ev){ var d = ev.data; if (d && d.sb === 'fullscreen') { window.StarBoxDesktop.fullscreen = !!d.full; try { window.dispatchEvent(new CustomEvent('starbox-desktop-fullscreen', { detail: { full: !!d.full } })); } catch(e){} } }); } catch(e){} " +

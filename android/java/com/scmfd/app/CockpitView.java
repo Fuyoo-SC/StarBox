@@ -90,6 +90,8 @@ public class CockpitView extends View {
         default void onKeyFeedback(int sound, boolean haptic, int level) {}
         /** Key feedback with explicit sound volume (0-100). */
         default void onKeyFeedback(int sound, boolean haptic, int level, int volume) { onKeyFeedback(sound, haptic, level); }
+        /** Play the key tone only (no save, no vibration) for ordinary action taps. */
+        default void onKeySound(int sound, int volume) {}
         /** Open the author's support page (爱发电). */
         default void onOpenSupport() {}
         /** Open the author's Ko-fi support page. */
@@ -607,6 +609,8 @@ public class CockpitView extends View {
 
     private Listener listener;
     private volatile Snapshot snap;
+    /** Non-null placeholder used only while drawing offline preview before any telemetry arrives. */
+    private final Snapshot emptySnap = new Snapshot();
     private String host = "192.168.137.1:8787";
     private boolean passphraseSet = false;
     private int page = 0;
@@ -1758,12 +1762,12 @@ public class CockpitView extends View {
     }
     public void setSettingsTab(int tab) { cancelThemeDrag(false); settingsTab = Math.max(0, Math.min(3, tab)); settingsTabAt = now(); settingsScroll = 0f; layoutSettingsContent(); rebuildHits(); invalidate(); }
     public void setKeyFeedback(int sound, boolean haptic, int level) {
-        keySound = Math.max(0, Math.min(4, sound)); keyHaptic = haptic; keyHapticLevel = Math.max(0, Math.min(100, level < 10 ? level * 50 : level));
+        keySound = Math.max(0, Math.min(4, sound)); keyHaptic = haptic; keyHapticLevel = Math.max(0, Math.min(100, level));
         invalidate();
     }
     public void setKeyFeedback(int sound, boolean haptic, int level, int volume) {
         keySound = Math.max(0, Math.min(4, sound)); keyHaptic = haptic;
-        keyHapticLevel = Math.max(0, Math.min(100, level < 10 ? level * 50 : level));
+        keyHapticLevel = Math.max(0, Math.min(100, level));
         keyVolume = Math.max(0, Math.min(100, volume));
         invalidate();
     }
@@ -5213,6 +5217,7 @@ public class CockpitView extends View {
         lastPressedKey = pressedKey;
         long intro = introElapsed();
         Snapshot s = snap;
+        if (preview && s == null) s = emptySnap;
         settleMode(mode(s), false);          // a mode change only lands once it has proved stable
         int mode = shownMode;
         // keep the palette in step with the scene that is actually on screen (player / waiting /
@@ -6704,7 +6709,7 @@ public class CockpitView extends View {
         brackets(c, M - 2f, M - 2f, W - M + 2f, DH - M + 2f, 22f, C.al(C.MINT, 150), 1.6f);
         // header — 顶栏：左「设置」· 中 StarBox · 右退出（退出键与 StarBox 在顶栏上下居中）
         textC(c, "设置", M + 10f, 56f, 32f, C.CREAM, Paint.Align.LEFT, true);
-        textM(c, "SETTINGS  ·  STARBOX 17.0.0", M + 10f + measure("设置", 32f, true, true) + 16f, 52f, 13f,
+        textM(c, "SETTINGS  ·  STARBOX " + BuildInfo.VERSION, M + 10f + measure("设置", 32f, true, true) + 16f, 52f, 13f,
                 C.al(C.DIM, 228), Paint.Align.LEFT, false);
         textC(c, "StarBox", W / 2f, 52f, 36f, C.al(C.CREAM, 242), Paint.Align.CENTER, true);
         line(c, W / 2f - 46f, 68f, W / 2f + 46f, 68f, C.al(C.MINT, 215), 2.4f);
@@ -6824,7 +6829,7 @@ public class CockpitView extends View {
             c.translate(0f, -settingsScroll);
             float ax = cx + 12f, ay = cy;
             textC(c, "关于星盒", ax, ay + 34f, 27f, C.CREAM, Paint.Align.LEFT, true);
-            textM(c, "STARBOX 17.0.0  ·  FOR STAR CITIZEN", ax + 120f, ay + 32f, 12.5f, C.al(C.DIM, 228), Paint.Align.LEFT, false);
+            textM(c, "STARBOX " + BuildInfo.VERSION + "  ·  FOR STAR CITIZEN", ax + 120f, ay + 32f, 12.5f, C.al(C.DIM, 228), Paint.Align.LEFT, false);
             textC(c, "当前版本", ax, ay + 82f, 17f, C.al(C.MINT, 235), Paint.Align.LEFT, true);
             textC(c, "v" + BuildInfo.VERSION + "  ·  Android / iOS PWA / HarmonyOS NEXT", ax + 94f, ay + 82f, 18f, C.CREAM, Paint.Align.LEFT, true);
             boolean up = K_CHECK_UPDATE.equals(pressedKey);
@@ -9096,7 +9101,7 @@ public class CockpitView extends View {
         return s == null ? "" : (s.shipName + "|" + s.shipClass + "|" + s.shipType);
     }
     /**
-     * 17.0.1 与桌面端同步：开/关舱门是 3 秒过程键（与起落架同款闪烁），期间不被遥测提前打断；
+     * 17.0.2 与桌面端同步：开/关舱门是 3 秒过程键（与起落架同款闪烁），期间不被遥测提前打断；
      * 结束后保持本地目标状态并亮起；遥测缺失时默认关闭，遥测连续 6 秒与本地不一致才单向同步。
      */
     private String doorProc(Snapshot s) {
@@ -9619,7 +9624,7 @@ public class CockpitView extends View {
         float pad = 16f;
         int v = Math.round(clamp01((px - q[0] - pad) / Math.max(1f, q[2] - q[0] - 2f * pad)) * 100f);
         if (which == 1) keyVolume = v;
-        else { keyHapticLevel = v; if (v > 0) keyHaptic = true; }
+        else keyHapticLevel = v;   // adjusting strength must never re-enable vibration by itself
     }
     private void saveFeedback() {
         rebuildHits(); invalidate();
@@ -9722,7 +9727,11 @@ public class CockpitView extends View {
                 invalidate(); return true;
             }
             case MotionEvent.ACTION_CANCEL:
-                sliderDrag = 0; pressedKey = null; cancelThemeDrag(true); return true;
+                if (sliderDrag > 0) {
+                    int sw = sliderDrag; sliderDrag = 0;
+                    if (listener != null) listener.onKeyFeedback(sw == 1 ? keySound : -1, keyHaptic, keyHapticLevel, keyVolume);
+                }
+                pressedKey = null; cancelThemeDrag(true); return true;
         }
         return true;
     }
@@ -9891,12 +9900,10 @@ public class CockpitView extends View {
             try { setSettingsTab(Integer.parseInt(k.substring(9))); } catch (Exception ignored) {}
             return;
         }
-        if ("__setsnd:0".equals(k)) { keySound = 0; saveFeedback(); return; }
         if (k != null && k.startsWith("__setsnd:")) {
             try { keySound = Integer.parseInt(k.substring(9)); } catch (Exception ignored) {}
             keySound = Math.max(0, Math.min(4, keySound));
-            if (listener != null) listener.onKeyFeedback(keySound, false, keyHapticLevel, keyVolume);
-            invalidate();
+            saveFeedback();
             return;
         }
         if ("__sethap".equals(k)) {
@@ -9913,7 +9920,7 @@ public class CockpitView extends View {
         if ("__setsysvib".equals(k)) { haptic(12); if (listener != null) listener.onOpenSystemHaptics(); return; }
         if ("__setsupport".equals(k)) { haptic(12); if (listener != null) listener.onOpenSupport(); return; }
         if ("__setkofi".equals(k)) { haptic(12); if (listener != null) listener.onOpenKofi(); return; }
-        if (listener != null && k != null && !k.startsWith("__set")) listener.onKeyFeedback(keySound, false, keyHapticLevel, keyVolume);
+        if (listener != null && k != null && !k.startsWith("__set")) listener.onKeySound(keySound, keyVolume);
         if (K_RING_CENTER.equals(k)) { haptic(14); toggleRing(); return; }
         if (k != null && k.startsWith("__ring:")) { fireRing(k); return; }
         if (ringOpen && !ringKeep && !aiOpen) { closeRing(true); rebuildHits(); }

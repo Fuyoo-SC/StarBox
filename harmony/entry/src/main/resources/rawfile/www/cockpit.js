@@ -8,7 +8,7 @@
 const DATA = window.SB_DATA, LANG = window.SB_LANG;
 const $ = (id) => document.getElementById(id);
 const canvas = $('cockpit'), ctx = canvas.getContext('2d', { alpha: false });
-const VERSION = '17.0.1';
+const VERSION = '17.0.2';
 const HARMONY = typeof window.StarBoxNative !== 'undefined' || /ArkWeb|HarmonyOS/i.test(navigator.userAgent || '') || /[?&]platform=harmony/.test(location.search);
 const DESKTOP = typeof window.StarBoxDesktop !== 'undefined' || /[?&]desktop=1/.test(location.search);
 const BASE_H = 900, MIN_W = 1500;
@@ -2416,7 +2416,7 @@ function drawIntro(now) {
   ctx.globalAlpha = alpha * appear;
   const brandKey = S.followTheme ? detectBrand(S.snap && S.snap.shipMaker, S.snap && S.snap.shipClass) : S.themeKey;
   const brand = BRAND_MAP[brandKey] || BRAND_MAP.RSI;
-  txt('星盒StarBox 17.0.1', cx, cy - 22, 56, argb(pal.cream, 0.96), 'center', true, true);
+  txt('星盒StarBox 17.0.2', cx, cy - 22, 56, argb(pal.cream, 0.96), 'center', true, true);
   txt(T(brand.cn) + ' · ' + brand.en, cx, cy + 34, 20, argb(pal.mint, 0.92), 'center', true, false);
   const dots = '.'.repeat(1 + Math.floor((el % 1200) / 300));
   txt(T('正在连接桥接') + dots, cx, DH - 80, 16, argb(pal.dim, 0.9), 'center', false, false);
@@ -4950,7 +4950,7 @@ function resizeCanvas() {
     // The static backdrop is cached and every shadow blur is gone, so the desktop can afford a
     // sharper backing store again: ~2.4 MP, at most 2x DPR. S.quality is lowered automatically by
     // the frame-cost watchdog in the main loop when a machine cannot keep up.
-    // 17.0.1: WebView2 的 Canvas2D 在 Skia Graphite 开启时，后备像素超过约 165 万会掉回慢速路径
+    // 17.0.2: WebView2 的 Canvas2D 在 Skia Graphite 开启时，后备像素超过约 165 万会掉回慢速路径
     // (实测 2MP → 80ms/帧)。主壳已关闭 SkiaGraphite，这里把桌面上限提高到 5.6MP：
     // 2560×1600@150% 可以按物理 2560×1600 原生渲染(清晰不糊)，4K 100% 也能保持 60fps 的 3150×1770。
     dpr = Math.min(dpr, 2.0, Math.sqrt(5600000 / Math.max(1, cssW * cssH)));
@@ -5228,7 +5228,7 @@ function updateWebSlider(key, x) {
   if (!r) return;
   const v = Math.round(clamp((x - r.x - 16) / Math.max(1, r.w - 32), 0, 1) * 100);
   if (key === '__setvol') S.fb.volume = v;
-  else { S.fb.level = v; if (v > 0) S.fb.haptic = true; }
+  else S.fb.level = v;   // adjusting strength must never re-enable vibration by itself
 }
 function openLinkModal() {
   if (S.ringOpen) closeRing(false);
