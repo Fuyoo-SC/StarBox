@@ -1,0 +1,30 @@
+StarBox 17.0.0 待发版 · GitHub 发布指引（本轮未推送，按你之前的要求只准备素材）
+=====================================================================
+
+一、仓库首页 README（https://github.com/Fuyoo-SC/StarBox）
+  1. 用本目录的 README.md 覆盖仓库根目录 README.md（旧版已备份在 docs\README-旧版备份.md）。
+  2. 把 docs\release\ 整个文件夹上传到仓库 docs\release\（8 张界面截图 + icon.png）。
+     README 里的图片用的是相对路径 docs/release/xxx.png，推送后 GitHub 会自动显示。
+  3. 把 docs\releases\17.0.0.md 放到仓库 docs\releases\17.0.0.md。
+
+二、Release（https://github.com/Fuyoo-SC/StarBox/releases/new）
+  1. Choose a tag：v17.0.0（新建标签）  Release title：StarBox 17.0.0 待发版
+  2. 说明正文：复制本目录 docs\releases\17.0.0.md 的全部内容。
+     - 正文里的图片是仓库相对路径（docs/release/xxx.png），在 Release 正文里不会显示；
+       发布时把 <img src="docs/release/xxx.png"> 改成
+       <img src="https://raw.githubusercontent.com/Fuyoo-SC/StarBox/main/docs/release/xxx.png">，
+       或在 GitHub 正文编辑器里把这些图片拖进去重新上传（会自动生成 github.com/user-attachments 链接）。
+  3. 附件（Assets）上传：
+       StarBox.exe        （Windows x64 桌面端，72,478,184 字节）
+       StarBox.apk        （Android 17.0.0，512,803 字节）
+     建议再打一个「StarBox-17.0.0-win-x64.zip」：把 StarBoxM 根目录除 .git / desktop / docs 以外的
+     运行所需文件（StarBox.exe、StarBox.apk、app、voice、proto、tools、*.bat、*.vbs、*.txt、*.pdf、
+     使用说明.md、README.md、version.json、LICENSE、StarBox.ico）打成一个 zip 作为主下载项。
+  4. 校验值（写在 Release 正文末尾，已包含在 17.0.0.md 里）：
+       StarBox.exe  SHA-256  C309FD186D7176648544E4AEBC20B1CE85E3442462D43521307BA25ABB9A2ABB
+       StarBox.apk  SHA-256  3B38283A28C625C227E25E7902D58DE1F1AF2F2BE361B56E382EA7CD1D03CC57
+
+三、其它
+  - 本目录 github-recovery-codes.txt 是个人敏感文件，请勿提交到仓库或打包进发行 zip。
+  - app\.pairing、app\.device-token、app\bridge.log、app\frame.tmp.json 属于本机运行态文件，发布前可剔除。
+  - 发布前请勿把「桥接连接信息.txt」里的本机配对码与内网 IP 一起公开（可换成模板或删除）。

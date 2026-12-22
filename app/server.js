@@ -30,8 +30,9 @@ const os = require('os');
 const crypto = require('crypto');
 const grpc = require('@grpc/grpc-js');
 const protoLoader = require('@grpc/proto-loader');
+const { VoiceManager } = require('./voice-manager');
 
-const VERSION = '1.6.1';
+const VERSION = '2.0.0V';
 const DEMO = process.argv.includes('--demo') || process.env.MFD_DEMO === '1';
 const PORT = Number(process.env.PORT || (DEMO ? 8788 : 8787));
 const GAME_ENDPOINT = process.env.SC_TELEMETRY_HOST || '127.0.0.1:2942';
@@ -263,6 +264,41 @@ const sseClients = new Set();
 let lastBroadcastAt = 0;
 let pendingBroadcast = false;
 
+// 星声引擎：VerseCopilot 语音内核作为内部子进程，由本桥接统一代理，不额外开放 LAN 端口。
+const voice = new VoiceManager({
+  demo: DEMO,
+  version: VERSION,
+  getLink: () => ({ endpoint: gameEndpoint(), passphrase: getPassphrase() }),
+});
+
+function readJsonBody(req, res, limit, cb) {
+  let body = '';
+  let done = false;
+  req.on('data', (c) => {
+    body += c;
+    if (body.length > limit) {
+      done = true;
+      try { req.destroy(); } catch (_) {}
+      res.writeHead(413, Object.assign({ 'Content-Type': 'application/json; charset=utf-8' }, CORS_HEADERS));
+      res.end(JSON.stringify({ ok: false, error: 'payload too large' }));
+    }
+  });
+  req.on('end', () => {
+    if (done) return;
+    let j = {};
+    try { j = JSON.parse(body || '{}'); } catch (_) {}
+    cb(j && typeof j === 'object' ? j : {});
+  });
+}
+
+function voiceStateInfo() {
+  return {
+    voiceReady: !!(voice && voice.ready),
+    voiceStarting: !!(voice && voice.starting),
+    voiceError: (voice && voice.lastError) ? String(voice.lastError) : '',
+  };
+}
+
 function publicStatus() {
   return {
     version: VERSION,
@@ -277,6 +313,7 @@ function publicStatus() {
     passphraseSource: passphraseSource(),
     actionCount: state.actions.length,
     endpoint: gameEndpoint(),
+    ...voiceStateInfo(),
     urls: lanUrls(),
   };
 }
@@ -287,6 +324,7 @@ function discoveryStatus() {
     version: VERSION,
     demo: DEMO,
     status: state.status,
+    ...voiceStateInfo(),
     urls: lanUrls(),
     authRequired: true,
   };
@@ -563,6 +601,70 @@ function fetchLatestRelease(cb) {
   if (updateCache.data && now - updateCache.at < 5 * 60 * 1000) { cb(updateCache.data); return; }
   let done = false;
   const finish = (d) => { if (done) return; done = true; cb(d); };
+  // Fallback when api.github.com is unreachable: follow the public releases/latest redirect and
+  // read the tag from the final URL (still works on networks where only the API is blocked).
+  const fallbackByRedirect = () => {
+    if (done) return;
+    const u = new URL(`https://github.com/${UPDATE_REPO}/releases/latest`);
+    const rq = https.get({
+      hostname: u.hostname,
+      path: u.pathname,
+      headers: { 'User-Agent': 'StarBoxBridge/' + VERSION },
+    }, (r) => {
+      r.resume();
+      const loc = String(r.headers && r.headers.location || '');
+      const m = loc.match(/\/releases\/tag\/([^/?#]+)/);
+      if (!m) { finish(null); return; }
+      const tag = decodeURIComponent(m[1]);
+      const latest = tag.replace(/^v/i, '');
+      if (!latest) { finish(null); return; }
+      const data = {
+        ok: true, latest, tag,
+        htmlUrl: loc.startsWith('http') ? loc : `https://github.com/${UPDATE_REPO}/releases/tag/${encodeURIComponent(tag)}`,
+        apkUrl: `https://github.com/${UPDATE_REPO}/releases/download/${encodeURIComponent(tag)}/StarBox.apk`,
+        hapUrl: '', notes: '',
+      };
+      updateCache = { at: Date.now(), data };
+      finish(data);
+    });
+    rq.setTimeout(6000, () => { try { rq.destroy(); } catch (_) {} finish(null); });
+    rq.on('error', () => finish(null));
+  };
+  // Static manifest mirrors (China-friendly) before trying the GitHub web redirect.
+  const manifestUrls = [
+    `https://cdn.jsdelivr.net/gh/${UPDATE_REPO}@main/version.json`,
+    `https://fastly.jsdelivr.net/gh/${UPDATE_REPO}@main/version.json`,
+    `https://gcore.jsdelivr.net/gh/${UPDATE_REPO}@main/version.json`,
+    `https://testingcf.jsdelivr.net/gh/${UPDATE_REPO}@main/version.json`,
+    `https://raw.githubusercontent.com/${UPDATE_REPO}/main/version.json`,
+  ];
+  let mi = 0;
+  const fallbackByManifest = () => {
+    if (done) return;
+    if (mi >= manifestUrls.length) { fallbackByRedirect(); return; }
+    const mu = manifestUrls[mi++];
+    const mr = https.get(mu, { headers: { 'User-Agent': 'StarBoxBridge/' + VERSION } }, (r) => {
+      let body = '';
+      r.setEncoding('utf8');
+      r.on('data', (c) => { body += c; if (body.length > 256 * 1024) { try { mr.destroy(); } catch (_) {} } });
+      r.on('end', () => {
+        try {
+          const j = JSON.parse(body);
+          let latest = String(j.version || '').trim().replace(/^v/i, '');
+          if (!latest) { fallbackByManifest(); return; }
+          const data = {
+            ok: true, latest, tag: j.tag || ('v' + latest),
+            htmlUrl: j.htmlUrl || `https://github.com/${UPDATE_REPO}/releases/latest`,
+            apkUrl: j.apkUrl || '', hapUrl: j.hapUrl || '', notes: String(j.notes || ''),
+          };
+          updateCache = { at: Date.now(), data };
+          finish(data);
+        } catch (_) { fallbackByManifest(); }
+      });
+    });
+    mr.setTimeout(4000, () => { try { mr.destroy(); } catch (_) {} fallbackByManifest(); });
+    mr.on('error', () => fallbackByManifest());
+  };
   const req = https.get({
     hostname: 'api.github.com',
     path: `/repos/${UPDATE_REPO}/releases/latest`,
@@ -572,17 +674,17 @@ function fetchLatestRelease(cb) {
     r.setEncoding('utf8');
     r.on('data', (c) => { body += c; if (body.length > 512 * 1024) { try { req.destroy(); } catch (_) {} } });
     r.on('end', () => {
-      if (r.statusCode < 200 || r.statusCode >= 300) { finish(null); return; }
+      if (r.statusCode < 200 || r.statusCode >= 300) { fallbackByManifest(); return; }
       try {
         const j = JSON.parse(body);
         const tag = String(j.tag_name || '').trim();
         const latest = tag.replace(/^v/i, '');
-        if (!latest) { finish(null); return; }
+        if (!latest) { fallbackByManifest(); return; }
         let apkUrl = '', hapUrl = '';
         for (const a of (j.assets || [])) {
           const nm = String(a.name || '').toLowerCase();
-          if (nm === 'starbox.apk') apkUrl = a.browser_download_url || '';
-          if (nm === 'starbox.hap') hapUrl = a.browser_download_url || '';
+          if (nm === 'starboxv.apk' || nm === 'starbox.apk') apkUrl = a.browser_download_url || '';
+          if (nm === 'starboxv.hap' || nm === 'starbox.hap') hapUrl = a.browser_download_url || '';
         }
         const data = {
           ok: true,
@@ -595,11 +697,11 @@ function fetchLatestRelease(cb) {
         };
         updateCache = { at: Date.now(), data };
         finish(data);
-      } catch (_) { finish(null); }
+      } catch (_) { fallbackByManifest(); }
     });
   });
-  req.setTimeout(6000, () => { try { req.destroy(); } catch (_) {} finish(null); });
-  req.on('error', () => finish(null));
+  req.setTimeout(6000, () => { try { req.destroy(); } catch (_) {} fallbackByManifest(); });
+  req.on('error', () => fallbackByManifest());
 }
 
 const server = http.createServer((req, res) => {
@@ -645,7 +747,10 @@ const server = http.createServer((req, res) => {
   if (p === '/api/status') { sendJson(res, authed ? publicStatus() : discoveryStatus()); return; }
 
   if (p === '/api/update') {
-    fetchLatestRelease((d) => sendJson(res, d || { ok: false, error: 'update check failed' }));
+    fetchLatestRelease((data) => {
+      if (data && data.ok) sendJson(res, data);
+      else sendJson(res, { ok: false, error: 'update source unreachable' });
+    });
     return;
   }
 
@@ -678,22 +783,90 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  // native Android app download (phone browser: http://<PC-IP>:8787/app.apk or /StarBox.apk)
-  // Served straight from the project root, where build.ps1 leaves the signed APK. In the
-  // release zip layout app/ lives one level deeper (StarBox/core/app) with StarBox.apk at the
-  // top of the extracted folder (StarBox/StarBox.apk), so check both parents.
-  if (p === '/app.apk' || p === '/StarBox.apk') {
-    const apk = [path.join(__dirname, '..', 'StarBox.apk'), path.join(__dirname, '..', '..', 'StarBox.apk')]
-      .find((f) => fs.existsSync(f)) || path.join(__dirname, '..', 'StarBox.apk');
+  // native Android app download (phone browser: http://<PC-IP>:8787/app.apk or /StarBoxV.apk)
+  // Served straight from the project root, where build.ps1 leaves the signed StarBoxV.apk. In the
+  // release zip layout app/ lives one level deeper (StarBoxV/core/app) with StarBoxV.apk at the
+  // top of the extracted folder (StarBoxV/StarBoxV.apk), so check both parents.
+  if (p === '/app.apk' || p === '/StarBoxV.apk' || p === '/StarBox.apk') {
+    const apk = [path.join(__dirname, '..', 'StarBoxV.apk'), path.join(__dirname, '..', '..', 'StarBoxV.apk'),
+      path.join(__dirname, '..', 'StarBox.apk'), path.join(__dirname, '..', '..', 'StarBox.apk')]
+      .find((f) => fs.existsSync(f)) || path.join(__dirname, '..', 'StarBoxV.apk');
     fs.readFile(apk, (err, buf) => {
       if (err) { res.writeHead(404); res.end('apk not built yet'); return; }
       res.writeHead(200, {
         'Content-Type': 'application/vnd.android.package-archive',
         'Content-Length': buf.length,
-        'Content-Disposition': 'attachment; filename="StarBox.apk"',
+        'Content-Disposition': 'attachment; filename="StarBoxV.apk"',
         'Cache-Control': 'no-cache',
       });
       res.end(buf);
+    });
+    return;
+  }
+
+  // -------------------------------------------------------------------------
+  // 星声语音播报（VerseCopilot 内核）—— 与星盒共用这一个桥接和同一套配对令牌
+  // -------------------------------------------------------------------------
+  if (p === '/api/voice/state' && req.method === 'GET') {
+    voice.getState().then((r) => sendJson(res, r, 200));
+    return;
+  }
+  if (p === '/api/voice/settings' && req.method === 'POST') {
+    readJsonBody(req, res, 16384, (j) => {
+      const payload = {};
+      for (const k of ['mute', 'volume', 'voice_id', 'voice_fx', 'voice_rate', 'sfx_enabled', 'preset', 'language']) {
+        if (Object.prototype.hasOwnProperty.call(j, k)) payload[k] = j[k];
+      }
+      if (payload.preset && Object.keys(payload).length === 1) {
+        voice.call('preset', { preset: payload.preset }).then((r) => sendJson(res, r, 200));
+        return;
+      }
+      delete payload.preset;
+      voice.call('settings', payload).then((r) => sendJson(res, r, 200));
+    });
+    return;
+  }
+  if (p === '/api/voice/toggle' && req.method === 'POST') {
+    readJsonBody(req, res, 8192, (j) => {
+      const key = String(j.key || '').trim();
+      if (!key) { sendJson(res, { ok: false, error: 'missing key' }, 400); return; }
+      voice.call('toggle', { key, value: !!j.value }).then((r) => sendJson(res, r, 200));
+    });
+    return;
+  }
+  if (p === '/api/voice/preset' && req.method === 'POST') {
+    readJsonBody(req, res, 4096, (j) => {
+      voice.call('preset', { preset: String(j.preset || '').trim() }).then((r) => sendJson(res, r, 200));
+    });
+    return;
+  }
+  if (p === '/api/voice/ai' && req.method === 'POST') {
+    readJsonBody(req, res, 16384, (j) => {
+      const args = {
+        clear: !!j.clear,
+        test: j.test !== false,
+      };
+      if (typeof j.api_key === 'string') args.api_key = j.api_key;
+      if (typeof j.base_url === 'string') args.base_url = j.base_url;
+      if (typeof j.model === 'string') args.model = j.model;
+      voice.call('ai', args, 26000).then((r) => sendJson(res, r, 200));
+    });
+    return;
+  }
+  if (p === '/api/voice/test' && req.method === 'POST') {
+    readJsonBody(req, res, 4096, (j) => {
+      const text = String(j.text || '').slice(0, 240);
+      voice.call('test', text ? { text } : {}, 18000).then((r) => sendJson(res, r, 200));
+    });
+    return;
+  }
+  if (p === '/api/voice/restart' && req.method === 'POST') {
+    voice.call('restart', {}, 22000).then((r) => sendJson(res, r, 200));
+    return;
+  }
+  if (p === '/api/voice/autoland' && req.method === 'POST') {
+    readJsonBody(req, res, 4096, (j) => {
+      voice.call('autoland', { action: String(j.action || 'start') }, 12000).then((r) => sendJson(res, r, 200));
     });
     return;
   }
@@ -756,6 +929,8 @@ const server = http.createServer((req, res) => {
       if (!DEMO) {
         connectStream();
         refreshActions(() => pushStatus());
+        // 让星声引擎跟随新的遥测口令 / 地址
+        setTimeout(() => { voice.relink().catch(() => {}); }, 60);
       }
       sendJson(res, { ok: true, passphraseSource: passphraseSource(), endpoint: gameEndpoint() }, 200);
     });
@@ -771,6 +946,17 @@ const server = http.createServer((req, res) => {
       const key = j.key || '';
       const actionName = j.action || state.actionKeys[key] || '';
       if (!actionName) { sendJson(res, { ok: false, error: 'no matching action available' }, 200); return; }
+      // Keyboard-simulation actions were removed from StarBox. Reject them at
+      // the bridge boundary too, not just in the UI.
+      const retired = new Set([
+        'autoland', 'autoland_hotkey', 'power_pips_hotkeys',
+        'shields_inc', 'shields_max', 'thrusters_inc', 'thrusters_max',
+        'weapons_inc', 'weapons_max', 'reset_balance',
+      ]);
+      if (retired.has(String(actionName).trim().toLowerCase())) {
+        sendJson(res, { ok: false, error: 'action_unavailable_no_key_simulation', action: actionName }, 403);
+        return;
+      }
       triggerAction(actionName, j.holdMs || 0, (err, r) => {
         if (err) { sendJson(res, { ok: false, error: String(err.details || err.message), action: actionName }, 200); return; }
         sendJson(res, { ok: r.status === 'TRIGGER_GAME_ACTION_STATUS_OK', action: actionName, status: r.status, message: r.message });
@@ -832,6 +1018,15 @@ server.listen(PORT, '0.0.0.0', () => {
   console.log('');
   if (!DEMO) {
     connectStream();
+    // 星声引擎随后台桥接一起预热，不阻塞手机连接；状态通过 /api/voice/state 查询
+    voice.ensureReadyAndConnected()
+      .then(() => voice.getState())
+      .then((vs) => {
+        const eng = vs && vs.engine ? vs.engine : {};
+        if (eng.ready) console.log(`[starvoice] 语音引擎已就绪 (${eng.python === 'bundled' ? '内置 Python' : '系统 Python'}, pid ${eng.pid || '?'})`);
+        else console.log(`[starvoice] 语音引擎暂不可用: ${eng.error || 'unknown'}`);
+      })
+      .catch((e) => console.log(`[starvoice] 语音引擎启动失败: ${e.message}`));
     // keep the triggerable action list fresh while connected
     setInterval(() => {
       if (state.connected && Date.now() - state.actionsFetchedAt > 30000) refreshActions();
@@ -842,3 +1037,10 @@ server.listen(PORT, '0.0.0.0', () => {
     }, 1500);
   }
 });
+
+function shutdownVoice() {
+  try { voice.shutdown(); } catch (_) {}
+}
+process.on('SIGINT', () => { shutdownVoice(); setTimeout(() => process.exit(0), 200); });
+process.on('SIGTERM', () => { shutdownVoice(); setTimeout(() => process.exit(0), 200); });
+process.on('exit', shutdownVoice);

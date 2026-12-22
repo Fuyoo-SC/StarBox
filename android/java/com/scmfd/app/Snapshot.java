@@ -1,10 +1,12 @@
-package com.scmfd.app;
+package com.fuyoo.starbox;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.util.HashMap;
 import java.util.Iterator;
+import java.util.Locale;
+import java.util.regex.Pattern;
 
 /**
  * Immutable snapshot of one telemetry frame (plus bridge status), parsed from the bridge's SSE JSON.
@@ -25,6 +27,11 @@ public class Snapshot {
     // ---- frame
     public boolean hasFrame = false;
     public boolean hasVehicle = false;
+    /** Seated in a pilot/driver seat but the vehicle frame has not arrived (e.g. some ground vehicles
+     *  only expose actor.seated until powered on). Set by CockpitView so the UI can degrade gracefully. */
+    public boolean seatOnly = false;
+    /** Ground seat-only snapshot promoted to a synthesized full vehicle snapshot (not real telemetry). */
+    boolean groundSynthetic = false;
 
     public String shipName = "", shipClass = "", shipMaker = "", shipType = "";
 
@@ -58,6 +65,9 @@ public class Snapshot {
     // doors / lights
     public boolean hasDoors = false;
     public String doorOpen = "", doorLock = "";
+    /** Ground-vehicle local port lock mirror (the game telemetry has no port-lock field). */
+    public boolean hasPortLock = false;
+    public String portLock = "";
     public boolean hasLights = false, lightsOn = false;
 
     // pilot-configurable flight settings (IFCS assists, HUD, night vision)
@@ -258,7 +268,9 @@ public class Snapshot {
             if (fl != null) {
                 JSONObject ins = obj(fl, "instruments");
                 if (ins != null) {
-                    if (num(ins, "speed")) { s.hasSpeed = true; s.speed = Math.max(0f, fl(ins, "speed", 0)); }
+                    if (num(ins, "speed")) { s.hasSpeed = true; s.speed = Math.abs(fl(ins, "speed", 0)); }
+                    else if (num(ins, "speedMps")) { s.hasSpeed = true; s.speed = Math.abs(fl(ins, "speedMps", 0)); }
+                    else if (num(ins, "speed_mps")) { s.hasSpeed = true; s.speed = Math.abs(fl(ins, "speed_mps", 0)); }
                     if (num(ins, "altitude")) { s.hasAltitude = true; s.altitude = fl(ins, "altitude", 0); }
                     if (num(ins, "radarAltitude")) {
                         float ra = fl(ins, "radarAltitude", 0);
@@ -313,6 +325,11 @@ public class Snapshot {
                     s.gSafeOffByBoost = fset.optBoolean("ifcsGSafeDisabledByBoost", false);
                 }
             }
+        }
+
+        if (!s.hasSpeed) {
+            if (num(v, "speed")) { s.hasSpeed = true; s.speed = Math.abs(fl(v, "speed", 0)); }
+            else if (num(v, "groundSpeed")) { s.hasSpeed = true; s.speed = Math.abs(fl(v, "groundSpeed", 0)); }
         }
 
         // ------------------------------------------------ weapons / countermeasures
@@ -581,26 +598,67 @@ public class Snapshot {
         return locomotion != null && (locomotion.contains("ON_FOOT") || locomotion.contains("EVA"));
     }
 
+    /** Canonical ground-vehicle roster from the Star Citizen vehicle API (keyed by class / display
+     *  name). ATLS / ATLAS / HM6 are included here for power rules; the dedicated ground layout
+     *  excludes them in CockpitView.isGroundVehicle per product requirement. */
+    static final Pattern GROUND_PATTERN = Pattern.compile(
+            "(?i)(?<![a-z0-9])(argo_csv(?:_cargo)?|csv-sm|grin_(?:mdc|mtc|ptv|roc(?:_ds)?|stv|utv)|"
+            + "greycat|hoverquad|cnou_hoverquad|drak_(?:dragonfly|mule)|drake\\s+(?:dragonfly|mule)|"
+            + "mrai_pulse(?:_lx)?|orig_x1(?:_force|_velocity)?|"
+            + "rsi_(?:lynx|ursa(?:_rover(?:_emerald)?|_medivac(?:_stealth)?)?)|"
+            + "tmbl_(?:cyclone(?:_.*)?|nova|storm(?:_aa)?)|tumbril|cyclone|"
+            + "xian_nox(?:_kue|_collector_mod)?|aopoa\\s+nox|"
+            + "ursa|lynx|mule|dragonfly|nox(?:\\s+kue)?|pulse(?:\\s+lx)?|x1(?:\\s+(?:force|velocity))?|"
+            + "hoverquad|ptv|stv|utv|roc(?:-ds)?|mfc|nova|storm(?:\\s+aa)?|"
+            + "atls|atlas|hm6|ballista|centurion|spartan|"
+            + "熊车|大熊座|山猫|骡子|蜻蜓|悬浮摩托|悬浮车|旋风|新星坦克|风暴坦克|灰猫|越野车|漫游车|地面载具|引力车)"
+            + "(?![a-z0-9])");
+
+    /** True when this snapshot looks like a ground vehicle (Ursa, Lynx, Cyclone, PTV …). */
+    public boolean looksGroundVehicle() {
+        if (seatOnly) return true;
+        String cn = ((shipClass == null ? "" : shipClass) + " " + (shipName == null ? "" : shipName)).trim();
+        if (!cn.isEmpty() && GROUND_PATTERN.matcher(cn).find()) return true;
+        String t = shipType == null ? "" : shipType.toLowerCase(Locale.US);
+        if (t.contains("spaceship")) return false;
+        return t.contains("ground") || t.contains("gravlev") || t.contains("wheel")
+                || t.contains("rover") || t.contains("hover") || t.contains("boat");
+    }
+
     /**
-     * Main power state. The power-system annunciator ("pwr") follows the main power switch, while
-     * {@code vehicle.power.powerplants} is only the reactor group — a freshly entered ship can still
-     * report it stale, so an explicit OFF annunciator counts as powered down. When the frame has no
-     * power block at all, the annunciator alone decides.
+     * Main power state. An explicit OFF annunciator is authoritative; NOMINAL alone is NOT, because
+     * the game can leave the pwr lamp stale while every power group is already off. Hence once a
+     * power block exists, its groups decide (spaceships need the majority of nine; ground vehicles
+     * expose a much sparser block where a single live group is already main power on). A missing
+     * power block means OFF, so cold ships and seat-only ground vehicles show the one-key start
+     * plate. Speed is deliberately NOT proof of power: a ship coasting in space/atmosphere after
+     * the main switch is thrown must still show the one-key start.
      */
     public boolean powerOn() {
-        // an explicit OFF annunciator always wins (a stale reactor flag can survive a power-down)
-        if ("ANNUNCIATOR_STATE_OFF".equals(annPwr)) return false;
-        // Moving is independent proof of a live ship.
-        if (hasSpeed && speed > 0.5f) return true;
-        // Everything else needs an actual power block. A freshly boarded, powered-down ship can
-        // omit it while the HUD still reports a stale NOMINAL lamp, weapons "ready" or a full shield
-        // value from the previous ship, so those fields are never accepted as proof of main power.
+        String ap = annPwr == null ? "" : annPwr.trim().toUpperCase(Locale.US);
+        int g = powerGroupCount();
+        // Ground vehicles: a live power group proves powered even when the annunciator is the proto
+        // default OFF. If the game only fills the annunciator (spawned already powered, no power block
+        // or all groups read false), a clear NOMINAL lamp is authoritative. An explicit OFF or an
+        // absent/unknown lamp with no live groups still means off (one-key start).
+        if (looksGroundVehicle()) {
+            if (hasPower) {
+                if (pwPwr) return true;
+                if (ap.endsWith("_OFF")) return false;
+                return g >= 1;
+            }
+            if (ap.contains("NOMINAL")) return true;
+            if (ap.endsWith("_OFF")) return false;
+            // No usable lamp: live motion / lit lamps / charged shields still prove powered.
+            if (hasSpeed && Math.abs(speed) > 0.5f) return true;
+            if (hasLights && lightsOn) return true;
+            if (hasShield && shieldLevel > 0.05f) return true;
+            return false;
+        }
         if (!hasPower) return false;
-        // Main power feeds every group. A cold ship can leave the reactor flag, or a couple of
-        // passive groups, lingering on; a real powered ship reports most of the nine groups on
-        // (usually 8 / 9, some ships have no gravity generator). Requiring six avoids both the
-        // stale-reactor and stale-passive false positives.
-        return powerGroupCount() >= 6;
+        // Main power off (keyboard U) drops the powerplants even if some subsystem flags linger;
+        // a stale OFF lamp must not hide a still-running powerplant.
+        return pwPwr;
     }
 
     /** Number of the nine vehicle power groups currently reported on. */

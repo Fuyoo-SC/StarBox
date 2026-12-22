@@ -1,4 +1,4 @@
-package com.scmfd.app;
+package com.fuyoo.starbox;
 
 /** Colour palette (ARGB). Mutable so Theme can re-tint the whole dashboard to the ship's cockpit UI. */
 public final class C {

@@ -43,6 +43,28 @@ Thumbs.db
 
 # 分发包（作为 Release 附件，不入库）
 StarBox.zip
+StarBox.exe
+StarBoxBridge.exe
+StarBox.zip.tmp
+
+# 桌面端构建产物与内嵌运行时（由 tools 脚本重建）
+desktop/publish/
+desktop/bridge-publish/
+desktop/**/bin/
+desktop/**/obj/
+desktop/StarBoxBridge/runtime.zip
+
+# 语音运行库 / 缓存 / 本机凭据
+voice/runtime/
+voice/config.json
+voice/worker.log
+voice/engine/tts_cache/
+voice/*cache.json
+voice/**/__pycache__/
+
+# 本机敏感信息
+github-recovery-codes.txt
+桥接连接信息.txt
 
 # 本地归档（版本更新记录 / 工作日志 / 交接文档，不提交也不随包分发）
 本地记录/

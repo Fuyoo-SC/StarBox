@@ -9,10 +9,10 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-touch-fullscreen" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="apple-mobile-web-app-title" content="星盒 StarBox">
-<meta name="application-name" content="星盒 StarBox">
+<meta name="apple-mobile-web-app-title" content="星盒">
+<meta name="application-name" content="星盒">
 <meta name="format-detection" content="telephone=no">
-<title>星盒 StarBox · 星际公民手机仪表盘</title>
+<title>星盒 StarBox V · 星际公民手机仪表盘</title>
 <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icons/icon-512.png">
@@ -21,7 +21,7 @@
 </head>
 <body>
 <div id="safeProbe" aria-hidden="true"></div>
-<canvas id="cockpit" aria-label="星盒 StarBox 驾驶舱" tabindex="0"></canvas>
+<canvas id="cockpit" aria-label="星盒 StarBox V 驾驶舱" tabindex="0"></canvas>
 <div id="rotateHint"><svg viewBox="0 0 24 24"><rect x="7" y="3" width="10" height="18" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M2 10a10 10 0 0 1 5-5M22 14a10 10 0 0 1-5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><span>请横屏使用</span></div>
 
 <!-- 配对 / 连接弹窗 -->
@@ -69,7 +69,40 @@
   </div>
 </div>
 
-<div id="toast" hidden></div>
+<!-- AI 大脑（VerseCopilot 可选增强，API Key 写入电脑端） -->
+<div class="modal-mask" id="aiModal" hidden>
+  <div class="modal-card voice-card" role="dialog" aria-modal="true">
+    <div class="voice-head">
+      <div>
+        <div class="modal-title">AI 大脑接入</div>
+        <div class="voice-sub">VERSE COPILOT · AI 音色与播报增强</div>
+      </div>
+      <div class="voice-pill" id="aiStatusPill">未接入</div>
+    </div>
+    <p class="modal-desc">可选增强：AI 大脑负责副驾对话、音色语气与播报风格。不接入也能正常使用音色、音量、14 项告警播报与试听；接入后 API Key 只保存在电脑端桥接配置里，手机不回显明文。</p>
+    <label class="modal-label">API Key <span class="voice-hint" id="aiKeyHint"></span></label>
+    <input class="modal-input" id="aiKey" type="password" placeholder="sk-..." autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+    <div class="voice-grid2">
+      <div>
+        <label class="modal-label">接口地址</label>
+        <input class="modal-input" id="aiBase" type="text" placeholder="https://api.deepseek.com" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+      </div>
+      <div>
+        <label class="modal-label">模型</label>
+        <input class="modal-input" id="aiModel" type="text" placeholder="deepseek-flash" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+      </div>
+    </div>
+    <p class="voice-note" id="aiNote">未接入 AI 大脑时，星声仍会按当前音色与预设正常播报。</p>
+    <p class="modal-err" id="aiErr" hidden></p>
+    <div class="modal-btns">
+      <button class="modal-btn ghost" id="aiClear" type="button">断开 AI</button>
+      <button class="modal-btn ghost" id="aiCancel" type="button">取消</button>
+      <button class="modal-btn ghost" id="aiSaveOnly" type="button">仅保存</button>
+      <button class="modal-btn primary" id="aiSaveTest" type="button">保存并测试</button>
+    </div>
+  </div>
+</div>
+
 <input id="hiddenInput" type="text" autocomplete="off" aria-hidden="true" tabindex="-1"
        style="position:fixed;left:-9999px;top:0;opacity:0;width:1px;height:1px">
 

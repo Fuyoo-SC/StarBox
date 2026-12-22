@@ -1,8 +1,20 @@
-package com.scmfd.app;
+package com.fuyoo.starbox;
 
+import org.json.JSONObject;
 import android.app.Activity;
+import android.media.AudioAttributes;
+import android.media.AudioFormat;
+import android.media.AudioManager;
+import android.media.AudioTrack;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.provider.Settings;
+import java.io.File;
 import android.content.res.Configuration;
 import android.graphics.Rect;
 import android.net.Uri;
@@ -58,6 +70,22 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
     private long offeredAt = 0;
     /** True while an explicit (manually requested) update check is in flight. */
     private boolean updateChecking = false;
+    private AudioTrack keyTrack;
+    private int fbSound = 1, fbHapticLevel = 60, fbVolume = 80;
+    private boolean fbHaptic = true;
+
+    // ---- VerseCopilot voice ring: single bridge /api/voice/* + offline preview queue
+    private volatile boolean bridgeLive = false;
+    private boolean voicePollArmed = false;
+    private boolean voiceFlushing = false;
+    private final Runnable voicePollTask = new Runnable() {
+        @Override public void run() {
+            if (!bridgeLive) { voicePollArmed = false; return; }
+            refreshVoice();
+            if (bridgeLive) main.postDelayed(this, 2400);
+            else voicePollArmed = false;
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -155,6 +183,14 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
         view.setCatalogOrder(prefs.getString("catalog_order", null));
         view.setVitalSlots(prefs.getString("slots_vitals", null));
         view.setThemeChoice(prefs.getBoolean("theme_follow", true), prefs.getString("theme_key", "RSI"));
+        view.setPlayerThemeKey(prefs.getString("player_theme_key", ""));
+        fbSound = prefs.getInt("key_sound", 1);
+        fbHaptic = prefs.getBoolean("key_haptic", true);
+        int oldLv = prefs.getInt("key_haptic_level", 1);
+        fbHapticLevel = prefs.getInt("key_haptic_str", oldLv <= 2 ? (oldLv == 0 ? 35 : oldLv == 1 ? 60 : 90) : Math.max(0, Math.min(100, oldLv)));
+        fbVolume = Math.max(0, Math.min(100, prefs.getInt("key_volume", 80)));
+        view.setKeyFeedback(fbSound, fbHaptic, fbHapticLevel, fbVolume);
+        view.setVoicePending(VoiceClient.pendingFromJson(prefs.getString("voice_pending", "")));
 
         client = new TelemetryClient(host, this);
         client.setToken(savedToken);
@@ -194,7 +230,7 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
             String skip = prefs.getString("update_skip_version", "");
             if (!skip.isEmpty() && UpdateChecker.sameVersion(skip, info.version)) return;
             if (view.isUpdateOpen() || updateChecking) return;
-            view.promptUpdate(info.version, info.pageUrl, info.apkUrl);
+            view.notifyEssential(Lang.f("发现新版本 v{0} · 点击「检测新版本」查看更新", info.version), false);
         }));
     }
 
@@ -202,7 +238,7 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
     private void manualUpdateCheck() {
         if (updateChecking) return;
         updateChecking = true;
-        view.notify(Lang.t("正在检测新版本…"), true);
+        view.notifyEssential(Lang.t("正在检测新版本…"), false);
         UpdateChecker.check(view.getHost(), info -> main.post(() -> {
             updateChecking = false;
             if (info == null) {
@@ -210,9 +246,10 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
                 return;
             }
             if (UpdateChecker.isNewer(info.version, BuildInfo.VERSION)) {
-                view.promptUpdate(info.version, info.pageUrl, info.apkUrl);
+                view.notifyEssential(Lang.f("发现新版本 v{0} · 正在打开更新说明", info.version), false);
+                view.promptUpdate(info.version, info.pageUrl);
             } else {
-                view.notify(Lang.f("已是最新版本 v{0}", BuildInfo.VERSION), true);
+                view.notifyEssential(Lang.f("已是最新版本 v{0}", BuildInfo.VERSION), false);
             }
         }));
     }
@@ -450,6 +487,11 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
                 .putString("theme_key", key == null ? "RSI" : key).apply();
     }
 
+    @Override
+    public void onPlayerThemeChanged(String key) {
+        prefs.edit().putString("player_theme_key", key == null ? "" : key).apply();
+    }
+
 
     @Override
     public void onInputRequested(String field, String current) {
@@ -499,6 +541,120 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
         manualUpdateCheck();
     }
 
+    @Override public void onKeyFeedback(int sound, boolean haptic, int level) {
+        onKeyFeedback(sound, haptic, level, fbVolume);
+    }
+    @Override public void onKeyFeedback(int sound, boolean haptic, int level, int volume) {
+        if (sound >= 0) {
+            fbSound = Math.max(0, Math.min(4, sound));
+            fbVolume = Math.max(0, Math.min(100, volume));
+            prefs.edit().putInt("key_sound", fbSound).putInt("key_volume", fbVolume).apply();
+            if (fbSound > 0 && fbVolume > 0) playKeySound(fbSound, fbVolume);
+        }
+        if (haptic) {
+            fbHaptic = true; fbHapticLevel = Math.max(0, Math.min(100, level));
+            prefs.edit().putBoolean("key_haptic", fbHaptic).putInt("key_haptic_str", fbHapticLevel).apply();
+            vibrateKey(fbHapticLevel);
+        }
+    }
+
+    /** 17.0.0: four clearly different synthesized key tones driven by the in-app volume slider. */
+    private void playKeySound(int kind, int volPct) {
+        final int sr = 44100;
+        float dur; float[] freqs; float decay; int wave = 0;
+        switch (kind) {
+            case 1: dur = 0.055f; freqs = new float[]{1900f, 2800f}; decay = 55f; wave = 1; break;       // crisp click
+            case 2: dur = 0.085f; freqs = new float[]{520f}; decay = 22f; wave = 2; break;                // bubble pop (chirp)
+            case 3: dur = 0.060f; freqs = new float[]{420f, 840f}; decay = 62f; wave = 3; break;          // mechanical tick
+            default: dur = 0.280f; freqs = new float[]{880f, 1109f, 1319f}; decay = 11f; wave = 4; break; // warm chord
+        }
+        int n = (int) (sr * dur);
+        short[] buf = new short[n];
+        float amp = 0.55f * volPct / 100f;
+        double phase = 0;
+        for (int i = 0; i < n; i++) {
+            float t = i / (float) sr;
+            float env = (float) Math.exp(-decay * t);
+            if (i < 120) env *= i / 120f;                       // tiny attack to avoid clicks
+            if (i > n - 240) env *= (n - i) / 240f;
+            float v = 0;
+            if (wave == 1) {
+                v = (float) (Math.sin(2 * Math.PI * 1900f * t) * 0.7 + Math.sin(2 * Math.PI * 2800f * t) * 0.3);
+            } else if (wave == 2) {
+                double f = 360 + (1080 - 360) * (t / dur);      // rising chirp
+                phase += 2 * Math.PI * f / sr;
+                v = (float) Math.sin(phase);
+            } else if (wave == 3) {
+                v = (float) (Math.signum(Math.sin(2 * Math.PI * 420f * t)) * 0.35 + Math.sin(2 * Math.PI * 840f * t) * 0.45 + Math.sin(2 * Math.PI * 2100f * t) * 0.2);
+            } else {
+                v = (float) ((Math.sin(2 * Math.PI * 880f * t) + Math.sin(2 * Math.PI * 1109f * t) + Math.sin(2 * Math.PI * 1319f * t)) / 3f);
+            }
+            buf[i] = (short) (Math.max(-1f, Math.min(1f, v * amp * env)) * 32767f);
+        }
+        try {
+            if (keyTrack != null) { try { keyTrack.stop(); keyTrack.release(); } catch (Exception ignored) {} keyTrack = null; }
+            AudioTrack tr = new AudioTrack.Builder()
+                    .setAudioAttributes(new AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_GAME)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
+                    .setAudioFormat(new AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(sr).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
+                    .setBufferSizeInBytes(buf.length * 2)
+                    .setTransferMode(AudioTrack.MODE_STATIC).build();
+            tr.write(buf, 0, buf.length);
+            tr.play();
+            keyTrack = tr;
+            final AudioTrack old = tr;
+            main.postDelayed(() -> { try { if (keyTrack == old) keyTrack = null; old.stop(); old.release(); } catch (Exception ignored) {} }, (long) (dur * 1000) + 260);
+        } catch (Exception ignored) {}
+    }
+
+    private void vibrateKey(int level) {
+        try {
+            if (!fbHaptic || level <= 0) return;
+            Vibrator v = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
+            if (v == null || !v.hasVibrator()) return;
+            int lv = Math.max(0, Math.min(100, level));
+            long dur = 16L + Math.round(lv * 0.30f);
+            if (Build.VERSION.SDK_INT >= 26 && v.hasAmplitudeControl()) {
+                int amp = 35 + Math.round(lv * 2.15f);
+                v.vibrate(VibrationEffect.createOneShot(dur, Math.max(1, Math.min(255, amp))));
+            } else {
+                v.vibrate(dur);
+            }
+        } catch (Exception ignored) {}
+    }
+
+    @Override public void onOpenKofi() {
+        try {
+            Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse("https://ko-fi.com/fuyoosc"));
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+        } catch (Exception e) {
+            view.notify(Lang.t("无法打开浏览器"), false);
+        }
+    }
+
+    @Override public void onOpenSupport() {
+        try {
+            Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse("https://ifdian.net/a/StarBoxSC/plan"));
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+        } catch (Exception e) {
+            view.notify(Lang.t("无法打开浏览器"), false);
+        }
+    }
+
+    @Override public void onOpenSystemHaptics() {
+        // Haptic feedback follows the system settings. StarBox never writes system settings and never
+        // needs no special permission; tapping the button simply guides the user to the system page.
+        try {
+            startActivity(new Intent(Settings.ACTION_SETTINGS));
+        } catch (Exception ignored) {}
+        view.notifyEssential(Lang.t("请到手机系统设置中开启触感反馈或震动；星盒按钮震动会跟随系统开关。"), false);
+    }
+
     @Override
     public void onUpdateChoice(boolean update, String version, String url) {
         if (!update) {
@@ -512,11 +668,13 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
             view.notify(Lang.t("未找到可用的下载链接"), false);
             return;
         }
+        // Updates are downloaded from the browser / GitHub release page. StarBox never downloads or
+        // installs APK files itself (no REQUEST_INSTALL_PACKAGES, no in-app installer).
         try {
             Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(url.trim()));
             i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             startActivity(i);
-            view.notify(Lang.t("已打开下载页面 · 安装新版本即可完成更新"), true);
+            view.notifyEssential(Lang.t("已打开浏览器 · 请下载并安装新版本即可完成更新"), false);
         } catch (Exception e) {
             view.notify(Lang.t("未找到可用的下载链接"), false);
         }
@@ -539,6 +697,191 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
         });
     }
 
+    // ----------------------------------------------------------- voice (VerseCopilot via single bridge)
+    private void refreshVoice() {
+        if (!bridgeLive) return;
+        final String host = view.getHost(), token = view.getLinkToken() == null ? "" : view.getLinkToken();
+        new Thread(() -> {
+            VoiceState st = VoiceClient.getStateSync(host, token);
+            if (st == null) return;
+            main.post(() -> { if (bridgeLive) view.setVoiceState(st); });
+        }, "voice-state").start();
+    }
+
+    private void saveVoicePending() {
+        prefs.edit().putString("voice_pending", VoiceClient.pendingToJson(view.getVoicePending())).apply();
+    }
+
+    private void onBridgeBecameLive() {
+        if (!voicePollArmed) {
+            voicePollArmed = true;
+            main.removeCallbacks(voicePollTask);
+            main.postDelayed(voicePollTask, 1500);
+        }
+        VoicePending snap = new VoicePending();
+        snap.copyFrom(view.getVoicePending());
+        if (snap.isEmpty()) {
+            refreshVoice();
+        } else {
+            flushVoicePending(snap);
+        }
+    }
+
+    /** Replay preview-mode changes through the single bridge as soon as the PC link is live. */
+    private void flushVoicePending(final VoicePending p) {
+        if (voiceFlushing) return;
+        voiceFlushing = true;
+        final String host = view.getHost(), token = view.getLinkToken() == null ? "" : view.getLinkToken();
+        new Thread(() -> {
+            String err = "";
+            try {
+                if (p.muteSet || p.volumeSet || p.rateSet || !p.voiceId.isEmpty() || !p.voiceFx.isEmpty() || !p.language.isEmpty() || p.sfxSet) {
+                    JSONObject b = new JSONObject();
+                    if (p.muteSet) b.put("mute", p.mute);
+                    if (p.volumeSet) b.put("volume", p.volume);
+                    if (p.rateSet) b.put("voice_rate", p.rate);
+                    if (!p.language.isEmpty()) b.put("language", p.language);
+                    if (!p.voiceId.isEmpty()) b.put("voice_id", p.voiceId);
+                    if (!p.voiceFx.isEmpty()) b.put("voice_fx", p.voiceFx);
+                    if (p.sfxSet) b.put("sfx_enabled", p.sfx);
+                    VoiceClient.Result r = VoiceClient.postSync(host, token, "/api/voice/settings", b, 9000);
+                    if (!r.ok) err = r.error.isEmpty() ? "音色或声音设置未被接受" : r.error;
+                }
+                if (err.isEmpty()) {
+                    for (java.util.Map.Entry<String, Boolean> e : p.alerts.entrySet()) {
+                        JSONObject b = new JSONObject();
+                        b.put("key", e.getKey());
+                        b.put("value", e.getValue());
+                        VoiceClient.Result r = VoiceClient.postSync(host, token, "/api/voice/toggle", b, 9000);
+                        if (!r.ok) { err = r.error.isEmpty() ? "告警开关未被接受" : r.error; break; }
+                    }
+                }
+                if (err.isEmpty() && !p.preset.isEmpty()) {
+                    JSONObject b = new JSONObject();
+                    b.put("preset", p.preset);
+                    VoiceClient.Result r = VoiceClient.postSync(host, token, "/api/voice/preset", b, 9000);
+                    if (!r.ok) err = r.error.isEmpty() ? "说话预设未被接受" : r.error;
+                }
+                if (err.isEmpty() && p.ai) {
+                    JSONObject b = new JSONObject();
+                    if (p.aiKey != null && !p.aiKey.isEmpty()) b.put("api_key", p.aiKey);
+                    if (p.aiBase != null && !p.aiBase.isEmpty()) b.put("base_url", p.aiBase);
+                    if (p.aiModel != null && !p.aiModel.isEmpty()) b.put("model", p.aiModel);
+                    VoiceClient.Result r = VoiceClient.postSync(host, token, "/api/voice/ai", b, 15000);
+                    if (!r.ok) err = r.error.isEmpty() ? "AI 大脑设置未被接受" : r.error;
+                }
+            } catch (Exception ex) {
+                err = ex.getClass().getSimpleName() + (ex.getMessage() == null ? "" : ": " + ex.getMessage());
+            }
+            final String ferr = err;
+            main.post(() -> {
+                voiceFlushing = false;
+                if (ferr.isEmpty()) {
+                    view.setVoicePending(new VoicePending());
+                    saveVoicePending();
+                    view.notify("离线预览设置已同步 · 电脑端语音播报已就绪", true);
+                    refreshVoice();
+                } else {
+                    // keep only what could not be applied; drop succeeded items is overkill for idempotent replay
+                    saveVoicePending();
+                    view.notify("语音设置同步失败：" + ferr, false);
+                    refreshVoice();
+                }
+            });
+        }, "voice-flush").start();
+    }
+
+    private void runVoicePost(final String path, final JSONObject body, final int readTimeout, final String okMsg, final boolean isAi, final boolean aiTest) {
+        final String host = view.getHost(), token = view.getLinkToken() == null ? "" : view.getLinkToken();
+        new Thread(() -> {
+            VoiceClient.Result r = VoiceClient.postSync(host, token, path, body, readTimeout);
+            main.post(() -> {
+                if (r.state != null) view.setVoiceState(r.state);
+                if (isAi) {
+                    if (!r.ok) {
+                        view.notify("AI 大脑操作失败：" + (r.error.isEmpty() ? "桥接未响应" : r.error), false);
+                    } else if (aiTest) {
+                        boolean good = r.aiOk || r.speakOk || r.message.contains("成功") || r.message.contains("正常") || r.message.contains("通过");
+                        view.notify(good ? (r.message.isEmpty() ? "AI 大脑连接正常 · 已生效" : r.message) : "AI 已保存，但测试未通过 · 可先不接 AI 使用", good);
+                    } else {
+                        view.notify(okMsg, true);
+                    }
+                } else if (!r.ok) {
+                    view.notify("语音操作失败：" + (r.error.isEmpty() ? "桥接未响应" : r.error), false);
+                    refreshVoice();
+                } else {
+                    view.notify(r.message.isEmpty() ? okMsg : r.message, true);
+                }
+            });
+        }, "voice-post").start();
+    }
+
+    @Override public void onVoicePendingChanged() { saveVoicePending(); }
+
+    @Override public void onVoiceSet(String field, String value) {
+        try {
+            JSONObject b = new JSONObject();
+            if ("mute".equals(field) || "sfx_enabled".equals(field)) b.put(field, "1".equals(value) || "true".equalsIgnoreCase(value));
+            else if ("volume".equals(field) || "voice_rate".equals(field)) b.put(field, Integer.parseInt(value));
+            else b.put(field, value);
+            runVoicePost("/api/voice/settings", b, 9000, "语音设置已生效", false, false);
+        } catch (Exception e) { refreshVoice(); }
+    }
+
+    @Override public void onVoiceToggle(String key, boolean value) {
+        try {
+            JSONObject b = new JSONObject();
+            b.put("key", key); b.put("value", value);
+            runVoicePost("/api/voice/toggle", b, 9000, "播报项目已更新", false, false);
+        } catch (Exception e) { refreshVoice(); }
+    }
+
+    @Override public void onVoicePreset(String preset) {
+        try {
+            JSONObject b = new JSONObject();
+            b.put("preset", preset);
+            runVoicePost("/api/voice/preset", b, 9000, "说话预设已切换", false, false);
+        } catch (Exception e) { refreshVoice(); }
+    }
+
+    @Override public void onVoiceAi(String apiKey, String baseUrl, String model, boolean clear, boolean test) {
+        try {
+            JSONObject b = new JSONObject();
+            if (clear) {
+                b.put("clear", true);
+                runVoicePost("/api/voice/ai", b, 12000, "已断开 AI 大脑", true, false);
+            } else {
+                if (apiKey != null && !apiKey.isEmpty()) b.put("api_key", apiKey);
+                if (baseUrl != null && !baseUrl.isEmpty()) b.put("base_url", baseUrl);
+                if (model != null && !model.isEmpty()) b.put("model", model);
+                if (test) b.put("test", true);
+                runVoicePost("/api/voice/ai", b, test ? 30000 : 12000, test ? "AI 大脑已保存" : "AI 大脑设置已生效", true, test);
+            }
+        } catch (Exception e) { refreshVoice(); }
+    }
+
+    @Override public void onVoiceTest(String text) {
+        try {
+            JSONObject b = new JSONObject();
+            b.put("text", text == null ? "" : text);
+            runVoicePost("/api/voice/test", b, 30000, "电脑端试听已发送", false, false);
+        } catch (Exception e) { refreshVoice(); }
+    }
+
+    @Override public void onVoiceRestart() {
+        try {
+            runVoicePost("/api/voice/restart", new JSONObject(), 20000, "语音引擎已重连", false, false);
+        } catch (Exception e) { refreshVoice(); }
+    }
+
+    @Override public void onVoiceAutoland(boolean start) {
+        try {
+            JSONObject b = new JSONObject();
+            b.put("action", start ? "start" : "cancel");
+            runVoicePost("/api/voice/autoland", b, 14000, start ? "辅助降落已启动" : "已取消辅助降落", false, true);
+        } catch (Exception e) { refreshVoice(); }
+    }
+
     // ----------------------------------------------------------- telemetry
     @Override
     public void onSnapshot(Snapshot s) {
@@ -546,6 +889,9 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
             // status-only push from the bridge (heartbeat / reconnect notice): the view takes the
             // link fields over silently, and there is nothing to re-fetch for the game side
             view.setSnapshot(s);
+            boolean live0 = "live".equals(s.bridgeStatus);
+            if (live0 && !bridgeLive) { bridgeLive = true; onBridgeBecameLive(); }
+            else if (!live0) bridgeLive = false;
             return;
         }
         int mode = 0;
@@ -554,6 +900,9 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
             else if (s.hasActor && !s.seated()) mode = 2;
         }
         view.setSnapshot(s);        // the view re-tints itself (and cross-fades) to the ship's brand
+        boolean live = s != null && "live".equals(s.bridgeStatus);
+        if (live && !bridgeLive) { bridgeLive = true; onBridgeBecameLive(); }
+        else if (!live) bridgeLive = false;
         String cls = s == null ? "" : s.shipClass;
         boolean changed = !cls.equals(lastShipClass) || mode != lastMode;
         if (changed || System.currentTimeMillis() - lastActionFetch > 120000) {
@@ -567,6 +916,9 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
     public void onDisconnected(String reason) {
         Snapshot s = new Snapshot();
         s.bridgeStatus = "none";
+        bridgeLive = false;
+        voicePollArmed = false;
+        main.removeCallbacks(voicePollTask);
         view.setSnapshot(s);
         autoDiscover(false);      // the PC may have moved to another address
     }
@@ -607,6 +959,11 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
             view.setUpdateOpen(false);
             return;
         }
+        if (view != null && view.isAiOpen()) {
+            view.closeAi();
+            hideKeyboard();
+            return;
+        }
         if (view != null && view.isLangOpen()) {
             view.setLangOpen(false);
             return;
@@ -629,6 +986,8 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
 
     @Override
     protected void onDestroy() {
+        bridgeLive = false;
+        main.removeCallbacksAndMessages(null);
         if (client != null) client.stop();
         super.onDestroy();
     }

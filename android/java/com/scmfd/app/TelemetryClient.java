@@ -1,4 +1,4 @@
-package com.scmfd.app;
+package com.fuyoo.starbox;
 
 import android.os.Handler;
 import android.os.Looper;

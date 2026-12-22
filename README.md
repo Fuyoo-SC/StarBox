@@ -1,87 +1,123 @@
-# 星盒 StarBox · 星际公民手机遥测仪表盘
+**简体中文**　·　**[下载 Windows 发布包](https://github.com/Fuyoo-SC/StarBox/releases/download/v17.0.0/StarBox.zip)**　·　[快速开始](#第一次使用)　·　[更新记录](https://github.com/Fuyoo-SC/StarBox/releases/tag/v17.0.0)
 
-把《星际公民》的遥测数据投到手机 / 平板上，做成一块可触控的实时 MFD 仪表盘：电脑跑桥接，手机装个 App（或直接用浏览器）就能看仪表、点按钮。无需 Stream Deck。
+![星盒 StarBox 17.0.0](docs/release/cover.png)
 
-> **非官方粉丝工具。** 与 Roberts Space Industries（RSI）、Cloud Imperium Games（CIG）无关联，未获其背书。Star Citizen 是 CIG 的商标。本工具仅通过 CIG 官方公开的 Telemetry 接口读取数据、触发玩家本人主动发起的游戏动作：不读内存、不改游戏文件、不模拟输入。免费、无广告，代码以 [MIT](LICENSE) 协议开源。
->
-> ⚠️ **自定义模式内按钮大量未经测试及调整**，请酌情使用。
-> 如有问题请反馈到 QQ 群：**1138724942**。
+**把《星际公民》的遥测仪表装进口袋。** 星盒 StarBox 是一套开源、免费的手机 / 平板遥测仪表盘：Windows 桥接读取游戏遥测，安卓、iPhone、iPad 与鸿蒙设备实时显示飞船和玩家状态，并可把触控按键发回游戏。电脑端还提供一个与移动端同风格的 Windows 桌面驾驶舱。
 
----
+**第一次打开？** 下载 `StarBox.zip` 并完整解压，先双击 `StarBoxBridge.exe`，再安装 `StarBox.apk` 或按 `IOS用户看这里.txt` / `鸿蒙用户看这里.txt` 连接同一 Wi-Fi。[使用步骤.txt](使用步骤.txt) 与 `星盒说明书.pdf` 已随包附带。
 
-## 一、下载
+## 一个桥接，三端同屏
 
-- 打开右侧 [**Releases**](https://github.com/Fuyoo-SC/StarBox/releases/latest)，下载 **`StarBox.zip`**（完整分发包，推荐）或单独下载 `StarBox.apk`。
-- **iPhone / iPad**：无需安装包，解压 `StarBox.zip` 后按第 3 步用 Safari 打开网页并「添加到主屏幕」，即可全屏使用（功能已对齐 Android v16.9.6，详见 [`IOS用户看这里.txt`](IOS用户看这里.txt)）。
-- **鸿蒙 HarmonyOS NEXT**：原生 ArkTS 工程在 [`harmony/`](harmony/) 目录，功能 100% 对齐 Android v16.9.6；可自行用 DevEco Studio 构建签名，Release 的 `StarBox.hap` 供下载/备份（鸿蒙手机不能直接安装下载的 HAP，需走应用市场或开发者模式 hdc，详见 [`鸿蒙用户看这里.txt`](鸿蒙用户看这里.txt)）。
+桥接程序 `StarBoxBridge.exe` 是电脑上的数据与语音中枢。界面完全沿用星盒驾驶舱风格：中央是与移动端相同的动态雷达圈，配对码直接显示在圈内；顶栏星动栏显示语音播报状态，背景是循环滚动的粗体超大字。
 
-## 二、解压后你会看到什么
+<p align="center"><img width="48%" src="docs/release/01-bridge-connected.png" alt="桥接已连接：绿色荧光、LINK 滚动大字与配对码">
+<img width="48%" src="docs/release/09-bridge-starting.png" alt="桥接未连接：橙色主题与 NONE 滚动大字"></p>
 
-把 `StarBox.zip` 解压到任意文件夹，**顶层只需要看这 5 样**（其余程序本体都在 `core\` 里，不用动）：
+- **已连接**　整体青绿主题、边框绿色高亮，星动栏显示「已就绪 · 引擎在线」，背景滚动 **LINK**。
+- **未连接**　界面平滑切换橙色主题，星动栏红色高亮，背景滚动 **NONE**，中心圈显示 **ERROR** 并弹出原因气泡。
+- **一键复制**　左上「复制网络地址」、右上「复制网页版链接」、底部「复制配对码」「隐藏至托盘」；点右上角 X 会彻底结束后台桥接服务。
+- **内置运行时**　首次启动自动解压应用、语音引擎和 Python 运行库到本机用户目录，后续启动直接复用；无需在压缩包里塞入大量零散文件。
 
-| 顶层文件 | 作用 |
-|---|---|
-| `①-先看这里-配置说明.txt` | **先看这个**：一步步的图文步骤、常见问题 |
-| `②-一键启动桥接-双击运行.bat` | 在电脑上双击它启动桥接，保持黑窗口开着 |
-| `③-将此提示词发给有工作能力的AI一键配置.txt` | 不想自己动手：把它复制给电脑上的 AI，让 AI 帮你配好 |
-| `④-App使用说明.pdf` | App 每一页的功能说明（带界面截图） |
-| `StarBox.apk` | 安卓手机的 App 安装包 |
-| `core\`（二级文件夹） | 桥接程序本体、配置数据与详细文档 `core\使用说明.md`，玩家无需操作 |
+## 电脑端：像星盒里多了一个桥接模式
 
-## 三、三步连上手机
+`StarBox.exe` 是 Windows 桌面驾驶舱，和手机端共用同一套界面、动效与设置。启动后会读取桥接配对码并自动连接，无需手动输入。
 
-**第 1 步 · 电脑启动桥接**
-安装 [Node.js 18+](https://nodejs.org/zh-cn)（LTS 版，一路下一步），然后双击 `②-一键启动桥接-双击运行.bat`。黑窗口会打印 **6 位配对码**和访问地址 `http://电脑IP:8787`，窗口别关。
+<p align="center"><img width="48%" src="docs/release/02-desktop-ship.png" alt="桌面端飞船模式：中心雷达圈、设备键与飞行数据">
+<img width="48%" src="docs/release/03-desktop-player.png" alt="桌面端玩家模式：生命体征、环境数据与表情键"></p>
 
-**第 2 步 · 游戏打开遥测**
-游戏内 **选项 → 通讯 / FOIP / VR 与头部追踪**，把 `Game Telemetry`、`Game Telemetry Actions`、`Game Telemetry Debug Info` 三项都设为「是」。
+- **飞船模式**　中心动态雷达圈、左右设备状态键、飞行数据与动力燃料双信息面板、底部模式切换。
+- **玩家模式**　心率、血氧、水分、体温等生命体征，环境数据，表情动作与收藏；中心圈生命值上方不再显示多余小字。
+- **页面与模式切换**　只让左右侧键与信息面板滑出 / 滑入，中心圈、顶栏和底栏保持静止；左右切换键照抄移动端切角斜边与浅色流动箭头。
+- **进场动画**　移除了原生第一段启动画面，只保留网页第二段进入动画，动画中心圈与界面中心圈同心对齐。
+- **全屏设置**　语言、配色、声音与反馈、关于星盒四个标签；底部「作者的话」采用蓝色标题 + 橙色正文，并附支持作者按钮与作者游戏内 ID。
 
-**第 3 步 · 手机连接**
-手机和电脑连同一个 Wi-Fi（或电脑热点）：
-- **安卓**：把 `StarBox.apk` 传到手机安装；打开 App → 右上角「游戏连接」→ 填 6 位配对码 → 点「连接并保存」。配对码只需填一次。
-- **iPhone / iPad**：Safari 打开 `http://电脑IP:8787` → 点「分享 → 添加到主屏幕」（iOS 26 保持「作为网页 App 打开」开启）。在 App 里同样填配对码连接。
-- **鸿蒙 HarmonyOS NEXT**：用 DevEco Studio 构建并签名 `StarBox.hap` 后，在开发者模式下通过电脑 `hdc install` 安装（或上架华为应用市场后从应用市场安装）→ 右上角「游戏连接」填 `电脑IP:8787` 与 6 位配对码。详见 `鸿蒙用户看这里.txt`。
+## 移动端：手机、平板、折叠屏都适配
 
-坐进驾驶座自动显示飞船仪表；离开驾驶座切到玩家模式；没电的飞船会直接显示「一键启动」。
+安卓安装 `StarBox.apk`；iPhone / iPad 用 Safari 打开电脑地址并「添加到主屏幕」；HarmonyOS 4 可直接安装 APK，HarmonyOS NEXT 可用浏览器访问同一地址或使用仓库 `harmony/` 原生工程。手机横屏铺满，平板和折叠屏自动重排信息面板；竖屏统一显示「请横屏使用」。
 
-> 💡 **不想自己配置？** 打开 `③-将此提示词发给有工作能力的AI一键配置.txt`，把里面的提示词整段复制给能操作你电脑的 AI（豆包电脑版、Claude、Codex 等），它会帮你装好 Node.js、启动桥接、读出配对码，并告诉你手机怎么连。
+<p align="center"><img width="48%" src="docs/release/05-mobile-ship.png" alt="手机横屏飞船模式">
+<img width="48%" src="docs/release/06-mobile-player.png" alt="手机横屏玩家模式"></p>
 
-## 四、功能
+<p align="center"><img width="48%" src="docs/release/07-tablet-ship.png" alt="平板横屏自适应布局">
+<img width="22%" src="docs/release/08-portrait-hint.png" alt="竖屏时提示请横屏使用"></p>
 
-- **实时仪表**：船体、护盾、速度、燃料、起落架、量子航行等数据约 20 Hz 刷新；主题色随飞船制造商自动渐变切换；点通知栏右侧 **C** 可手动选择 18 家船厂的配色，或切换回「跟随游戏所驾驶船舶配色」。
-- **预览模式**：断开连接时点「连接断开」页面的 **预览模式** 按钮，无需游戏即可浏览飞船 / 玩家两套界面、切换页面、自定义键位并保存（不会向游戏发送任何输入）；点左上角模式胶囊在飞船 / 玩家模式间切换，长按退出。
-- **四页操控**：飞行 / 能量 / 系统 / 战斗；按钮随当前飞船自动过滤，长按可自定义替换。
-- **玩家模式（v16.9.5 重做，与飞船模式统一）**：中心生命值圆圈 + 左右「生理数据 / 环境数据」信息区（含心率图与心率告警）、左右 8 个表情键（第 1 页收藏页，最多收藏 8 个，支持拖拽互换与收藏）、底部 3 个可自定义按键；自定义菜单与飞船模式完全一致。生命值低于 60% 黄色告警、低于 30% 红色告警，回复时绿色告警直到停止。
-- **心率告警**：心率超过阈值变黄色告警，危险值变红色告警（边框闪烁、心电同步变色）。
-- **远程炮塔**：按飞船 / 座位实际可用的遥控炮塔数量循环（圣骑士 1 个，C2 2 个）。官方遥测接口不开放「退出遥控炮塔」动作，点「退出炮塔」会提示你在游戏内按 **Y** 退出，退出后按钮自动复位。
-- **通知与语言**：27 类游戏通知（点通知栏展开、长按进设置）；界面支持 16 种语言；自动检测新版本。
-- **全终端适配**：手机、平板、折叠屏自动排版；Android 原生 App；鸿蒙 HarmonyOS NEXT ArkTS 原生 HAP；iPhone / iPad 用 Safari PWA 网页版（添加到主屏幕后全屏运行，功能与 Android v16.9.6 一致）。
+- **双模式**　飞船 / 玩家模式一键切换，4 页轮转，自定义按键与长按，表情收藏与拖拽互换。
+- **主题与语言**　船厂主题色、黑白灰与跟随飞船配色、整体告警、16 种语言。
+- **星动栏与语音播报**　顶栏持续显示当前飞船 / 地点与连接状态；桥接语音引擎就绪后可播报关键事件。
+- **预览模式**　没开游戏或未连接时也能离线体验全部界面和按键，不会向游戏发送输入。
 
-## 五、目录（仓库源码）
+## 设置页与作者的话
 
-| 路径 | 内容 |
-|---|---|
-| `app/` | Node.js 桥接（gRPC → SSE）+ 手机网页（PWA，与 Android v16.9.6 同套 Canvas 驾驶舱） |
-| `android/` | Android 原生 App 源码（纯 Java Canvas） |
-| `harmony/` | 鸿蒙 HarmonyOS NEXT 原生工程（ArkTS + ArkWeb 离线驾驶舱，HAP） |
-| `IOS用户看这里.txt` / `鸿蒙用户看这里.txt` | 移动端平台使用说明（iOS Safari PWA / 鸿蒙原生版） |
-| `proto/` | CIG 官方遥测接口定义 |
-| `start-mfd.bat` | 启动电脑端桥接（桥接 v1.6.1；检测到旧版会自动停掉并重启） |
-| `使用说明.md` | 完整文档：遥测字段、动作清单、排错、自定义按钮 |
-| `①-先看这里-配置说明.txt` / `③-…AI一键配置.txt` / `④-App使用说明.pdf` | 面向普通玩家的分发文件（打包进 `StarBox.zip` 顶层） |
-| `tools/` | 维护脚本：打包 `StarBox.zip`、生成 `④-App使用说明.pdf` |
-| `本地记录/` | 开发交接与版本记录 |
+<p align="center"><img width="60%" src="docs/release/04-settings-author.png" alt="设置页作者的话与支持作者按钮"></p>
 
-> 在 GitHub 下载整个源码仓库时，上面这些文件都在根目录；`StarBox.zip` 只是把玩家需要的东西提到顶层、把程序本体收进 `core\`，源码结构不变。
+设置 → 关于星盒底部是「作者的话」板块：蓝色标题、橙色正文，保留原橙色字字号与行高。正文下方新增一行：**作者游戏内 ID 为 Fuyoo，可以添加作者好友一同进行游戏内星盒体验**。有意支持作者可点击「支持作者 · 爱发电」或「支持作者 · Ko-fi」按钮。
 
-直接运行源码：`cd app && npm install && node server.js`（需要 Node.js 18+）。
+## 第一次使用
 
-## 六、说明与常见问题
+1. 从 [v17.0.0 Release](https://github.com/Fuyoo-SC/StarBox/releases/tag/v17.0.0) 下载 `StarBox.zip` 并完整解压，文件夹内只保留 7 项。
+2. 电脑若未安装 Node.js，请先安装 **Node.js 18 或更高版本**；双击 **`StarBoxBridge.exe`**，等待窗口中央显示 6 位配对码。
+3. 进入《星际公民》的遥测设置并开启 **Telemetry** 相关选项；手机 / 平板与电脑连接**同一个 Wi-Fi**。
+4. 选择设备：
 
-- 仅使用 CIG 官方 Star Citizen SDK Telemetry 接口：`TelemetryStream`、`ListTriggerableActions`、`TriggerGameAction`。
-- 桥接会自动在各个磁盘查找游戏配置 `attributes.xml`（默认目录或自定义安装目录均可），无需手动填路径；在游戏里打开 Game Telemetry 保存后自动读取，不用重启。
-- **连不上？** 确认手机和电脑在同一 Wi-Fi；Windows 防火墙弹窗时允许 Node.js「专用网络」；电脑浏览器打开 `http://127.0.0.1:8787` 能通就说明桥接正常。更多排错见 `core\使用说明.md`。
-- 手机与电脑要在同一 Wi-Fi / 热点下使用，不要在公共 Wi-Fi 上使用；配对码相当于钥匙，不要外传。
-- **已知问题**：鸿蒙（HarmonyOS / EMUI）系统自带的**小艺输入法**与 App 内输入框不适配，可能无法弹出键盘。请切换到讯飞、搜狗等第三方输入法后再试。
-- iPhone / iPad 没有原生安装包，iOS 端即本项目的网页版（PWA）。
-- 许可证：[MIT](LICENSE)。
+| 设备 | 操作方法 |
+| --- | --- |
+| 安卓手机 / 平板 | 安装 `StarBox.apk`，打开后地址填 `电脑IP:8787`，配对码填桥接窗口的 6 位数字。 |
+| HarmonyOS 4 / EMUI | 同样安装 `StarBox.apk`，连接方式与安卓一致。 |
+| iPhone / iPad | 用 Safari 打开 `http://电脑IP:8787/` → 分享 → 添加到主屏幕 → 填入配对码。详见 `IOS用户看这里.txt`。 |
+| HarmonyOS NEXT | 用浏览器访问 `http://电脑IP:8787/`；或按 `鸿蒙用户看这里.txt` 使用仓库 `harmony/` 工程构建。 |
+| Windows 电脑 | 直接双击 `StarBox.exe`，自动读取配对码并连接桥接。 |
+
+> **配对码请只在可信局域网内使用。** 请勿把 `8787` 端口直接暴露到公网，也不要在直播或公开截图中展示配对码与局域网地址。
+
+<details>
+<summary>展开文件清单与常见问题</summary>
+
+### 发布包内的 7 个文件
+
+| 文件 | 用途 |
+| --- | --- |
+| `StarBoxBridge.exe` | 电脑桥接主程序（首次运行自动解压内置 app / proto / voice 运行时） |
+| `StarBox.exe` | Windows 桌面驾驶舱 |
+| `StarBox.apk` | 安卓 / HarmonyOS 4 客户端 |
+| `IOS用户看这里.txt` | iPhone / iPad Safari PWA 安装步骤 |
+| `鸿蒙用户看这里.txt` | HarmonyOS 4 与 HarmonyOS NEXT 使用方式 |
+| `使用步骤.txt` | 最简全流程说明 |
+| `星盒说明书.pdf` | 图文使用说明书 |
+
+### 常见问题
+
+| 现象 | 先检查这里 |
+| --- | --- |
+| 手机打不开网页 / 连不上桥接 | 确认手机和电脑在同一 Wi-Fi；Windows 防火墙允许 `StarBoxBridge.exe` 与 `node.exe`；桥接窗口保持运行。 |
+| 桥接提示未找到 Node.js | 安装 Node.js 18+ 后重新双击 `StarBoxBridge.exe`。 |
+| 配对码错误 | 看桥接窗口中央的 6 位配对码；点「复制配对码」后再粘贴；手机端地址填写 `电脑IP:8787`。 |
+| 语音播报没有声音 | 桥接顶部须显示绿色「已就绪 · 引擎在线」；在星盒设置 → 声音与反馈中开启播报并调高音量。 |
+| 首次启动桥接较慢 | 首次会把内置组件解压到 `%LOCALAPPDATA%\StarBox\core`，通常几秒到十几秒；之后启动直接复用。 |
+| 手机竖屏只显示提示 | 星盒为横屏驾驶舱设计，请旋转设备至横屏；平板同样建议横屏使用。 |
+
+</details>
+
+## 开发与许可
+
+<details>
+<summary>从源码构建与目录导航</summary>
+
+- 网页端与桌面内嵌前端：`app/public`（`cockpit.js` / `style.css`），电脑服务：`app/server.js`（Node.js）。
+- Windows 桌面端：`desktop/StarBoxDesktop`（.NET 8 WinForms + WebView2），构建脚本 `tools/build-desktop.ps1`。
+- 桥接程序：`desktop/StarBoxBridge`，运行库用 `tools/make-bridge-runtime.ps1` 生成 `runtime.zip` 并嵌入 `StarBoxBridge.exe`。
+- 安卓端：`android/`，构建脚本 `android/build.ps1`；鸿蒙原生工程：`harmony/`（ArkTS，API 12），网页端 `app/public` 会同步到其 `rawfile/www`。
+- 发布打包：`tools/pack-zip.ps1`（仅将 7 个文件放入 `StarBox/`）；`tools/make-manual-pdf.py` 生成说明书 PDF。
+
+```powershell
+pwsh tools/build-desktop.ps1
+pwsh tools/make-bridge-runtime.ps1
+dotnet publish desktop/StarBoxBridge/StarBoxBridge.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o desktop/bridge-publish
+powershell -File android/build.ps1
+pwsh tools/pack-zip.ps1
+```
+
+</details>
+
+星盒 StarBox 是独立的《星际公民》玩家项目，与 Cloud Imperium Games 和 Roberts Space Industries 无隶属或背书关系。17.0.0 为第 45 版（versionCode 45），项目以开源方式提供；严禁未经作者允许将本项目用于任何商业行为。作者游戏内 ID：**Fuyoo**，官方 QQ 群：**1138724942**。
+
+[完整使用步骤](使用步骤.txt) · [更新记录](https://github.com/Fuyoo-SC/StarBox/releases) · [提交反馈](https://github.com/Fuyoo-SC/StarBox/issues)

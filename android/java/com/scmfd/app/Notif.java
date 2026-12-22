@@ -1,4 +1,4 @@
-package com.scmfd.app;
+package com.fuyoo.starbox;
 
 import java.util.ArrayList;
 import java.util.List;

@@ -1,10 +1,11 @@
-package com.scmfd.app;
+package com.fuyoo.starbox;
 
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RadialGradient;
+import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.Typeface;
@@ -18,6 +19,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -72,6 +74,28 @@ public class CockpitView extends View {
         void onUpdateChoice(boolean update, String version, String url);
         /** The user picked a theme colour or toggled 跟随游戏所驾驶船舶配色 (persisted by the activity). */
         void onThemeChanged(boolean followShip, String key);
+        /** The user dropped a colour onto the player-mode theme tile (empty string = default). */
+        default void onPlayerThemeChanged(String key) {}
+        // ---- VerseCopilot voice ring (single bridge /api/voice/*, or local preview queue)
+        default void onVoiceSet(String field, String value) {}
+        default void onVoiceToggle(String key, boolean value) {}
+        default void onVoicePreset(String preset) {}
+        default void onVoiceAi(String apiKey, String baseUrl, String model, boolean clear, boolean test) {}
+        default void onVoiceTest(String text) {}
+        default void onVoiceRestart() {}
+        default void onVoiceAutoland(boolean start) {}
+        /** Persistent preview queue changed (never contains the API key itself). */
+        default void onVoicePendingChanged() {}
+        /** Key feedback: sound preset index (0 off), vibration on/off and strength (0-100). */
+        default void onKeyFeedback(int sound, boolean haptic, int level) {}
+        /** Key feedback with explicit sound volume (0-100). */
+        default void onKeyFeedback(int sound, boolean haptic, int level, int volume) { onKeyFeedback(sound, haptic, level); }
+        /** Open the author's support page (爱发电). */
+        default void onOpenSupport() {}
+        /** Open the author's Ko-fi support page. */
+        default void onOpenKofi() {}
+        /** Bring up the system vibration / touch-feedback settings when the system blocks haptics. */
+        default void onOpenSystemHaptics() {}
     }
 
     /** Design height of the cockpit canvas; taller screens grow DH instead of squeezing the width. */
@@ -125,15 +149,22 @@ public class CockpitView extends View {
     private static final String[] COOL_IDS = {"v_power_toggle_coolers", "v_power_set_coolers_on", "v_power_set_coolers_off"};
 
     private static final float M = 14f, G = 12f, CORNER_W = 250f;
+    // StarBoxV voice ring (VerseCopilot console, same geometry as the web cockpit 18.0.0V). R_IN keeps
+    // the shield / vitals rim clear; the enlarged ring fills the centre band and is allowed to sit over
+    // the top notification bar / bottom speed row while leaving the side columns untouched.
+    private static final float RING_RIN = 206f, RING_ROUT = 390f, RING_HALO = 416f;
+    private static final long RING_OPEN_MS = 240L, RING_CLOSE_MS = 160L;
+    private static final int RING_ROOT = 0, RING_VOICE = 1, RING_ALERTS = 2, RING_VOLUME = 3, RING_PRESET = 4, RING_STATUS = 5;
+    private static final String K_RING_CENTER = "__ringcenter";
     private static final long SPLASH_MS = 2600L, REVEAL_MS = 1200L, BOOT_MS = 1300L, HOLD_MS = 1500L;
     /** Page / mode cross-fade: the old scene fades out while the new one fades in, background untouched. */
     private static final long XFADE_MS = 190L;
     /** How long a raw mode change must hold before the scene switches to it. */
     private static final long MODE_SETTLE_MS = 320L;
     /** Minimum time the waiting screen stays up after leaving the seat (telemetry may already say on foot). */
-    private static final long EXIT_MIN_MS = 450L;
+    private static final long EXIT_MIN_MS = 800L;
     /** Upper bound when the game does not report a locomotion state at all. */
-    private static final long EXIT_MAX_MS = 1200L;
+    private static final long EXIT_MAX_MS = 1800L;
     /** How long 正在进入驾驶位 may stay up before the seat state decides (ship mode / on foot). */
     private static final long ENTER_MAX_MS = 4000L;
     /** Space reserved under the emote grid for the page dots + "第 N 页" line. */
@@ -211,8 +242,51 @@ public class CockpitView extends View {
 
     private static class Hit {
         final String key; final float l, t, r, b;
-        Hit(String k, float l, float t, float r, float b) { key = k; this.l = l; this.t = t; this.r = r; this.b = b; }
-        boolean has(float x, float y) { return x >= l && x <= r && y >= t && y <= b; }
+        /** 0 = rectangle, 1 = circle (centre ring toggle), 2 = annular sector (ring button). */
+        final int shape;
+        final float cx, cy, cr, r0, r1, ac, ah;
+        Hit(String k, float l, float t, float r, float b) {
+            key = k; this.l = l; this.t = t; this.r = r; this.b = b;
+            shape = 0; cx = 0f; cy = 0f; cr = 0f; r0 = 0f; r1 = 0f; ac = 0f; ah = 0f;
+        }
+        private Hit(String k, int shape, float ax, float ay, float cr, float r0, float r1, float ac, float ah) {
+            key = k; this.shape = shape; this.cx = ax; this.cy = ay; this.cr = cr;
+            this.r0 = r0; this.r1 = r1; this.ac = ac; this.ah = ah;
+            float rad = Math.max(cr, r1);
+            l = ax - rad; t = ay - rad; r = ax + rad; b = ay + rad;
+        }
+        static Hit circle(String k, float cx, float cy, float cr) {
+            return new Hit(k, 1, cx, cy, cr, 0f, 0f, 0f, 0f);
+        }
+        static Hit sector(String k, float cx, float cy, float r0, float r1, float ac, float ah) {
+            return new Hit(k, 2, cx, cy, 0f, r0, r1, ac, ah);
+        }
+        boolean has(float x, float y) {
+            if (shape == 1) {
+                float dx = x - cx, dy = y - cy;
+                return dx * dx + dy * dy <= cr * cr;
+            }
+            if (shape == 2) {
+                float dx = x - cx, dy = y - cy;
+                float rr = (float) Math.hypot(dx, dy);
+                if (rr < r0 || rr > r1) return false;
+                float da = (float) Math.atan2(dy, dx) - ac;
+                float norm = (float) Math.atan2(Math.sin(da), Math.cos(da));
+                return Math.abs(norm) <= ah;
+            }
+            return x >= l && x <= r && y >= t && y <= b;
+        }
+    }
+
+    /** One sector of the voice ring (built fresh each frame from the live voice state). */
+    private static class RingItem {
+        String key = "", icon = "", label = "", val = "", sub = "", badge = "";
+        boolean on = false, disabled = false, accent = false, back = false, noop = false;
+    }
+
+    private static class RingModel {
+        final List<RingItem> items = new ArrayList<>();
+        String title = "", sub = "";
     }
 
     /** Every emote the game exposes, with its Chinese label. */
@@ -230,7 +304,7 @@ public class CockpitView extends View {
 
     /** Categories shown as tabs on top of the button customiser. */
     private static final String[][] CATS = {
-            {"flight", "飞行", "FLIGHT"}, {"power", "能量", "POWER"}, {"doors", "舱门", "DOORS"},
+            {"flight", "飞行", "FLIGHT"}, {"power", "能量", "POWER"}, {"doors", "系统", "SYSTEM"},
             {"seat", "模式/炮塔", "MODES"}, {"weapons", "武器", "WEAPONS"}, {"quantum", "量子", "QUANTUM"},
             {"mining", "采矿", "MINING"}, {"salvage", "打捞", "SALVAGE"}, {"scan", "扫描", "SCAN"},
             {"player", "玩家", "PLAYER"},
@@ -385,7 +459,7 @@ public class CockpitView extends View {
             {"v_power_toggle", "v_power_toggle_weapons", "v_power_toggle_thrusters", "v_power_toggle_shields",
                     "v_power_set_on", "v_power_set_off", "v_emergency_exit", "v_self_destruct"},
             {"v_open_all_doors", "v_close_all_doors", "v_lock_all_doors", "v_unlock_all_doors",
-                    "v_atc_loading_area_request", "v_toggle_all_doors", "v_lock_all_ports", "v_unlock_all_ports"},
+                    "v_atc_loading_area_request", "v_light_amplification_toggle", "v_lock_all_ports", "v_unlock_all_ports"},
             {"v_weapon_pip_toggle_lead_lag", "v_weapon_pip_prec_line_toggle", "v_weapon_ui_scale_toggle", "v_weapon_staggered_fire_toggle",
                     "v_weapon_pip_combination_type_toggle", "v_weapon_pip_fade_toggle", "__turret", "v_eject"},
     };
@@ -457,7 +531,24 @@ public class CockpitView extends View {
     private static final float CUST_SLOT_SCALE = 0.92f;
 
     private final String[] pageCn = {"飞行", "能量", "系统", "战斗"};
-    private final String[] pageEn = {"FLIGHT", "POWER", "SYSTEMS", "COMBAT"};
+    private final String[] pageEn = {"FLIGHT", "POWER", "SYSTEM", "COMBAT"};
+    // StarBoxV voice ring state (VerseCopilot console)
+    private boolean ringOpen = false;
+    private int ringView = RING_ROOT, ringPage = 0, ringMode = MODE_SHIP;
+    private long ringAt = 0L, ringCloseAt = 0L;
+    private boolean ringKeep = false;
+    private VoiceState voice = new VoiceState();
+    private final VoicePending vPending = new VoicePending();
+    private boolean aiOpen = false;
+    private long aiAt = 0L;
+    private String aiDraftKey = "", aiDraftBase = "", aiDraftModel = "";
+    private final float[] aiPanelR = new float[4], aiClearR = new float[4], aiCancelR = new float[4],
+            aiSaveR = new float[4], aiSaveTestR = new float[4], aiNoteR = new float[4];
+    private final float[][] aiFieldR = new float[][]{new float[4], new float[4], new float[4]};
+    private final Path ringPath = new Path(), ringClip = new Path();
+    private final RectF ringRect = new RectF(), ringOuter = new RectF(), ringInner = new RectF();
+    private final Paint ringPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint ringHaloPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Panel panelL = new Panel(), panelR = new Panel();
     private final List<Hit> hits = new ArrayList<>();
     /** Hits that win over everything underneath (the expanded notification stack). */
@@ -519,6 +610,8 @@ public class CockpitView extends View {
     private boolean passphraseSet = false;
     private int page = 0;
     private Set<String> avail = null;
+    /** Combat / self-destruct style controls stay dim on ground vehicles (never exposed by the bridge). */
+    private static final String[] GROUND_BLOCKED = {"v_self_destruct", "v_eject", "__turret"};
 
     private float scale = 1f, W = 1600f, DH = BASE_H;
     private float topH = 96f, rowH = 135f, rowY = 751f, midT = 122f, midB = 739f;
@@ -551,6 +644,39 @@ public class CockpitView extends View {
     private boolean followGameTheme = true;
     /** Brand key chosen manually in the theme picker. */
     private String themeChoice = "RSI";
+    /** 玩家模式主题色: brand key dropped onto the player-mode tile ("" = default on-foot palette). */
+    private String playerThemeKey = "";
+    private final float[] themePlayerR = new float[4];
+    private String themePendingKey = null;     // colour tile held under the finger (long-press timer running)
+    private boolean themeDragging = false, themeDropHot = false;
+    private long themePressAt = 0, themeDropFlashAt = 0;
+    private float themeDownX = 0f, themeDownY = 0f, themeGhostX = 0f, themeGhostY = 0f;
+    private void tickThemeLongPress(long t) {
+        if (themePendingKey == null || themeDragging || !settingsOpen || settingsTab != 1) return;
+        if (t - themePressAt < 420L) return;
+        themeDragging = true;
+        themeGhostX = themeDownX; themeGhostY = themeDownY;
+        themeDropHot = inRect(themePlayerR, themeGhostX, themeGhostY);
+        haptic(22);
+        invalidate();
+    }
+    // ---- full-screen settings page (17.0.0): left square tabs, right content, red exit top-right
+    private boolean settingsOpen = false;
+    private int settingsTab = 0;
+    private long settingsAt = 0, settingsTabAt = 0;
+    private float settingsScroll = 0f, settingsContentH = 0f;
+    private float settingsDownY = 0f, settingsScroll0 = 0f; private boolean settingsScrolled = false;
+    private final float[] setExitR = new float[4], setContentR = new float[4], setSupportR = new float[4], setKofiR = new float[4], setUpdateR = new float[4];
+    private float setAuthorTitleY = 0f, setAuthorBodyY = 0f, setSupportY = 870f;
+    private final float[][] setTabR = new float[4][4];
+    private final float[][] soundOptR = new float[5][4];
+    private final float[] hapticToggleR = new float[4], sysVibR = new float[4];
+    private final float[] volSliderR = new float[4], hapticSliderR = new float[4];
+    private int sliderDrag = 0;             // 1 = key volume, 2 = haptic strength
+    private int keySound = 1;               // 0 off, 1 crisp, 2 bubble, 3 mech, 4 chord
+    private boolean keyHaptic = true;
+    private int keyHapticLevel = 60;        // 0-100 strength
+    private int keyVolume = 80;             // 0-100 key sound volume
     /** Alert level computed at the top of the current draw pass (used by the button tint). */
     private int curAlert = 0;
     /** Quick fade-in/out of the overall alert layers (previous level fades out while the new one fades in). */
@@ -570,7 +696,7 @@ public class CockpitView extends View {
     private final float[] updatePanelR = new float[4], updateYesR = new float[4], updateNoR = new float[4];
     private boolean updateOpen = false;
     private long updateAt = 0;
-    private String updateVer = "", updateApk = "", updatePage = "";
+    private String updateVer = "", updatePage = "";
 
     private String pressedKey = null;
     private boolean lpFired = false;
@@ -615,8 +741,634 @@ public class CockpitView extends View {
     // ---- link / seat tracking (v10, reworked in v12)
     private boolean wasLive = false;          // bridge was streaming live telemetry last frame
     private long leaveAt = 0;                 // when the leave-seat transition started (0 = not leaving)
+    private boolean leaveByVehLoss = false;   // leaveAt came only from a dropped vehicle.state (may be a blip)
     private long enterAt = 0;                 // when the enter-seat transition started (0 = not entering)
     private String waitWhy = null;            // extra reason shown on the waiting screen
+
+    // ---- StarBoxVM boarding sequence (17.0.0 final): sitting down from on-foot first shows the
+    //      WAITING page (player mode lost), then once telemetry identifies the vehicle — or after a
+    //      short grace period when a ground vehicle only exposes actor.seated — the boarding
+    //      animation runs for 2.5 s with a linear 0→100% progress bar and only then hands over to
+    //      载具模式. It cannot be skipped by tapping.
+    private static final long BOARD_MS = 2500L;
+    private static final long BOARD_FADE_MS = 320L;
+    private static final long BOARD_MAX_MS = 24000L;   // hard stop if the cockpit never arrives
+    private static final long WAIT_BEFORE_BOARD_MS = 900L; // waiting page beat before the vehicle is identified
+    // RSI Ursa & some other ground vehicles can stay actor.seated without a vehicle.state frame until
+    // powered on — wait briefly for the real identity, then run the boarding card with a generic
+    // "VEHICLE" label and live-upgrade it the moment the real vehicle frame arrives.
+    private static final long SEAT_BOARD_WAIT_MS = 1700L;
+    private static final long ENTER_BOARD_MAX_MS = 12000L;
+    private long boardAt = 0L;
+    private boolean boardHold = false;                 // 2.5 s boarding animation is running
+    private boolean boardPending = false;              // entering wait page, vehicle not identified yet
+    private boolean enterFromPlayer = false;           // the enter-seat transition came from on-foot mode
+    private long boardDoneAt = 0L;                     // when 100% was reached → fade-out starts
+    private float boardProgAtDone = 1f;
+    private String boardName = "", boardMaker = "", boardClass = "", boardBrandKey = "RSI";
+    // Local ground-vehicle power model: ground telemetry frequently omits the power/flight blocks.
+    // It is used only when a ground vehicle reports no power block, and mirrors real button presses.
+    private boolean groundSimActive = false;
+    private String groundSimKey = "";
+    private boolean gsPwr = false, gsWpn = false, gsThr = false, gsShld = false, gsCool = false;
+    private boolean gsLife = false, gsGrav = false, gsRadr = false, gsEmit = false;
+    private boolean gsLights = false;
+    private String gsDoorLock = "", gsDoorOpen = "", gsPortLock = "";
+    private String groundSpeedNoticeKey = "";
+    private boolean lightsOptActive = false, lightsOptVal = false;
+    private long lightsOptAt = 0L;
+    private boolean doorOptActive = false;
+    private String doorOptLock = "", doorOptOpen = "";
+    private long doorOptAt = 0L;
+    private String doorAnimTarget = "";
+    private long doorAnimAt = 0L;
+    private String doorLocalState = "CLOSED";
+    private String doorLocalShipKey = "";
+    private long doorLocalAt = 0L;
+    // Ship hull port locks (端口全锁 / 端口全解 / 切换端口锁): the game sends no telemetry for them,
+    // so they keep their own optimistic state — completely separate from the interior door lock.
+    private String portOptLock = "";
+    private String portOptShipKey = "";
+    private String lastShipName = "", lastShipMaker = "", lastShipClass = "";
+    private long lastShipAt = 0L;
+
+    /** True for seat-label tokens that carry no vehicle name (e.g. ANVL_Paladin_co_pilot_seat_…). */
+    private static boolean seatRoleToken(String tok) {
+        String t = tok == null ? "" : tok.toLowerCase(java.util.Locale.US);
+        if (t.isEmpty()) return true;
+        if (t.matches("\\d+")) return true;
+        switch (t) {
+            case "seat": case "pilot": case "copilot": case "co": case "driver": case "driverseat":
+            case "gunner": case "operator": case "turret": case "remote": case "passenger":
+            case "crew": case "control": case "left": case "right": case "front": case "rear":
+            case "main": case "top": case "bottom": case "entry": case "exit": case "suit":
+                return true;
+            default: return false;
+        }
+    }
+
+    /**
+     * Recover a vehicle identity from a seat label alone, e.g. RSI_Ursa_Driver → {Ursa, RSI,
+     * RSI_Ursa}. Returns null for generic labels (Pilot, Driver, ANVL_xxx_Pilot) with no model part.
+     */
+    private static String[] seatLabelIdentity(String seatRaw) {
+        String seat = seatRaw == null ? "" : seatRaw.trim();
+        if (seat.isEmpty()) return null;
+        String[] parts = seat.split("_");
+        int end = parts.length;
+        while (end > 0 && seatRoleToken(parts[end - 1])) end--;
+        if (end < 2) return null;
+        String code = parts[0].toUpperCase(java.util.Locale.US);
+        StringBuilder cls = new StringBuilder(code);
+        StringBuilder disp = new StringBuilder();
+        for (int i = 1; i < end; i++) {
+            cls.append('_').append(parts[i]);
+            if (disp.length() > 0) disp.append(' ');
+            String w = parts[i].toLowerCase(java.util.Locale.US);
+            disp.append(w.substring(0, 1).toUpperCase(java.util.Locale.US)).append(w.substring(1));
+        }
+        return new String[]{disp.toString(), code, cls.toString()};
+    }
+
+    /** Pure English model name for the boarding title card, e.g. ANVL_Paladin → PALADIN,
+     *  ANVL_Paladin_Mk2 → PALADIN MK2, RSI_Ursa → URSA (uppercase card title). Localized vehicle.state.name (like
+     *  "铁砧 圣骑士") is deliberately NOT used so the card never swaps to a mixed/localized name. */
+    private static String classToModelName(String raw) {
+        String c = raw == null ? "" : raw.trim();
+        if (c.isEmpty()) return "";
+        String[] parts = c.split("_");
+        int end = parts.length;
+        while (end > 0 && seatRoleToken(parts[end - 1])) end--;
+        if (end <= 0) return "";
+        int start = 0;
+        if (end >= 2) {
+            String first = parts[0];
+            // Strip manufacturer code prefixes such as ANVL / RSI / MISC, but keep a model word
+            // like Aurora in Aurora_Mk2 (mixed case).
+            if (first.matches("[A-Z]{2,6}") && !first.matches(".*\\d.*")) start = 1;
+        }
+        StringBuilder out = new StringBuilder();
+        for (int i = start; i < end; i++) {
+            String tok = parts[i] == null ? "" : parts[i].trim();
+            if (tok.isEmpty()) continue;
+            if (out.length() > 0) out.append(' ');
+            out.append(tok.toUpperCase(java.util.Locale.US));
+        }
+        return out.toString().trim();
+    }
+
+    private static boolean hasCjk(String v) {
+        if (v == null) return false;
+        for (int i = 0; i < v.length(); i++) {
+            char ch = v.charAt(i);
+            if (ch >= 0x2E80 && ch <= 0x9FFF) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Resolve the piloted vehicle's boarding identity. Prefer real vehicle.state fields; when a
+     * ground vehicle only exposes actor.seated + seatName (RSI Ursa before power-on), recover the
+     * class/name from the seat label so the dedicated boarding card is still shown instead of the
+     * generic "VEHICLE" fallback. Returns {name, maker, class} or null when nothing is known.
+     */
+    private String[] boardingIdentity(Snapshot s) {
+        if (s == null) return null;
+        String nm = s.shipName == null ? "" : s.shipName.trim();
+        String mk = s.shipMaker == null ? "" : s.shipMaker.trim();
+        String cl = s.shipClass == null ? "" : s.shipClass.trim();
+        // Boarding cards always use a pure English model name. Derive it from the internal class
+        // name first (ANVL_Paladin -> Paladin); fall back to an ASCII name, then to the seat label.
+        String model = classToModelName(cl);
+        if (!model.isEmpty()) {
+            return new String[]{model, mk, cl};
+        }
+        if (hasCjk(nm)) nm = "";
+        if (!nm.isEmpty() || !mk.isEmpty() || !cl.isEmpty()) {
+            if (nm.isEmpty() && cl.isEmpty()) return null;
+            return new String[]{nm, mk, cl};
+        }
+        String[] fromSeat = seatLabelIdentity(s.seatName);
+        if (fromSeat != null) return fromSeat;
+        // very recent vehicle.state from the same cockpit beat (e.g. a frame right before seating)
+        if (!lastShipName.isEmpty() && lastShipAt > 0L && now() - lastShipAt < 12000L) {
+            String lm = classToModelName(lastShipClass);
+            if (!lm.isEmpty()) return new String[]{lm, lastShipMaker, lastShipClass};
+            if (hasCjk(lastShipName)) return null;
+            return new String[]{lastShipName, lastShipMaker, lastShipClass};
+        }
+        return null;
+    }
+
+    /** Seat-only ground vehicles have no vehicle.state yet — backfill their identity so the star
+     *  bar, theme and panels show the real vehicle name / manufacturer instead of STARBOX defaults. */
+    private void applySeatIdentity(Snapshot s) {
+        if (s == null || s.hasVehicle) return;
+        String nm = s.shipName == null ? "" : s.shipName.trim();
+        String mk = s.shipMaker == null ? "" : s.shipMaker.trim();
+        String cl = s.shipClass == null ? "" : s.shipClass.trim();
+        if (!nm.isEmpty() || !mk.isEmpty() || !cl.isEmpty()) return;
+        String[] id = seatLabelIdentity(s.seatName);
+        if (id == null) return;
+        s.shipName = id[0]; s.shipMaker = id[1]; s.shipClass = id[2];
+    }
+
+    /** True when the boarding card's 100% hand-over can show a populated vehicle panel.
+     *  A real vehicle.state with identity is required: seat-only snapshots must keep the bar at
+     *  99% until the real telemetry frame arrives (ground vehicles are promoted to a synthesized
+     *  full vehicle snapshot by prepareGroundSnapshot before this check). */
+    private boolean boardInfoReady(Snapshot s) {
+        if (s == null) return false;
+        String[] id = boardingIdentity(s);
+        boolean named = id != null && ((id[0] != null && !id[0].trim().isEmpty())
+                || (id[2] != null && !id[2].trim().isEmpty()));
+        return named && s.hasVehicle;
+    }
+
+    /** Ground vehicles often omit power / flight / health / shields fields. Promote a seat-only
+     *  ground vehicle to a normal vehicle snapshot (so it never shows the empty "telemetry pending"
+     *  panel), synthesize a local power model when the game sends no power block, and fill only the
+     *  missing readouts so every panel behaves exactly like a spaceship cockpit. */
+    private void prepareGroundSnapshot(Snapshot s) {
+        if (s == null) return;
+        if (!isGroundVehicle(s)) { groundSimActive = false; groundSimKey = ""; return; }
+        if (!s.hasVehicle) {
+            // applySeatIdentity() already backfilled the name / maker / class from the seat label.
+            if ((s.shipName == null || s.shipName.trim().isEmpty())
+                    && (s.shipClass == null || s.shipClass.trim().isEmpty())) return;
+            s.seatOnly = false;
+            s.hasVehicle = true;
+            s.groundSynthetic = true;
+            s.shipType = "VEHICLE_TYPE_GROUND";
+        }
+        String key = ((s.shipClass == null ? "" : s.shipClass) + "|" + (s.shipName == null ? "" : s.shipName))
+                .trim().toLowerCase(java.util.Locale.US);
+        if (!key.equals(groundSimKey)) {
+            groundSimKey = key;
+            gsPwr = gsWpn = gsThr = gsShld = gsCool = gsLife = gsGrav = gsRadr = gsEmit = false;
+            gsLights = false; gsDoorLock = ""; gsDoorOpen = ""; gsPortLock = "";
+            groundSimActive = false;
+        }
+        if (!s.hasPower && !s.groundSynthetic) {
+            // Some ground vehicles report no power block even while already powered. Positive speed,
+            // live lights, or positive shields / a NOMINAL lamp prove the vehicle is switched on;
+            // an explicit OFF lamp (e.g. keyboard U cuts main power) switches the local model off.
+            String ap = s.annPwr == null ? "" : s.annPwr.toUpperCase(java.util.Locale.US);
+            boolean annNominal = ap.contains("NOMINAL");
+            boolean annOff = ap.endsWith("_OFF");
+            boolean poweredHint = annNominal
+                    || (s.hasSpeed && s.speed > 0.5f)
+                    || (s.hasLights && s.lightsOn)
+                    || (s.hasShield && s.shieldLevel > 0.05f);
+            if (poweredHint) {
+                gsPwr = gsWpn = gsThr = gsShld = gsCool = gsLife = gsGrav = gsRadr = gsEmit = true;
+                if (s.hasLights && s.lightsOn) gsLights = true;
+                groundSimActive = true;
+            } else if (annOff && groundSimActive) {
+                groundSimAll(false);
+                gsLights = false;
+            }
+        }
+        if (!s.hasPower || s.groundSynthetic) {
+            groundSimActive = true;
+            applyGroundLocalPower(s);
+        } else {
+            // A real telemetry power block is authoritative and must replace any earlier synthetic
+            // local model, otherwise a powered vehicle would stay stuck on the one-key start plate.
+            // Mirror it into the local model too so a later seat-only / synthetic frame cannot revert
+            // the panel to a stale power state (e.g. after toggling the ground vehicle with U).
+            groundSimActive = false;
+            boolean on = s.powerOn();
+            gsPwr = gsWpn = gsThr = gsShld = gsCool = gsLife = gsGrav = gsRadr = gsEmit = on;
+            if (s.hasLights) gsLights = s.lightsOn;
+        }
+        if (!s.hasHealth) { s.hasHealth = true; s.health = 1f; }
+        boolean power = s.powerOn() && s.pwShld;
+        if (!s.hasShield || ((s.shieldFaces == null || s.shieldFaces.length == 0) && s.shieldLevel <= 0f)) {
+            float lv = power ? 1f : 0f;
+            s.hasShield = true; s.shieldLevel = lv; s.shieldFaces = new float[]{lv};
+        }
+        // Remember locally mirrored light/lock state on every freshly parsed frame so clicking the
+        // controls gives immediate feedback even when the game omits those optional fields.
+        if (groundSimActive) {
+            s.hasLights = true; s.lightsOn = gsLights;
+            if (gsDoorLock != null && !gsDoorLock.isEmpty()) {
+                s.hasDoors = true; s.doorLock = gsDoorLock;
+                s.doorOpen = (gsDoorOpen == null || gsDoorOpen.isEmpty()) ? "CLOSED" : gsDoorOpen;
+            }
+        }
+        if (gsPortLock != null && !gsPortLock.isEmpty()) {
+            s.hasPortLock = true; s.portLock = gsPortLock;
+        }
+        if (!s.hasSpeed) { s.hasSpeed = true; s.speed = 0f; }
+        if (!s.hasRadarAlt) { s.hasRadarAlt = true; s.radarAlt = 0f; }
+        if (!s.hasAltitude) { s.hasAltitude = true; s.altitude = 0f; }
+    }
+
+    private static final String ANN_NOMINAL = "ANNUNCIATOR_STATE_NOMINAL";
+    private static final String ANN_OFF = "ANNUNCIATOR_STATE_OFF";
+
+    private void applyGroundLocalPower(Snapshot s) {
+        s.hasPower = true;
+        s.pwPwr = gsPwr; s.pwWpn = gsWpn; s.pwThr = gsThr; s.pwShld = gsShld;
+        s.pwCool = gsCool; s.pwQdrv = false; s.pwRadr = gsRadr; s.pwLife = gsLife;
+        s.pwGrav = gsGrav; s.pwEmit = gsEmit;
+        s.annPwr = gsPwr ? ANN_NOMINAL : ANN_OFF;
+        s.annWpn = gsWpn ? ANN_NOMINAL : ANN_OFF;
+        s.annThr = gsThr ? ANN_NOMINAL : ANN_OFF;
+        s.annShld = gsShld ? ANN_NOMINAL : ANN_OFF;
+        s.annCool = gsCool ? ANN_NOMINAL : ANN_OFF;
+        s.annRadr = gsRadr ? ANN_NOMINAL : ANN_OFF;
+        s.annQdrv = ANN_OFF;
+        s.annProx = ANN_NOMINAL;
+        s.annHit = ANN_NOMINAL;
+        s.annMisl = gsWpn ? ANN_NOMINAL : ANN_OFF;
+        s.hasLights = true; s.lightsOn = gsLights;
+        if (gsDoorLock != null && !gsDoorLock.isEmpty()) {
+            s.hasDoors = true; s.doorLock = gsDoorLock;
+            s.doorOpen = (gsDoorOpen == null || gsDoorOpen.isEmpty()) ? "CLOSED" : gsDoorOpen;
+        }
+    }
+
+    private void groundSimAll(boolean on) {
+        gsPwr = gsWpn = gsThr = gsShld = gsCool = gsLife = gsGrav = gsRadr = gsEmit = on;
+        if (!on) gsLights = false;
+    }
+
+    /** Mirror a pilot power-button press into the local ground-vehicle power model. Returns true
+     *  when the snapshot was changed and should be re-rendered immediately. */
+    private boolean groundSimAction(String id) {
+        if (id == null || snap == null || !isGroundVehicle(snap)) return false;
+        // Port locks are mirrored separately from door locks on ground vehicles: they send the
+        // official port action on the wire and update an independent local state, so pressing
+        // door lock buttons never flips the port indicators and vice versa.
+        if ("v_unlock_all_ports".equals(id)) { gsPortLock = "UNLOCKED"; snap.hasPortLock = true; snap.portLock = gsPortLock; return true; }
+        if ("v_lock_all_ports".equals(id)) { gsPortLock = "LOCKED"; snap.hasPortLock = true; snap.portLock = gsPortLock; return true; }
+        if ("v_toggle_all_portlocks".equals(id)) {
+            // unknown counts as locked so the first press unlocks
+            gsPortLock = "UNLOCKED".equals(gsPortLock) ? "LOCKED" : "UNLOCKED";
+            snap.hasPortLock = true; snap.portLock = gsPortLock; return true;
+        }
+        if (!groundSimActive) return false;
+        switch (id) {
+            case K_START: groundSimAll(true); break;
+            case "v_power_toggle": groundSimAll(!gsPwr); break;
+            case "v_flightready": case "v_power_set_on": groundSimAll(true); break;
+            case "v_power_set_off": groundSimAll(false); break;
+            case "v_power_toggle_weapons": gsWpn = !gsWpn; break;
+            case "v_power_set_weapons_on": gsWpn = true; break;
+            case "v_power_set_weapons_off": gsWpn = false; break;
+            case "v_power_toggle_thrusters": gsThr = !gsThr; break;
+            case "v_power_set_thrusters_on": gsThr = true; break;
+            case "v_power_set_thrusters_off": gsThr = false; break;
+            case "v_power_toggle_shields": gsShld = !gsShld; break;
+            case "v_power_set_shields_on": gsShld = true; break;
+            case "v_power_set_shields_off": gsShld = false; break;
+            case "v_power_toggle_lifesupport": gsLife = !gsLife; break;
+            case "v_power_set_lifesupport_on": gsLife = true; break;
+            case "v_power_set_lifesupport_off": gsLife = false; break;
+            case "v_power_toggle_coolers": gsCool = !gsCool; break;
+            case "v_power_set_coolers_on": gsCool = true; break;
+            case "v_power_set_coolers_off": gsCool = false; break;
+            case "v_lights": gsLights = gsPwr && !gsLights; break;
+            case "v_lights_on": gsLights = gsPwr; break;
+            case "v_lights_off": gsLights = false; break;
+            case "v_unlock_all_doors": gsDoorLock = "UNLOCKED"; break;
+            case "v_lock_all_doors": gsDoorLock = "LOCKED"; break;
+            case "v_toggle_all_doorlocks":
+                gsDoorLock = "UNLOCKED".equals(gsDoorLock) ? "LOCKED" : "UNLOCKED"; break;   // unknown counts as locked -> first press unlocks
+            case "v_open_all_doors": gsDoorOpen = "OPENED"; break;
+            case "v_close_all_doors": gsDoorOpen = "CLOSED"; break;
+            case "v_toggle_all_doors":
+                gsDoorOpen = "OPENED".equals(gsDoorOpen) ? "CLOSED" : "OPENED"; break;
+            default: return false;
+        }
+        if (!K_START.equals(id)) bootStart = 0L;   // only one-key start plays the boot animation
+        applyGroundLocalPower(snap);
+        // Reflect the new power state in the hull / shield fallbacks immediately.
+        boolean power = snap.powerOn() && snap.pwShld;
+        if (snap.hasShield) {
+            snap.shieldLevel = power ? 1f : 0f;
+            snap.shieldFaces = new float[]{snap.shieldLevel};
+        }
+        return true;
+    }
+
+    /** Ground and ship vehicles share the official port action names. Port-lock buttons must
+     *  send the port action itself (never a door action) so they only operate assembly ports and
+     *  stay independent from the lock/unlock-all-doors buttons. */
+    private String resolveGroundAction(String id) {
+        return id;
+    }
+
+    /** True while the boarding title card is on screen (blocks taps so it can never be skipped). */
+    private boolean boardActive(long t) {
+        if (boardAt <= 0L) return false;
+        if (boardHold) {
+            if (t - boardAt > BOARD_MAX_MS) {
+                boardHold = false; boardDoneAt = t; boardProgAtDone = 1f;
+            } else return true;
+        }
+        if (boardDoneAt > 0L) {
+            if (t - boardDoneAt < BOARD_FADE_MS) return true;
+            boardAt = 0L; boardDoneAt = 0L; boardHold = false; return false;
+        }
+        boardAt = 0L; return false;
+    }
+
+    /** Begin the 2.5 s boarding title card, or refresh its contents in place if it is still running. */
+    private void startBoarding(String name, String maker, String cls) {
+        long tn = now();
+        boolean cont = boardHold && boardAt > 0L;      // never restart the animation for the same boarding
+        if (!cont) {
+            boardAt = tn; boardHold = true; boardDoneAt = 0L; boardProgAtDone = 0f;
+            boardName = ""; boardMaker = ""; boardClass = "";
+        }
+        if (name != null && !name.trim().isEmpty()) boardName = name.replace("\n", " ").trim();
+        if (maker != null && !maker.trim().isEmpty()) boardMaker = maker.trim();
+        if (cls != null && !cls.trim().isEmpty()) boardClass = cls.trim();
+        boardBrandKey = !followGameTheme ? themeChoice : Theme.detect(boardMaker, boardClass);
+        // manufacturer detected the moment the vehicle is identified: retint the whole app right away
+        if (!preview && (boardMaker != null && !boardMaker.trim().isEmpty()
+                || boardClass != null && !boardClass.trim().isEmpty())) {
+            applyTheme(boardMaker, boardClass, false);
+        }
+        boardPending = false; enterAt = 0; enterFromPlayer = false;
+        invalidate();
+    }
+
+    private boolean genericBoardName(String nm) {
+        String v = nm == null ? "" : nm.trim();
+        return v.isEmpty() || "VEHICLE".equalsIgnoreCase(v) || "载具".equals(v) || "飞行器".equals(v);
+    }
+
+    /** A real vehicle frame may arrive while the generic fallback boarding card is running. Only
+     *  fill a missing/generic title once; an established English model name is never replaced, so
+     *  the card cannot flash a second localized name right before the panel appears. */
+    private void refreshBoardingIdentity(Snapshot s) {
+        if (!boardHold || boardAt <= 0L || s == null) return;
+        if (!genericBoardName(boardName)) return;
+        String[] id = boardingIdentity(s);
+        if (id == null) return;
+        String nm = id[0] == null ? "" : id[0].replace("\n", " ").trim();
+        if (nm.isEmpty() || genericBoardName(nm)) return;
+        if (!nm.equals(boardName)) { boardName = nm; invalidate(); }
+    }
+
+    /** Reaches 100% at t = boardAt + BOARD_MS; the caller commits 载具模式 on the same frame. */
+    private void finishBoarding(Snapshot s) {
+        if (!boardHold || boardAt <= 0L) return;
+        if (genericBoardName(boardName)) {
+            String[] id = boardingIdentity(s);
+            if (id != null && id[0] != null && !id[0].trim().isEmpty()
+                    && !genericBoardName(id[0])) {
+                boardName = id[0].replace("\n", " ").trim();
+            }
+        }
+        boardBrandKey = !followGameTheme ? themeChoice : Theme.detect(boardMaker, boardClass);
+        long tn = now();
+        boardProgAtDone = 1f;
+        boardHold = false; boardDoneAt = tn; boardPending = false;
+    }
+
+    private void cancelBoarding() {
+        boardAt = 0L; boardHold = false; boardDoneAt = 0L; boardProgAtDone = 0f;
+        boardPending = false; enterFromPlayer = false;
+    }
+
+    /** Clock-drive the waiting beat → 2.5 s boarding → 100% → 载具模式 hand-over. */
+    private void tickBoardClock(long t) {
+        if (preview) return;
+        Snapshot s = snap;
+        if (boardPending && !boardHold && s != null && enterAt > 0) {
+            String[] id = boardingIdentity(s);
+            boolean identified = id != null && ((id[0] != null && !id[0].trim().isEmpty())
+                    || (id[2] != null && !id[2].trim().isEmpty()));
+            boolean seatedFallback = s.hasActor && s.seated();
+            long waitMs = identified ? WAIT_BEFORE_BOARD_MS : SEAT_BOARD_WAIT_MS;
+            if ((identified || seatedFallback) && t - enterAt >= waitMs) {
+                if (identified) startBoarding(id[0], id[1], id[2]);
+                else startBoarding("VEHICLE", s.shipMaker, s.shipClass);
+            }
+        }
+        if (boardHold && boardAt > 0L) {
+            if (s == null) return;
+            refreshBoardingIdentity(s);
+            // Some ground vehicles expose actor.seated without a vehicle.state frame; stay in the
+            // boarding card until 100% as long as the player is still seated, then hand over.
+            boolean stillInSeat = s.hasVehicle || (s.hasActor && s.seated());
+            if (!stillInSeat) return;
+            if (t - boardAt >= BOARD_MS) {
+                // At 2.5 s the bar sits at 99% until the real vehicle panel (identity + state) is
+                // available, so an empty no-power panel can never flash before the normal one.
+                // boardInfoReady also accepts seat-only ground vehicles with a seatName identity;
+                // BOARD_MAX_MS is the final safety stop so the flow can never hang forever.
+                if (boardInfoReady(s) || t - boardAt >= BOARD_MAX_MS) {
+                    finishBoarding(s);
+                    if (lastMode != MODE_SHIP) commitMode(MODE_SHIP);   // exact 100% hand-over, no settle lag
+                    invalidate();
+                } else {
+                    invalidate();
+                }
+            }
+        }
+    }
+
+    // ---- StarBoxVM 星动栏 (Star Bar): replaces the whole notification centre. No notification list,
+    //      no notification settings — only live state: ship builder highlight, quantum jump, landing,
+    //      boost, missile warning, plus a one-flash hit frame and a small failure bubble.
+    private static final int SB_IDLE = 0, SB_MAKER = 1, SB_QUANTUM = 2, SB_LANDING = 3, SB_BOOST = 4, SB_MISSILE = 5, SB_PLAYER = 6;
+    private int starState = SB_IDLE, starPrevState = SB_IDLE;
+    private long starStateAt = 0L, starShieldHitAt = 0L, starHullHitAt = 0L, starQAt = 0L;
+    private String starQDest = "";
+    private float starQTotal = 0f;
+    private final Fx.Tween starBoostTw = new Fx.Tween(), starGearTw = new Fx.Tween(), starQProgTw = new Fx.Tween();
+    private String failMsg = "";
+    private long failAt = 0L;
+    private boolean failInfo = false;
+
+    private static final long STAR_LANDED_HOLD_MS = 3000L;
+    private long starLandedAt = 0L;
+    private static boolean starTouchingDown(Snapshot s) {
+        if (s == null || !s.hasVehicle || isGroundVehicle(s)) return false;
+        if (s.isLanded) return true;
+        String g = s.gear == null ? "" : s.gear.toUpperCase(java.util.Locale.US);
+        boolean gearOut = g.contains("DEPLOYED") || g.contains("DEPLOYING");
+        return gearOut && s.hasRadarAlt && s.radarAlt >= -0.5f && s.radarAlt <= 0.5f;
+    }
+    /** After touchdown (0 m) the landing card rests for 3 s, then the default maker/idle card returns. */
+    private void tickStarLanding(long t) {
+        Snapshot s = snap;
+        boolean live = "live".equals(s == null ? "" : s.bridgeStatus);
+        if (!live || !starTouchingDown(s)) { starLandedAt = 0L; return; }
+        if (starLandedAt == 0L) starLandedAt = t;
+        if (starState == SB_LANDING && t - starLandedAt >= STAR_LANDED_HOLD_MS) {
+            starPrevState = starState; starState = SB_MAKER; starStateAt = t;
+        }
+    }
+    private static boolean starLandingActive(Snapshot s) {
+        if (s == null || !s.hasVehicle || isGroundVehicle(s)) return false;
+        // Once landed (`isLanded`) the bar stays on the landing card (已着陆 / 距接触面距离 0M).
+        // Several ships report radarAltitude as the float sentinel until very close to the ground —
+        // `hasRadarAlt` is false there, so gear deployed must still enter landing state instead of
+        // falling through to the default maker card.
+        if (s.isLanded) return true;
+        String g = s.gear == null ? "" : s.gear.toUpperCase(java.util.Locale.US);
+        boolean gearOut = g.contains("DEPLOYED") || g.contains("DEPLOYING");
+        if (!gearOut) return false;
+        if (!s.hasRadarAlt) return true;
+        return s.radarAlt >= 0f && s.radarAlt < 450f;
+    }
+
+    /** ATLS / ATLAS / HM6 platforms are intentionally excluded from the dedicated ground-vehicle layout. */
+    private static boolean isExcludedAtlas(Snapshot s) {
+        if (s == null) return false;
+        String k = ((s.shipClass == null ? "" : s.shipClass) + " " + (s.shipName == null ? "" : s.shipName)
+                + " " + (s.shipMaker == null ? "" : s.shipMaker)).toLowerCase(java.util.Locale.US);
+        return k.contains("atls") || k.contains("atlas") || k.contains("hm6")
+                || k.contains("ballista") || k.contains("centurion") || k.contains("spartan")
+                || k.contains("弩炮") || k.contains("百夫长") || k.contains("斯巴达");
+    }
+
+    /**
+     * 17.0.0 载具模式: every registered ground vehicle (wheeled / tracked / gravlev / boat) shares
+     * the 载具 layout. The canonical list is checked before shipType so a stale/incorrect
+     * VEHICLE_TYPE_SPACESHIP enum can no longer turn RSI Ursa / Cyclone / Lynx into a spacecraft.
+     * ATLS / ATLAS / HM6 stay on the standard vehicle layout (explicitly excluded by the user).
+     */
+    static boolean isGroundVehicle(Snapshot s) {
+        if (s == null || isExcludedAtlas(s)) return false;
+        // Seat-only fallback (no vehicle.state frame yet): only classify as a ground vehicle when the
+        // seat label really names one of the registered ground vehicles (RSI Ursa, Cyclone, ...).
+        // A spaceship seat label such as RSI_Galaxy_Pilot must stay a ship and wait for its real
+        // vehicle.state frame instead of being mistaken for a ground vehicle.
+        if (s.seatOnly) {
+            String seatCn = ((s.shipClass == null ? "" : s.shipClass) + " "
+                    + (s.shipName == null ? "" : s.shipName)).trim();
+            if (!seatCn.isEmpty() && Snapshot.GROUND_PATTERN.matcher(seatCn).find()) return true;
+            String[] id = seatLabelIdentity(s.seatName);
+            if (id == null) return false;
+            String sc = (id[1] == null ? "" : id[1]) + " " + (id[2] == null ? "" : id[2]) + " " + (id[0] == null ? "" : id[0]);
+            return Snapshot.GROUND_PATTERN.matcher(sc).find();
+        }
+        if (!s.hasVehicle) return false;
+        String cn = ((s.shipClass == null ? "" : s.shipClass) + " "
+                + (s.shipName == null ? "" : s.shipName)).trim();
+        if (!cn.isEmpty() && Snapshot.GROUND_PATTERN.matcher(cn).find()) return true;
+        String t = s.shipType == null ? "" : s.shipType.toLowerCase(java.util.Locale.US);
+        // Telemetry shipType uses protobuf enum names such as VEHICLE_TYPE_SPACESHIP — never match
+        // the generic "vehicle" word here or every spaceship turns into a ground vehicle.
+        if (t.contains("spaceship")) return false;
+        return t.contains("ground") || t.contains("gravlev") || t.contains("boat")
+                || t.contains("wheel") || t.contains("rover") || t.contains("hover");
+    }
+
+    /** 玩家模式（下船/步行/EVA）：星动栏改为显示当前位置。 */
+    private static boolean starPlayerMode(Snapshot s) {
+        if (s == null || !s.hasActor) return false;
+        if (s.onFoot()) return true;
+        return !s.hasVehicle && !s.seated() && s.locomotion != null && !s.locomotion.isEmpty();
+    }
+
+    private void trackStarBar(Snapshot prev, Snapshot s, boolean live) {
+        long tn = now();
+        // one-shot hit flashes: any drop in shield faces/level → shield flash; hull drop → pale red flash
+        if (live && prev != null && s != null && s.hasFrame) {
+            if (prev.hasHealth && s.hasHealth && s.health < prev.health - 0.0005f) starHullHitAt = tn;
+            if (prev.hasShield && s.hasShield) {
+                boolean drop = s.shieldLevel < prev.shieldLevel - 0.002f;
+                if (!drop && prev.shieldFaceCount() == s.shieldFaceCount()) {
+                    for (int i = 0; i < s.shieldFaceCount(); i++) {
+                        if (s.shieldFace(i) < prev.shieldFace(i) - 0.004f) { drop = true; break; }
+                    }
+                }
+                if (drop) starShieldHitAt = tn;
+            }
+        }
+        boolean qJump = false;
+        if (live && s != null && s.hasQuantum) {
+            String qs = s.qState == null ? "" : s.qState.toUpperCase(java.util.Locale.US);
+            // NOTE: every enum value starts with QUANTUM_TRAVEL_STATE_, so a plain contains("TRAVEL")
+            // matched IDLE / SPOOLING / CALIBRATING too and showed “跃迁中” while just sitting down.
+            boolean qTravel = qs.endsWith("TRAVELING") || "TRAVEL".equals(qs);
+            boolean qLegacyJump = qs.endsWith("JUMP") || qs.endsWith("JUMPING") || "JUMP".equals(qs);
+            boolean qIdleLike = qs.contains("SPOOL") || qs.contains("CALIB") || qs.contains("IDLE")
+                    || qs.contains("ALIGN") || qs.contains("OFF") || qs.contains("COOLDOWN");
+            boolean destOk = s.qDest != null && !s.qDest.trim().isEmpty();
+            // Only truly in-transit states count; ETA+destination alone should not claim a jump when
+            // the game still reports a non-traveling state (idle / spooling / aligning / landed).
+            boolean etaOk = s.hasEta && s.eta > 0.5f && destOk && !qIdleLike && (qs.isEmpty() || qTravel);
+            qJump = qTravel || qLegacyJump || etaOk;
+            if (qJump) {
+                String d = s.qDest == null ? "" : s.qDest.trim();
+                if (starQAt == 0L || !d.equals(starQDest)) {
+                    starQAt = tn; starQDest = d;
+                    starQTotal = (s.hasEta && s.eta > 0f) ? s.eta : 0f;
+                }
+                if (s.hasEta && s.eta > starQTotal) starQTotal = s.eta;
+            } else {
+                starQAt = 0L; starQDest = ""; starQTotal = 0f;
+            }
+        } else {
+            starQAt = 0L; starQDest = ""; starQTotal = 0f;
+        }
+        if (live && starTouchingDown(s)) {
+            if (starLandedAt == 0L) starLandedAt = tn;
+        } else starLandedAt = 0L;
+        boolean landedDone = live && starLandedAt > 0L && tn - starLandedAt >= STAR_LANDED_HOLD_MS;
+        int target = SB_IDLE;
+        if (live && s != null) {
+            if (starPlayerMode(s)) target = SB_PLAYER;
+            else if (s.hasVehicle && s.missileWarning()) target = SB_MISSILE;
+            else if (qJump) target = SB_QUANTUM;
+            else if (starLandingActive(s) && !landedDone) target = SB_LANDING;
+            else if (s.hasVehicle && s.hasBoost && s.boostEngaged && s.boostReserves > 0.001f) target = SB_BOOST;
+            else if (s.hasVehicle || s.seatOnly) target = SB_MAKER;
+        }
+        if (target != starState) {
+            starPrevState = starState; starState = target; starStateAt = tn;
+        }
+    }
 
     // ---- cross-fade: the scene that is fading out while the current one fades in
     private boolean hasPrev = false;
@@ -648,6 +1400,28 @@ public class CockpitView extends View {
     private float[] facePrev = null;
     private final long[] faceFlash = new long[4];
 
+    // ---------------------------------------------------------------- StarBoxVM motion state
+    // (see Fx.java) Every value below only drives decoration; telemetry, hit boxes and button
+    // states stay exactly where they were, so motion can never delay or block a touch.
+    private final Fx.Tween[] shieldTw = {new Fx.Tween(), new Fx.Tween(), new Fx.Tween(), new Fx.Tween()};
+    private final Fx.Tween speedBarTw = new Fx.Tween();
+    private final Fx.Tween boostBarTw = new Fx.Tween();
+    private final Fx.Tween heatTw = new Fx.Tween();
+    private final Fx.Roll rollHull = new Fx.Roll(300);
+    private final Fx.Roll rollLife = new Fx.Roll(300);
+    private final Fx.Roll rollSpeed = new Fx.Roll(240);
+    private final Fx.Roll rollHeart = new Fx.Roll(180);
+    private final Fx.Roll rollHealthCard = new Fx.Roll(240);
+    private final long[] faceRippleAt = new long[4];
+    private long hullHitAt = 0L, lifeHitAt = 0L, paletteSweepAt = 0L;
+    private float lastHullF = -1f, lastLifeF = -1f, lastHeartV = -1f, lastSpeedV = -1f, lastHealthCardV = -1f;
+    private final java.util.HashMap<String, String> rowPrev = new java.util.HashMap<>();
+    private final java.util.HashMap<String, Long> rowFlashAt = new java.util.HashMap<>();
+    private int pageDir = 1;
+    private long pressAt = 0L;
+    private String lastPressedKey = null;
+    private final Path fxPath = new Path();
+
     // paints
     private final Paint tp = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint fp = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -672,9 +1446,8 @@ public class CockpitView extends View {
                 else if (listener != null) listener.onSettingsRequested();
                 invalidate();
             } else if (K_NOTIF.equals(pressedKey)) {
-                lpFired = true; pressedKey = null; haptic(28);
-                notifSettings = true; setAt = now();
-                rebuildHits(); invalidate();
+                // StarBoxVM: the notification centre is gone — the 星动栏 has no long-press settings
+                lpFired = true; pressedKey = null;
             } else if (pressedKey.startsWith("ndel:")) {
                 // long-pressing a delete cross wipes the whole stack
                 lpFired = true; pressedKey = null; haptic(28);
@@ -749,6 +1522,8 @@ public class CockpitView extends View {
     public String getLinkToken() { return linkToken; }
     public int getPage() { return page; }
     public boolean isOverlayOpen() { return overlay; }
+    public boolean isAiOpen() { return aiOpen; }
+    public void closeAi() { closeAiModal(); }
     public void setOverlay(boolean b) {
         if (overlay == b) return;
         overlay = b; inputField = null; ovAt = now();
@@ -761,6 +1536,9 @@ public class CockpitView extends View {
         if ("host".equals(inputField)) linkHost = inputText;
         else if ("passphrase".equals(inputField)) linkPass = inputText;
         else if ("token".equals(inputField)) linkToken = inputText;
+        else if ("ai_key".equals(inputField)) aiDraftKey = inputText;
+        else if ("ai_base".equals(inputField)) aiDraftBase = inputText;
+        else if ("ai_model".equals(inputField)) aiDraftModel = inputText;
         invalidate();
     }
 
@@ -770,6 +1548,9 @@ public class CockpitView extends View {
         if ("host".equals(inputField)) linkHost = inputText;
         else if ("passphrase".equals(inputField)) linkPass = inputText;
         else if ("token".equals(inputField)) linkToken = inputText;
+        else if ("ai_key".equals(inputField)) aiDraftKey = inputText;
+        else if ("ai_base".equals(inputField)) aiDraftBase = inputText;
+        else if ("ai_model".equals(inputField)) aiDraftModel = inputText;
         inputField = null;
         invalidate();
     }
@@ -839,6 +1620,7 @@ public class CockpitView extends View {
     /** Expand / fold the vitals board above the health card. */
     public void setVitalsOpen(boolean b) {
         if (vitalsOpen == b) return;
+        if (b) closeRing(false);
         cancelVitalDrag();
         vitalsOpen = b;
         if (b) vitalsAt = now();
@@ -961,6 +1743,32 @@ public class CockpitView extends View {
         if (listener != null) listener.onLanguageChanged(Lang.code());
     }
 
+    // ---- full-screen settings page
+    public boolean isSettingsOpen() { return settingsOpen; }
+    public void setSettingsOpen(boolean b) {
+        if (settingsOpen == b) return;
+        settingsOpen = b; settingsAt = now(); settingsScroll = 0f; settingsScrolled = false;
+        if (!b) { langOpen = false; themeOpen = false; cancelThemeDrag(false); }
+        rebuildHits(); invalidate();
+    }
+    private void cancelThemeDrag(boolean redraw) {
+        themePendingKey = null; themeDragging = false; themeDropHot = false;
+        if (redraw) invalidate();
+    }
+    public void setSettingsTab(int tab) { cancelThemeDrag(false); settingsTab = Math.max(0, Math.min(3, tab)); settingsTabAt = now(); settingsScroll = 0f; layoutSettingsContent(); rebuildHits(); invalidate(); }
+    public void setKeyFeedback(int sound, boolean haptic, int level) {
+        keySound = Math.max(0, Math.min(4, sound)); keyHaptic = haptic; keyHapticLevel = Math.max(0, Math.min(100, level < 10 ? level * 50 : level));
+        invalidate();
+    }
+    public void setKeyFeedback(int sound, boolean haptic, int level, int volume) {
+        keySound = Math.max(0, Math.min(4, sound)); keyHaptic = haptic;
+        keyHapticLevel = Math.max(0, Math.min(100, level < 10 ? level * 50 : level));
+        keyVolume = Math.max(0, Math.min(100, volume));
+        invalidate();
+    }
+    /** Test / preview helper for the settings page. */
+    public void openSettingsPreview(int tab) { settingsOpen = true; settingsTab = tab; settingsAt = now(); settingsTabAt = now(); layoutSettingsContent(); rebuildHits(); invalidate(); }
+
     // ---- theme picker
     public boolean isThemeOpen() { return themeOpen; }
     public void setThemeOpen(boolean b) {
@@ -971,6 +1779,21 @@ public class CockpitView extends View {
     }
     public boolean isFollowGameTheme() { return followGameTheme; }
     public String getThemeChoice() { return themeChoice; }
+    public String getPlayerThemeKey() { return playerThemeKey; }
+    /** Restore the saved player-mode theme colour ("" = the default on-foot palette). */
+    public void setPlayerThemeKey(String key) {
+        playerThemeKey = key != null && Theme.has(key) ? key : "";
+        applyTheme(snap == null ? null : snap.shipMaker, snap == null ? null : snap.shipClass, shownMode == MODE_PLAYER);
+        rebuildHits(); invalidate();
+    }
+    private void setPlayerTheme(String key, boolean notifyUser) {
+        if (!Theme.has(key)) return;
+        playerThemeKey = key;
+        applyTheme(snap == null ? null : snap.shipMaker, snap == null ? null : snap.shipClass, shownMode == MODE_PLAYER);
+        rebuildHits(); invalidate();
+        if (listener != null) listener.onPlayerThemeChanged(key);
+        if (notifyUser) notify("主题色已设置", true);
+    }
     /**
      * Restore the saved colour preference (called once by the activity before the first frame).
      * 跟随游戏所驾驶船舶配色 is the default; a saved brand key is used whenever follow is off.
@@ -1009,7 +1832,9 @@ public class CockpitView extends View {
      */
     public void enterPreview() {
         if (preview) return;
+        closeRing(false);
         preview = true; previewMode = MODE_SHIP;
+        applyPendingToVoice();
         overlay = false; langOpen = false; themeOpen = false; notifSettings = false; notifExpand = false;
         cancelVitalDrag();
         pressedKey = null; holdBtn = null;
@@ -1022,6 +1847,7 @@ public class CockpitView extends View {
     /** Leave preview (long-press the mode capsule) and return to whatever the link really is. */
     public void exitPreview() {
         if (!preview) return;
+        closeRing(false);
         preview = false; previewMode = MODE_SHIP;
         overlay = false; langOpen = false; themeOpen = false; notifSettings = false; notifExpand = false;
         cancelVitalDrag();
@@ -1036,6 +1862,7 @@ public class CockpitView extends View {
     }
     /** Tap the mode capsule in preview: switch between 飞船模式 and 玩家模式. */
     private void togglePreviewMode() {
+        closeRing(false);
         previewMode = previewMode == MODE_SHIP ? MODE_PLAYER : MODE_SHIP;
         candMode = -1;
         commitMode(previewMode);
@@ -1072,10 +1899,9 @@ public class CockpitView extends View {
         rebuildHits(); invalidate();
     }
     /** Show the modal "new version v{version} — install?" prompt above every other layer. */
-    public void promptUpdate(String version, String pageUrl, String apkUrl) {
+    public void promptUpdate(String version, String pageUrl) {
         updateVer = version == null ? "" : version.trim();
         updatePage = pageUrl == null ? "" : pageUrl.trim();
-        updateApk = apkUrl == null ? "" : apkUrl.trim();
         updateOpen = true; updateAt = now(); pressedKey = null;
         rebuildHits(); invalidate();
     }
@@ -1095,19 +1921,39 @@ public class CockpitView extends View {
         return c == null ? id : c[1];
     }
 
-    /** Action feedback now goes into the notification bar instead of a floating toast. */
+    /** StarBoxVM: notifications are gone — only a failed action or an essential notice (e.g. a new
+     *  version) shows a small bubble under the 星动栏, drawn above every other layer. */
     public void notify(String text, boolean ok) {
-        Notif.Item it = new Notif.Item("action", text, now(), ok ? Notif.LV_GOOD : Notif.LV_WARN);
-        notifs.add(it);
-        notifAt = it.at;
-        while (notifs.size() > 60) notifs.remove(0);
-        rebuildHits(); invalidate();
+        if (ok) return;
+        failMsg = text == null ? "" : text.replace("\n", " ").trim();
+        failInfo = false;
+        failAt = now();
+        invalidate();
+    }
+
+    /** Essential notice that must surface even when the action succeeded (update available, latest…). */
+    public void notifyEssential(String text, boolean error) {
+        if (text == null || text.trim().isEmpty()) return;
+        failMsg = text.replace("\n", " ").trim();
+        failInfo = !error;
+        failAt = now();
+        invalidate();
     }
 
     public void setPage(int p) {
+        setPage(p, 0);
+    }
+
+    /**
+     * Switch ship page. {@code dir} is the visual travel direction (+1 = next, -1 = previous, 0 = derive
+     * from the index delta). The arrows pass it explicitly so wrapping last → first keeps sliding the
+     * same way instead of snapping back.
+     */
+    public void setPage(int p, int dir) {
         if (p < 0) p = 0;
         if (p > PAGES - 1) p = PAGES - 1;
         if (p == page) return;
+        pageDir = dir != 0 ? (dir > 0 ? 1 : -1) : (p > page ? 1 : -1);
         beginTransition();
         page = p;
         turretOpen = false;
@@ -1119,10 +1965,16 @@ public class CockpitView extends View {
 
     /** On-foot emote page. Returns false (and plays no animation) when already at the edge. */
     public boolean setPlayerPage(int p) {
+        return setPlayerPage(p, 0);
+    }
+
+    /** On-foot emote page with explicit travel direction (see {@link #setPage(int, int)}). */
+    public boolean setPlayerPage(int p, int dir) {
         int max = playerPages() - 1;
         if (p < 0) p = 0;
         if (p > max) p = max;
         if (p == ppage) return false;
+        pageDir = dir != 0 ? (dir > 0 ? 1 : -1) : (p > ppage ? 1 : -1);
         beginTransition();
         ppage = p;
         rebuildEmotes();
@@ -1149,8 +2001,7 @@ public class CockpitView extends View {
     /** Triggerable action names of the ship / player currently in the game (from the bridge). */
     public void setAvailableActions(Set<String> names) {
         avail = names == null || names.isEmpty() ? null : new HashSet<>(names);
-        for (Btn b : all) b.available = b.alwaysAvail || b.empty || availFor(b.id);
-        for (Btn b : playerBtns) b.available = b.empty || availFor(b.id);
+        refreshAvailability();
         rebuildEmotes();
         // A freshly fetched list can reveal that the ship/seat has fewer turrets than we thought:
         // never let the cycle show a button past the last one.
@@ -1181,21 +2032,72 @@ public class CockpitView extends View {
         }
         snap = s;
         boolean live = s != null && "live".equals(s.bridgeStatus);
+        // Resolve the seat-only identity before the star bar runs so the very first 载具模式 frame
+        // already knows the vehicle name / manufacturer (no one-frame STARBOX fallback).
+        if (s != null && s.hasActor && s.seated() && !s.hasVehicle) {
+            s.seatOnly = true;
+            applySeatIdentity(s);
+        }
+        if (s != null) {
+            boolean wasGroundSim = groundSimActive;
+            prepareGroundSnapshot(s);
+            // A real telemetry power block is authoritative; if it replaced our local model, drop
+            // any one-key-start boot beat so the speedometer follows real power immediately.
+            if (!groundSimActive && wasGroundSim) bootStart = 0L;
+            if (lightsOptActive) {
+                if (now() - lightsOptAt > 2500L) lightsOptActive = false;
+                else if (s.hasLights && s.lightsOn == lightsOptVal) lightsOptActive = false;
+                else { s.hasLights = true; s.lightsOn = lightsOptVal; }
+            }
+            if (doorOptActive) {
+                if (now() - doorOptAt > 2500L) doorOptActive = false;
+                else if (s.hasDoors && (doorOptLock.isEmpty() || doorOptLock.equals(stripEnum(s.doorLock)))) doorOptActive = false;
+                else {
+                    s.hasDoors = true;
+                    if (!doorOptLock.isEmpty()) s.doorLock = doorOptLock;
+                    if (!doorOptOpen.isEmpty()) s.doorOpen = doorOptOpen;
+                }
+            }
+            // hull port lock: remembered per ship (cleared when the ship changes), never linked to doors
+            String pk0 = (s.shipClass == null ? "" : s.shipClass) + "|" + (s.shipName == null ? "" : s.shipName);
+            if (!portOptLock.isEmpty() && !pk0.equals(portOptShipKey)) { portOptLock = ""; portOptShipKey = ""; }
+            if (!portOptLock.isEmpty() && !isGroundVehicle(s)) { s.hasPortLock = true; s.portLock = portOptLock; }
+            refreshAvailability();
+        }
         if (s != null && s.hasFrame && live) {
-            List<Notif.Item> fresh = new ArrayList<>();
-            Notif.diff(prev, s, notifOn, fresh, System.currentTimeMillis());
-            for (Notif.Item it : fresh) { notifs.add(it); notifAt = it.at; }
-            while (notifs.size() > 60) notifs.remove(0);
             trackShields(prev, s);
         }
         // a lost link is no longer a timed splash: the waiting screen itself shows 已断开连接 for as
         // long as the game / bridge is unreachable
         wasLive = live;
+        if (live && s != null && s.hasVehicle) {
+            if (s.shipName != null && !s.shipName.trim().isEmpty()) lastShipName = s.shipName.replace("\n", " ").trim();
+            if (s.shipMaker != null && !s.shipMaker.trim().isEmpty()) lastShipMaker = s.shipMaker.trim();
+            if (s.shipClass != null && !s.shipClass.trim().isEmpty()) lastShipClass = s.shipClass.trim();
+            lastShipAt = now();
+        }
+        trackStarBar(prev, s, live);
         trackSeat(prev, s, live);
+        tickBoardClock(now());
 
         // data updates stay silent: only a mode change that proves itself switches the scene
         settleMode(mode(s), false);
-        if (shownMode == MODE_SHIP && s != null) applyTheme(s.shipMaker, s.shipClass, false);
+        // Ground speed telemetry is not available reliably: show one bubble per driver-seat entry.
+        if (s != null && live && !preview && shownMode == MODE_SHIP && isGroundVehicle(s)) {
+            String gk = ((s.shipClass == null ? "" : s.shipClass) + "|" + (s.shipName == null ? "" : s.shipName)
+                    + "|" + (s.seatName == null ? "" : s.seatName)).trim().toLowerCase(java.util.Locale.US);
+            if (!gk.isEmpty() && !gk.equals(groundSpeedNoticeKey)) {
+                groundSpeedNoticeKey = gk;
+                notify(Lang.t("地面载具暂无速度数据"), false);
+            }
+        } else if (s == null || shownMode != MODE_SHIP || leaveAt > 0L || !isGroundVehicle(s)) {
+            groundSpeedNoticeKey = "";
+        }
+        if (boardActive(now())) {
+            // StarBoxVM: the boarding card owns the palette — keep the detected vehicle's colours applied
+            if (s != null && s.hasVehicle) applyTheme(s.shipMaker, s.shipClass, false);
+            else if (!followGameTheme) applyTheme(null, null, false);
+        } else if (shownMode == MODE_SHIP && s != null) applyTheme(s.shipMaker, s.shipClass, false);
         else if (shownMode == MODE_PLAYER) applyTheme(null, null, true);
         String cls = s == null ? "" : s.shipClass;
         // the turret cycle restarts when the ship changes or the player really leaves the seat — a
@@ -1259,6 +2161,7 @@ public class CockpitView extends View {
     private void commitMode(int m) {
         candMode = -1;
         if (m == lastMode) return;
+        closeRing(false);
         if (!instantMode) beginTransition();     // the preview harness renders settled frames only
         lastMode = m;
         shownMode = m;
@@ -1282,7 +2185,16 @@ public class CockpitView extends View {
      * 当前不在驾驶位 → 正在离开驾驶位 (or 正在进入驾驶位) until the game reports the character on foot.
      */
     private void trackSeat(Snapshot prev, Snapshot s, boolean live) {
-        if (!live || s == null) { leaveAt = 0; enterAt = 0; return; }
+        if (!live || s == null) {
+            leaveAt = 0; leaveByVehLoss = false; enterAt = 0; boardPending = false; enterFromPlayer = false;
+            if (!live) cancelBoarding();
+            return;
+        }
+        if (preview || instantMode) { leaveAt = 0; leaveByVehLoss = false; enterAt = 0; boardPending = false; enterFromPlayer = false; return; }
+        // Ground vehicles such as the RSI Ursa can report actor.seated without a vehicle.state frame
+        // until powered on — remember this so mode() / panels can degrade gracefully instead of
+        // staying stuck on the WAITING page forever.
+        s.seatOnly = !s.hasVehicle && s.hasActor && s.seated();
         boolean enterEv = false, leaveEv = false;
         for (String e : s.events) {
             if (e.contains("ENTER_SEAT")) enterEv = true;
@@ -1290,16 +2202,65 @@ public class CockpitView extends View {
         }
         boolean seatedNow = s.hasActor && s.seated();
         boolean wasSeated = prev != null && prev.hasActor && prev.seated();
-        boolean hadVeh = prev != null && prev.hasVehicle;
-
-        if (enterEv || (seatedNow && !wasSeated)) { enterAt = now(); leaveAt = 0; }
-        if (s.hasVehicle) { leaveAt = 0; enterAt = 0; return; }      // ship mode reached
-        if (leaveEv || (wasSeated && !seatedNow) || (hadVeh && !s.hasVehicle)) {
-            if (leaveAt == 0 || leaveEv) leaveAt = now();
-            enterAt = 0;
+        boolean realVeh = s.hasVehicle && !s.groundSynthetic;
+        boolean hadVeh = prev != null && prev.hasVehicle && !prev.groundSynthetic;
+        boolean anyVeh = s.hasVehicle;
+        boolean hadAnyVeh = prev != null && prev.hasVehicle;
+        boolean prevOnFoot = prev != null && prev.hasActor && prev.onFoot();
+        boolean wasPlayerScene = lastMode == MODE_PLAYER || shownMode == MODE_PLAYER;
+        boolean enteringNow = enterEv || (seatedNow && !wasSeated);
+        boolean introDone = introElapsed() > SPLASH_MS + REVEAL_MS;
+        // From on-foot (or straight out of the player cockpit scene) counts as boarding; switching seats
+        // inside a vehicle does not replay the animation.
+        boolean fromPlayer = live && introDone && (enteringNow || (realVeh && !hadVeh))
+                && (wasPlayerScene || prevOnFoot);
+        if (enteringNow) {
+            enterAt = now(); leaveAt = 0; leaveByVehLoss = false;
+            if (fromPlayer) enterFromPlayer = true;
+        } else if (fromPlayer && !boardHold && !boardActive(now())) {
+            enterAt = now(); enterFromPlayer = true;
         }
-        if (leaveAt > 0 && now() - leaveAt > 8000L) leaveAt = 0;     // stale guard
-        if (enterAt > 0 && now() - enterAt > ENTER_MAX_MS) enterAt = 0;
+        boolean leavingNow = leaveEv || (leaveAt == 0L && wasSeated && !seatedNow && !enterFromPlayer)
+                // The game can drop vehicle.state the instant the player clicks "leave seat" while
+                // actor.locomotion still reads SEATED for another beat — treat that lost vehicle
+                // info as the exit signal right away (no need to wait for ON_FOOT / player mode).
+                || (leaveAt == 0L && (((hadAnyVeh && !anyVeh) || (hadVeh && s.groundSynthetic)) && !enterFromPlayer));
+        if (leavingNow) {
+            boolean vehicleLossOnly = !leaveEv && !(wasSeated && !seatedNow);
+            if (leaveAt == 0L) { leaveAt = now(); leaveByVehLoss = vehicleLossOnly; }
+            else if (leaveEv) leaveByVehLoss = false;
+            enterAt = 0; boardPending = false; enterFromPlayer = false;
+            cancelBoarding();                // leaving cancels any boarding card
+            // Don't wait for the 320 ms mode-settle beat: the exit WAITING page must appear at once.
+            if (!instantMode && shownMode != MODE_WAIT) commitMode(MODE_WAIT);
+        }
+        if (realVeh) {
+            // NOTE: do NOT clear leaveAt here — right after pressing exit the game keeps reporting
+            // vehicle.state for several frames, which used to snap the UI back to 载具模式. Hold the
+            // WAITING / 正在离开驾驶位 screen until the actor is on foot (or the stale guard ends).
+            if (leaveAt == 0L) {
+                // vehicle identified while boarding from on-foot: hold the waiting page beat, then the
+                // clock starts the 2.5 s boarding animation with this vehicle's real name/theme.
+                if (enterFromPlayer && !boardHold && !boardActive(now())) {
+                    if (enterAt == 0) enterAt = now();
+                    boardPending = true;
+                } else {
+                    boardPending = false;
+                }
+            }
+            if (leaveAt > 0L && now() - leaveAt > 8000L) { leaveAt = 0L; leaveByVehLoss = false; }
+            return;
+        }
+        // still seated / no vehicle frame yet: wait on the WAITING page while the vehicle is identified
+        if (enterFromPlayer && enterAt > 0 && now() - enterAt < ENTER_BOARD_MAX_MS) {
+            boardPending = true;
+        } else if (boardPending && !enterFromPlayer) {
+            boardPending = false;
+        }
+        if (leaveAt > 0 && now() - leaveAt > 8000L) { leaveAt = 0; leaveByVehLoss = false; }     // stale guard
+        if (enterAt > 0 && now() - enterAt > ENTER_BOARD_MAX_MS) {
+            enterAt = 0; boardPending = false; enterFromPlayer = false;
+        }
     }
 
     private void trackShields(Snapshot prev, Snapshot s) {
@@ -1325,18 +2286,34 @@ public class CockpitView extends View {
     private int mode(Snapshot s) {
         if (preview) return previewMode;                  // offline preview drives the scene itself
         if (s == null || !"live".equals(s.bridgeStatus)) return MODE_WAIT;
-        if (s.hasVehicle) return MODE_SHIP;
-        if (enterAt > 0 && now() - enterAt < ENTER_MAX_MS) return MODE_WAIT;   // 正在进入驾驶位
-        if (s.hasActor && !s.seated()) {
-            if (leaveAt > 0) {
-                long el = now() - leaveAt;
-                // hold the waiting screen just long enough for 当前不在驾驶位 → 正在离开驾驶位, then
-                // switch as soon as the game reports that the player controls the character on foot
-                if (el < EXIT_MIN_MS) return MODE_WAIT;
-                if (el < EXIT_MAX_MS && !s.onFoot()) return MODE_WAIT;
+        // A seat-exit transition always owns the screen until the game reports the character on foot
+        // (or the stale guard ends) — even while a stale vehicle.state frame is still arriving.
+        if (leaveAt > 0L) {
+            long el = now() - leaveAt;
+            if (el < EXIT_MIN_MS) return MODE_WAIT;
+            if (s.hasActor && s.onFoot()) return MODE_PLAYER;
+            boolean stillSeated = s.hasActor && s.seated();
+            // Actor already stood up (even if a stale vehicle.state lingers) → player mode.
+            if (s.hasActor && !stillSeated) return MODE_PLAYER;
+            // Seat label still says SEATED with no vehicle frame: stay on WAITING until on-foot or
+            // the stale guard (the 8 s guard in trackSeat clears leaveAt) — never snap back to 载具.
+            if (stillSeated && !(s.hasVehicle && !s.groundSynthetic)) return MODE_WAIT;
+            // If the vehicle frame returns while still SEATED after a vehicle-loss trigger, the drop was a
+            // short telemetry blip: resume 载具模式 after a 600 ms confirmation. A real exit keeps the
+            // lost-vehicle state (or was started by LEAVE_SEAT / standing up), so it stays on WAITING.
+            if (stillSeated && s.hasVehicle && !s.groundSynthetic) {
+                if (leaveByVehLoss && el > 600L) { leaveAt = 0L; leaveByVehLoss = false; }
+                else return MODE_WAIT;
             }
-            return MODE_PLAYER;
         }
+        // new boarding sequence: keep the waiting page up through the identification beat (boardPending)
+        // and through the 2.5 s boarding animation (boardHold) until 100% is reached.
+        if (!instantMode && (boardHold || boardPending)) return MODE_WAIT;
+        if (s.hasVehicle) return MODE_SHIP;
+        // seat-only fallback: seated pilot/driver without vehicle.state still enters 载具模式
+        if (s.hasActor && s.seated()) return MODE_SHIP;
+        if (enterAt > 0 && now() - enterAt < ENTER_MAX_MS) return MODE_WAIT;   // 正在进入驾驶位
+        if (s.hasActor && !s.seated()) return MODE_PLAYER;
         return MODE_WAIT;
     }
 
@@ -1364,9 +2341,12 @@ public class CockpitView extends View {
     /**
      * Whether a button id can be used right now. Pseudo ids (turret picker, work mode) and the
      * life-support / cooler power groups are resolved through their real action names, so they stay
-     * usable on ships that expose any one of them.
+     * usable on ships that expose any one of them. Ground vehicles expose a tiny, seat-specific
+     * action list from the game; the panel mirrors the spaceship layout/controls instead of dimming
+     * every side button, while combat/eject controls stay disabled.
      */
     private boolean availFor(String id) {
+        if (isGroundVehicle(snap) && !contains(GROUND_BLOCKED, id)) return true;
         if (avail == null) return true;
         if (K_MINING.equals(id)) return avail.contains("v_set_mining_mode");
         if (K_SALVAGE.equals(id)) return avail.contains("v_set_salvage_mode");
@@ -1374,6 +2354,11 @@ public class CockpitView extends View {
         if (contains(LIFE_IDS, id)) return anyAvail(LIFE_IDS);
         if (contains(COOL_IDS, id)) return anyAvail(COOL_IDS);
         return avail.contains(id);
+    }
+
+    private void refreshAvailability() {
+        for (Btn b : all) b.available = b.alwaysAvail || b.empty || availFor(b.id);
+        for (Btn b : playerBtns) b.available = b.empty || availFor(b.id);
     }
 
     private static boolean contains(String[] a, String s) {
@@ -1475,6 +2460,7 @@ public class CockpitView extends View {
                 // empty bottom-right slot of the power page becomes the self-destruct key
                 if ("v_operator_mode_cycle_forward".equals(shipSlots[0][4])) { shipSlots[0][4] = K_MINING; migrated = true; }
                 if (shipSlots[1][7] == null || shipSlots[1][7].isEmpty()) { shipSlots[1][7] = "v_self_destruct"; migrated = true; }
+        if ("v_toggle_all_doors".equals(shipSlots[2][5])) { shipSlots[2][5] = "v_light_amplification_toggle"; migrated = true; }
                 // v16.2 → v16.3: the combined mining / salvage key is split into two keys. Turn any
                 // saved __workmode into __mining and make room for __salvage next to it.
                 for (int p = 0; p < PAGES; p++) {
@@ -1557,16 +2543,17 @@ public class CockpitView extends View {
         // ---- top band
         topH = 96f;
         // both corner boards carry two equally large lines (title + live reading), so they are wide
-        // enough for the longest reading and never overlap the language button or the notification bar
-        float statusW = 268f, linkW = 436f, sideW = 54f;
+        // enough for the longest reading and never overlap the settings button or the notification bar
+        float statusW = 226f, sideW = topH, starH = topH + 8f;
         set(statusR, M, M, statusW, topH);
         set(langR, statusR[2] + G, M, sideW, topH);
-        // The notification bar keeps its original width: the "C" (theme colours) button is carved
-        // out of the left end of the 游戏连接 board, mirroring the "L" button on the left side.
-        float rightStart = W - M - linkW;
-        set(notifR, langR[2] + G, M, rightStart - G - (langR[2] + G), topH);
-        set(themeR, rightStart, M, sideW, topH);
-        set(teleR, themeR[2] + G, M, linkW - sideW - G, topH);
+        // 17.0.0: the settings button is now a square matching the top-bar height; its extra width
+        // is taken from the left 飞船模式 board so the star bar's left edge never moves.
+        // 17.0.0 final: 游戏连接 now grows left until it meets the mirrored 6-unit gap beside the
+        // star bar, so the right corner is visually symmetrical with the left controls cluster.
+        set(notifR, langR[2] + 6f, M, W - 2f * (langR[2] + 6f), starH);
+        set(teleR, notifR[2] + 6f, M, (W - M) - (notifR[2] + 6f), topH);
+        set(themeR, 0, 0, 0, 0);   // 17.0.0: the C colour button moved into 设置 → 配色
 
         // ---- bottom row + page arrows (v7 size, big enough for a thumb)
         arrowH = 135f;
@@ -1619,7 +2606,8 @@ public class CockpitView extends View {
         waitCy = midT + waitSize * 0.5f + 10f;
         // preview button sits under the link-lost text (same centre line as the headline)
         float pbw = 340f, pbh = 88f;
-        set(previewBtnR, (W - pbw) / 2f, DH * 0.47f + 172f, pbw, pbh);
+        float py2 = Math.min(DH - M - pbh - 8f, logoCy + logoSize * 0.5f + 44f);
+        set(previewBtnR, (W - pbw) / 2f, py2, pbw, pbh);
 
         // ---- turret popup: exactly as many buttons as the ship exposes, next to the turret slot
         layoutTurret();
@@ -1701,9 +2689,121 @@ public class CockpitView extends View {
         set(updateYesR, ux + uw - 40f - ubw, uy + uh - 40f - ubh, ubw, ubh);
         set(updateNoR, updateYesR[0] - 20f - ubw, updateYesR[1], ubw, ubh);
 
+        layoutAi();
         layoutEmotes();
         layoutCust();
+        layoutSettingsContent();
         rebuildHits();
+    }
+
+    /** Geometry for the full-screen 17.0.0 settings page: square left tabs + right content. */
+    private void layoutSettingsContent() {
+        float sq = Math.max(92f, bh);                 // same height as the four left ship buttons, square width
+        float lx = M + 6f, ly = 118f;
+        for (int i = 0; i < 4; i++) set(setTabR[i], lx, ly + i * (sq + G), sq, sq);
+        // 17.0.0 final: exit sits in the top bar (vertically centred on its midline) and is
+        // shifted left by half its own width, clear of the header underline
+        set(setExitR, W - M - 186f - 88f, 23f, 176f, 48f);
+        float cx0 = lx + sq + 42f, cy0 = 104f;
+        set(setContentR, cx0, cy0, W - M - 18f - cx0, DH - cy0 - M + 8f);
+        float cw = setContentR[2] - setContentR[0];
+
+        // language tiles: 4 columns inside the right content area
+        langBtnR.clear(); langBtnId.clear();
+        int lcols = cw < 900f ? 3 : 4;
+        float lg = 16f, lbw = (cw - 24f - (lcols - 1) * lg) / lcols, lbh = 76f;
+        for (int i = 0; i < Lang.LANGS.length; i++) {
+            int col = i % lcols, row = i / lcols;
+            float x = setContentR[0] + 12f + col * (lbw + lg), y = setContentR[1] + 88f + row * (lbh + lg);
+            langBtnR.add(new float[]{x, y, x + lbw, y + lbh});
+            langBtnId.add(Lang.LANGS[i][0]);
+        }
+
+        // palette tiles: 6 ship columns + neutral column on the right
+        themeBtnR.clear(); themeBtnKey.clear();
+        float tinL = setContentR[0] + 12f, tinR = setContentR[2] - 12f;
+        int tcols = 6;
+        float tbw = ((tinR - tinL) - tcols * lg) / (float) (tcols + 1), tbh = 96f;
+        int shipCount = Math.min(Theme.SHIP_COUNT, Theme.count());
+        for (int i = 0; i < shipCount; i++) {
+            int col = i % tcols, row = i / tcols;
+            float x = tinL + col * (tbw + lg), y = setContentR[1] + 86f + row * (tbh + lg);
+            themeBtnR.add(new float[]{x, y, x + tbw, y + tbh});
+            themeBtnKey.add(Theme.keyAt(i));
+        }
+        for (int j = 0; j < Theme.count() - shipCount; j++) {
+            int i = shipCount + j;
+            float x = tinR - tbw, y = setContentR[1] + 86f + j * (tbh + lg);
+            themeBtnR.add(new float[]{x, y, x + tbw, y + tbh});
+            themeBtnKey.add(Theme.keyAt(i));
+        }
+        // two equal tiles mirrored about the content centre: 跟随飞船 on the left, player-mode
+        // colour drop target on the right (stacked on very narrow layouts so text stays readable)
+        float fRowY = setContentR[1] + 86f + 3 * (tbh + lg) + 18f;
+        float faw = cw - 24f;
+        float fw2 = Math.min((faw - lg) / 2f, 620f);
+        if (fw2 < 250f) {
+            fw2 = Math.min(faw, 420f);
+            float fx = setContentR[0] + 12f + (faw - fw2) / 2f;
+            set(themeFollowR, fx, fRowY, fw2, 88f);
+            set(themePlayerR, fx, fRowY + 88f + lg, fw2, 88f);
+        } else {
+            float total = fw2 * 2f + lg;
+            float fx0 = setContentR[0] + 12f + (faw - total) / 2f;
+            set(themeFollowR, fx0, fRowY, fw2, 88f);
+            set(themePlayerR, fx0 + fw2 + lg, fRowY, fw2, 88f);
+        }
+
+        // sound & feedback tiles
+        float sx = setContentR[0] + 12f, sy = setContentR[1] + 196f;
+        for (int i = 0; i < 5; i++) {
+            float bw2 = Math.min(230f, (cw - 24f - 4 * lg) / 5f);
+            set(soundOptR[i], sx + i * (bw2 + lg), sy, bw2, 88f);
+        }
+        set(hapticToggleR, sx, sy + 120f, 260f, 80f);
+        set(sysVibR, sx + 300f, sy + 120f, 360f, 80f);
+        float sw = Math.min(760f, cw - 24f);
+        set(volSliderR, sx, sy + 228f, sw, 84f);
+        set(hapticSliderR, sx, sy + 330f, sw, 84f);
+
+        // about: 作者的话板块（蓝色标题 + 橙色正文）在致谢内容之后、支持按钮之前；位置按实际换行高度计算
+        set(setUpdateR, setContentR[0] + 12f, setContentR[1] + 114f, 268f, 78f);
+        float sbw = Math.min(392f, Math.max(230f, (cw - 24f - 16f) / 2f));
+        float aboutAx = setContentR[0] + 12f, aboutPw = setContentR[2] - aboutAx - 28f;
+        float ay0 = setContentR[1];
+        float ayY1 = ay0 + 382f + paragraphHeight(CREDIT_VERSE_PARA, 21f, 32f, aboutPw, false);
+        float ayY2 = ayY1 + 26f;
+        float ayY3 = ayY2 + 108f + paragraphHeight(CREDIT_MERIDIAN_PARA, 21f, 32f, aboutPw, false);
+        setAuthorTitleY = ayY3 + 22f;
+        setAuthorBodyY = setAuthorTitleY + 44f;
+        float ayy = setAuthorBodyY;
+        for (int ai = 0; ai < AUTHOR_PARAS.length; ai++) {
+            ayy += paragraphHeight(AUTHOR_PARAS[ai], 20f, 28f, aboutPw, true);
+            if (ai < AUTHOR_PARAS.length - 1) ayy += 12f;
+        }
+        setSupportY = ayy + 24f;
+        set(setSupportR, aboutAx, setSupportY, sbw, 86f);
+        set(setKofiR, aboutAx + sbw + 16f, setSupportY, sbw, 86f);
+        settingsContentH = setSupportY + 86f + 150f;
+        settingsScroll = clamp(settingsScroll, 0f, Math.max(0f, settingsContentH - (setContentR[3] - setContentR[1])));
+    }
+
+    /** Geometry of the AI brain modal (centred, above the ring, below the update prompt). */
+    private void layoutAi() {
+        float pw = Math.min(W - 100f, 590f), ph = Math.min(DH - 80f, 466f);
+        float x = (W - pw) / 2f, y = (DH - ph) / 2f;
+        set(aiPanelR, x, y, pw, ph);
+        float l = x + 28f, r = x + pw - 28f, inner = pw - 56f;
+        set(aiFieldR[0], l, y + 142f, inner, 70f);
+        float half = (inner - 12f) / 2f;
+        set(aiFieldR[1], l, y + 224f, half, 70f);
+        set(aiFieldR[2], l + half + 12f, y + 224f, half, 70f);
+        set(aiNoteR, l, y + 308f, inner, 54f);
+        float by = y + ph - 68f;
+        set(aiClearR, l, by, 118f, 58f);
+        set(aiCancelR, l + 130f, by, 96f, 58f);
+        set(aiSaveR, l + 238f, by, 96f, 58f);
+        set(aiSaveTestR, l + 346f, by, r - (l + 346f), 58f);
     }
 
     /**
@@ -2123,15 +3223,16 @@ public class CockpitView extends View {
         if (!custOpen) return;
         float l = M + bw + G, r = W - M - bw - G;
         set(custR, l, midT, r - l, midB - midT);
-        set(custCloseR, custR[2] - 176f, custR[1] + 14f, 176f, 58f);
+        final float cm = 22f;
+        set(custCloseR, custR[2] - cm - 176f, custR[1] + cm, 176f, 58f);
 
         custTabR.clear(); custTabIds.clear();
         float gy;
         if (custMode == MODE_PLAYER) {
             // on-foot customiser: no category tabs — the grid starts right under the title
-            gy = custR[1] + 74f;
+            gy = custR[1] + cm + 58f + cm;
         } else {
-            float x = custR[0] + 22f, y = custR[1] + 80f;
+            float x = custR[0] + 22f, y = custR[1] + cm + 58f + cm;
             float maxX = custR[2] - 22f;
             for (String[] cat : CATS) {
                 float w = measure(cat[1], 20f, true, true) + 36f;
@@ -2480,9 +3581,1116 @@ public class CockpitView extends View {
         notify(Lang.f("已互换「{0}」与「{1}」", Lang.t(labelOf(ia)), Lang.t(labelOf(ib))), true);
     }
 
+    // =============================================================== StarBoxV voice ring (VerseCopilot)
+    private boolean ringAllowed() {
+        // 17.0.0 final: the voice ring can also be summoned from the WAITING / DISCONNECTED radar
+        return !updateOpen && !overlay && !notifSettings && !langOpen
+                && !themeOpen && !settingsOpen && !custOpen && !custDrag && !vitalsOpen && !vitalsDrag;
+    }
+
+    /** True only when the bridge is streaming live telemetry (preview edits never reach the PC). */
+    private boolean voiceLive() {
+        return !preview && snap != null && "live".equals(snap.bridgeStatus);
+    }
+
+    private void closeRing(boolean animate) {
+        if (inputField != null && inputField.startsWith("ai_")) inputField = null;
+        aiOpen = false;
+        if (!ringOpen) {
+            if (!animate) ringCloseAt = 0L;
+            return;
+        }
+        ringOpen = false;
+        ringView = RING_ROOT;
+        ringPage = 0;
+        ringCloseAt = animate ? now() : 0L;
+    }
+
+    private void toggleRing() {
+        if (!ringAllowed()) return;
+        if (ringOpen) {
+            closeRing(true);
+        } else {
+            ringMode = shownMode;
+            ringOpen = true;
+            ringView = RING_ROOT;
+            ringPage = 0;
+            ringAt = now();
+            ringCloseAt = 0L;
+        }
+        rebuildHits();
+        invalidate();
+    }
+
+    // ---- voice state supplied by MainActivity / VoiceClient
+    public void setVoiceState(VoiceState s) {
+        if (s == null) return;
+        s.ensureDefaults();
+        voice = s;
+        rebuildHits();
+        invalidate();
+    }
+
+    public VoiceState getVoiceState() { return voice; }
+
+    public VoicePending getVoicePending() { return vPending; }
+
+    /** Restore locally queued preview changes (AI key itself is never persisted). */
+    public void setVoicePending(VoicePending p) {
+        vPending.copyFrom(p);
+        if (!voiceLive()) applyPendingToVoice();
+        rebuildHits();
+        invalidate();
+    }
+
+    private void applyPendingToVoice() {
+        if (vPending.muteSet) voice.mute = vPending.mute;
+        if (vPending.volumeSet) voice.volume = clampInt(vPending.volume, 0, 100);
+        if (vPending.rateSet) voice.voiceRate = clampInt(vPending.rate, 80, 320);
+        if (!vPending.voiceId.isEmpty()) applyLocalSetting("voice_id", vPending.voiceId);
+        if (!vPending.voiceFx.isEmpty()) voice.voiceFx = vPending.voiceFx;
+        if (!vPending.language.isEmpty()) applyLocalSetting("language", vPending.language);
+        if (vPending.sfxSet) voice.sfxEnabled = vPending.sfx;
+        if (!vPending.preset.isEmpty()) applyLocalPreset(vPending.preset);
+        for (Map.Entry<String, Boolean> e : vPending.alerts.entrySet()) voice.alerts.put(e.getKey(), e.getValue());
+        if (vPending.ai) {
+            voice.aiConfigured = true;
+            if (!vPending.aiHint.isEmpty()) voice.aiHint = vPending.aiHint;
+            if (!vPending.aiBase.isEmpty()) voice.aiBase = vPending.aiBase;
+            if (!vPending.aiModel.isEmpty()) voice.aiModel = vPending.aiModel;
+        }
+    }
+
+    private static int clampInt(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+    private void applyLocalSetting(String field, String val) {
+        if ("mute".equals(field)) voice.mute = "1".equals(val) || "true".equalsIgnoreCase(val);
+        else if ("volume".equals(field)) voice.volume = clampInt(parseIntSafe(val, voice.volume), 0, 100);
+        else if ("voice_rate".equals(field)) voice.voiceRate = clampInt(parseIntSafe(val, voice.voiceRate), 80, 320);
+        else if ("sfx_enabled".equals(field)) voice.sfxEnabled = "1".equals(val) || "true".equalsIgnoreCase(val);
+        else if ("voice_fx".equals(field)) voice.voiceFx = val == null ? "" : val;
+        else if ("language".equals(field)) {
+            voice.language = "en".equalsIgnoreCase(val) ? "en" : "zh";
+            voice.langLabel = "en".equals(voice.language) ? "English" : "中文";
+            VoiceState.Option cur = voice.findVoice(voice.voiceId);
+            if (cur == null || !voice.language.equals(cur.lang)) {
+                String def = "en".equals(voice.language) ? "edge_tts|en-US-AriaNeural" : "edge_tts|zh-CN-XiaoyiNeural";
+                VoiceState.Option o = voice.findVoice(def);
+                if (o != null) {
+                    voice.voiceId = o.id; voice.voiceLabel = o.label; voice.voiceSub = o.sub; voice.voiceAvailable = o.available;
+                }
+            }
+        }
+        else if ("voice_id".equals(field)) {
+            VoiceState.Option o = voice.findVoice(val);
+            if (o != null) {
+                voice.voiceId = o.id;
+                voice.voiceLabel = o.label;
+                voice.voiceSub = o.sub;
+                voice.voiceAvailable = o.available;
+            }
+        }
+    }
+
+    private void applyLocalPreset(String id) {
+        VoiceState.Preset p = voice.findPreset(id);
+        if (p == null) return;
+        voice.preset = p.id;
+        voice.presetLabel = p.label;
+        voice.voiceRate = p.rate;
+    }
+
+    private static int parseIntSafe(String s, int fallback) {
+        try { return Integer.parseInt(s == null ? "" : s.trim()); } catch (Exception e) { return fallback; }
+    }
+
+    private static String maskKey(String key) {
+        if (key == null) return "";
+        String k = key.trim();
+        if (k.isEmpty()) return "";
+        if (k.length() <= 4) return "••••";
+        String head = k.length() > 8 ? (k.startsWith("sk-") ? "sk-" : k.substring(0, 2)) : "";
+        return head + "••••" + k.substring(k.length() - 4);
+    }
+
+    /** Local state + pending queue when previewing; otherwise optimistic local state and a bridge call. */
+    private void applyVoiceSetting(String field, String val) {
+        boolean local = preview || !voiceLive();
+        if (local) {
+            applyLocalSetting(field, val);
+            if ("mute".equals(field)) { vPending.muteSet = true; vPending.mute = voice.mute; }
+            else if ("volume".equals(field)) { vPending.volumeSet = true; vPending.volume = voice.volume; }
+            else if ("voice_rate".equals(field)) { vPending.rateSet = true; vPending.rate = voice.voiceRate; }
+            else if ("voice_id".equals(field)) { vPending.voiceId = val; }
+            else if ("voice_fx".equals(field)) { vPending.voiceFx = val; }
+            else if ("language".equals(field)) { vPending.language = val; }
+            else if ("sfx_enabled".equals(field)) { vPending.sfxSet = true; vPending.sfx = voice.sfxEnabled; }
+            notify("已保存本机设置 · 连接桥接后同步", true);
+            rebuildHits();
+            invalidate();
+            if (listener != null) listener.onVoicePendingChanged();
+        } else {
+            applyLocalSetting(field, val);
+            rebuildHits();
+            invalidate();
+            if (listener != null) listener.onVoiceSet(field, val);
+        }
+    }
+
+    private void applyVoiceAlert(String key, boolean value) {
+        boolean local = preview || !voiceLive();
+        voice.alerts.put(key, value);
+        if (local) {
+            vPending.alerts.put(key, value);
+            notify("已保存本机设置 · 连接桥接后同步", true);
+            if (listener != null) listener.onVoicePendingChanged();
+        } else if (listener != null) {
+            listener.onVoiceToggle(key, value);
+        }
+        rebuildHits();
+        invalidate();
+    }
+
+    private void applyVoicePreset(String id) {
+        boolean local = preview || !voiceLive();
+        applyLocalPreset(id);
+        if (local) {
+            vPending.preset = id;
+            notify("已保存本机设置 · 连接桥接后同步", true);
+            if (listener != null) listener.onVoicePendingChanged();
+        } else if (listener != null) {
+            listener.onVoicePreset(id);
+        }
+        rebuildHits();
+        invalidate();
+    }
+
+    // ---- ring item builders (same contents and order as the web cockpit)
+    private static RingItem ringItem(String key, String icon, String label, String val, String sub) {
+        RingItem it = new RingItem();
+        it.key = key; it.icon = icon; it.label = label == null ? "" : label;
+        it.val = val == null ? "" : val; it.sub = sub == null ? "" : sub;
+        return it;
+    }
+
+    private static RingItem ringBack() {
+        RingItem it = ringItem("__ring:back", "back", "返回", "BACK", "");
+        it.back = true;
+        return it;
+    }
+
+    private int ringAlertPages() {
+        int total = Math.max(1, voice.alertsMeta.size());
+        return Math.max(1, (total + 6) / 7);
+    }
+
+    private RingModel ringModel() {
+        RingModel m = new RingModel();
+        int total = Math.max(0, voice.alertsMeta.size());
+        int onCnt = voice.enabledAlerts();
+        boolean live = voiceLive();
+        if (ringView == RING_ROOT) {
+            RingItem master = ringItem("__ring:master", "master", "播报总开关",
+                    voice.mute ? "已静音" : "播报中", voice.mute ? "MASTER VOICE OFF" : "MASTER VOICE ON");
+            master.on = !voice.mute;
+            m.items.add(master);
+
+            RingItem vc = ringItem("__ring:go:voice", "voice", "AI 音色", voice.voiceLabel,
+                    Lang.t("点按切换 · ") + Math.max(1, voice.voices.size()) + Lang.t(" 种"));
+            vc.on = true;
+            m.items.add(vc);
+
+            RingItem lg = ringItem("__ring:lang", "lang", "识别语言", voice.langLabel,
+                    "English".equals(voice.langLabel) ? "点按切回中文" : "点按切到 English");
+            lg.on = true;
+            m.items.add(lg);
+
+            RingItem auto = ringItem("__ring:autoland", "autoland", "辅助降落",
+                    voice.autoLandingActive ? voice.autoLandingText : "待命",
+                    voice.autoLandingActive ? "点按取消辅助降落" : "一键辅助降落");
+            auto.on = voice.autoLandingActive;
+            auto.accent = true;
+            m.items.add(auto);
+
+            RingItem al = ringItem("__ring:go:alerts", "list", "播报项目", onCnt + " / " + total + " 项", "ALERT ITEMS");
+            al.on = onCnt > 0;
+            m.items.add(al);
+
+            RingItem vol = ringItem("__ring:go:volume", "volume", "声音大小", voice.volume + "%", "电脑音频输出");
+            vol.on = true;
+            m.items.add(vol);
+
+            RingItem test = ringItem("__ring:test", "test", "试听播报", "电脑端试听", "TEST VOICE");
+            test.accent = true;
+            m.items.add(test);
+
+            boolean aiOn = voice.aiConfigured;
+            String aiVal = aiOn ? (preview && vPending.ai ? "待同步" : "已接入") : "未接入";
+            String aiSub = aiOn ? (preview && vPending.ai ? "本机草稿 · 连桥接生效" : (voice.aiHint.isEmpty() ? "已配置 Key" : voice.aiHint)) : "可选 · 不接也能播";
+            RingItem ai = ringItem("__ring:ai", "ai", "AI 大脑", aiVal, aiSub);
+            ai.on = aiOn;
+            m.items.add(ai);
+
+            RingItem pr = ringItem("__ring:go:preset", "preset", "说话预设", voice.presetLabel, "话痨 / 普通 / 高冷");
+            pr.on = true;
+            m.items.add(pr);
+
+            boolean stOn = preview || voice.engineReady;
+            RingItem st = ringItem("__ring:go:status", "status", "语音状态",
+                    preview ? "预览就绪" : (voice.engineReady ? "在线" : "离线"),
+                    preview ? "本机设置 · 连接后同步" : "单桥接 · 星声内核");
+            st.on = stOn;
+            m.items.add(st);
+
+            m.title = "语音播报";
+            m.sub = "VERSE COPILOT";
+            return m;
+        }
+        if (ringView == RING_VOICE) {
+            List<VoiceState.Option> list = voice.voices;
+            RingItem swLang = ringItem("__ring:lang", "lang", "切换语言 / Language",
+                    voice.langLabel, "当前识别语言 · 点按切换");
+            swLang.on = true;
+            m.items.add(swLang);
+            int shown = 0;
+            for (VoiceState.Option vo : list) {
+                if (!voice.language.equals(vo.lang == null || vo.lang.isEmpty() ? "zh" : vo.lang)) continue;
+                boolean active = vo.id.equals(voice.voiceId);
+                boolean offBad = !vo.available;
+                RingItem it = ringItem("__ring:voice:" + vo.id, "offline".equals(vo.kind) ? "wave" : "voice",
+                        vo.label, "offline".equals(vo.kind) ? "离线引擎" : ("system".equals(vo.kind) ? "系统保底" : "在线音色"), vo.sub);
+                it.on = active;
+                it.disabled = offBad;
+                it.badge = active ? "当前" : (offBad ? "未安装" : "");
+                m.items.add(it);
+                shown++;
+            }
+            RingItem test = ringItem("__ring:test", "test", "试听", "当前音色", "TEST");
+            test.accent = true;
+            m.items.add(test);
+            m.items.add(ringBack());
+            m.title = "AI 音色";
+            m.sub = Lang.t("点按即时切换 · 当前语言共 ") + Math.max(1, shown) + Lang.t(" 种");
+            return m;
+        }
+        if (ringView == RING_ALERTS) {
+            int pages = ringAlertPages();
+            ringPage = clampInt(ringPage, 0, pages - 1);
+            int start = ringPage * 7;
+            for (int i = 0; i < 7; i++) {
+                int idx = start + i;
+                if (idx < voice.alertsMeta.size()) {
+                    VoiceState.AlertDef a = voice.alertsMeta.get(idx);
+                    boolean on = Boolean.TRUE.equals(voice.alerts.get(a.key));
+                    RingItem it = ringItem("__ring:alert:" + a.key, "bell", a.label, on ? "已开启" : "已关闭", a.sub);
+                    it.on = on;
+                    m.items.add(it);
+                } else {
+                    RingItem it = ringItem("__ring:noop", "bell", "", "", "");
+                    it.disabled = true; it.noop = true;
+                    m.items.add(it);
+                }
+            }
+            RingItem prev = ringItem("__ring:alertpage:" + (ringPage - 1), "prev", "上一页",
+                    ringPage <= 0 ? Lang.t("已是首页") : (Lang.t("第 ") + ringPage + Lang.t(" 页")), "PREV");
+            prev.disabled = ringPage <= 0;
+            m.items.add(prev);
+            RingItem next = ringItem("__ring:alertpage:" + (ringPage + 1), "next", "下一页",
+                    ringPage >= pages - 1 ? Lang.t("已是末页") : (Lang.t("第 ") + (ringPage + 2) + Lang.t(" 页")), "NEXT");
+            next.disabled = ringPage >= pages - 1;
+            m.items.add(next);
+            m.items.add(ringBack());
+            m.title = "播报项目";
+            m.sub = Lang.t("第 ") + (ringPage + 1) + Lang.t(" 页 · ") + onCnt + " / " + total + Lang.t(" 项开启");
+            return m;
+        }
+        if (ringView == RING_VOLUME) {
+            m.items.add(ringBack());
+            RingItem up = ringItem("__ring:volstep:+10", "plus", "音量 +", "+10%", "调高");
+            up.accent = true;
+            m.items.add(up);
+            int[] presets = {100, 75, 50, 25, 10};
+            String[] names = {"最大", "标准", "标准", "轻声", "轻声"};
+            for (int i = 0; i < presets.length; i++) {
+                RingItem it = ringItem("__ring:vol:set:" + presets[i], "volume", presets[i] + "%", "预设音量", names[i]);
+                it.on = voice.volume == presets[i];
+                m.items.add(it);
+            }
+            RingItem dn = ringItem("__ring:volstep:-10", "minus", "音量 -", "-10%", "调低");
+            dn.accent = true;
+            m.items.add(dn);
+            m.title = "声音大小";
+            m.sub = Lang.t("当前 ") + voice.volume + "% · " + Lang.t("电脑音频输出");
+            return m;
+        }
+        if (ringView == RING_PRESET) {
+            m.items.add(ringBack());
+            for (VoiceState.Preset p : voice.presets) {
+                String cd = (p.cooldown == Math.rint(p.cooldown)) ? String.valueOf((int) p.cooldown) : String.valueOf(p.cooldown);
+                RingItem it = ringItem("__ring:preset:" + p.id, "preset", p.label, Lang.t("语速 ") + p.rate + Lang.t(" · 冷却 ") + cd + "s", p.sub);
+                it.on = p.id.equals(voice.preset);
+                it.badge = it.on ? "当前" : "";
+                m.items.add(it);
+            }
+            m.title = "AI 说话预设";
+            m.sub = "决定副驾驶语速 · 语调 · 告警频率";
+            return m;
+        }
+        // RING_STATUS
+        m.items.add(ringBack());
+        boolean engReady = preview || voice.engineReady;
+        RingItem eng = ringItem("__ring:info:engine", "status", "语音引擎",
+                preview ? "预览模式" : (voice.engineReady ? "在线" : "离线"),
+                preview ? "连接桥接后启用" : (voice.engineReady ? ("bundled".equals(voice.enginePython) ? "内置 Python" : "系统 Python")
+                        : (voice.engineError.isEmpty() ? "未就绪" : voice.engineError)));
+        eng.on = engReady;
+        m.items.add(eng);
+        RingItem br = ringItem("__ring:info:bridge", "link", "单桥接",
+                preview ? "预览" : (live ? "已连接" : "未连接"),
+                preview ? "本机设置" : ("StarBoxV " + (voice.bridgeVersion.isEmpty() ? "2.0.0V" : voice.bridgeVersion)));
+        br.on = live || preview;
+        m.items.add(br);
+        RingItem tel = ringItem("__ring:info:telemetry", "radar", "游戏遥测",
+                preview ? "模拟数据" : (voice.telemetryConnected ? "已连接" : "待机"),
+                preview ? "预览驾驶舱" : (voice.shipName == null || voice.shipName.isEmpty() ? "等待游戏遥测" : voice.shipName));
+        tel.on = preview || voice.telemetryConnected;
+        m.items.add(tel);
+        RingItem ai = ringItem("__ring:info:ai", "ai", "AI 大脑",
+                voice.aiConfigured ? (preview && vPending.ai ? "待同步" : "已接入") : "未接入",
+                voice.aiConfigured ? (preview && vPending.ai ? "本机草稿 · 连桥接生效" : (voice.aiHint.isEmpty() ? "已配置 Key" : voice.aiHint)) : "不影响基础播报");
+        ai.on = voice.aiConfigured;
+        m.items.add(ai);
+        int offs = voice.offlineReadyCount();
+        int offTotal = 0;
+        for (VoiceState.Option o : voice.voices) if ("offline".equals(o.kind)) offTotal++;
+        RingItem off = ringItem("__ring:info:offline", "wave", "离线语音包", offs + " / " + Math.max(2, offTotal) + " 套", "北辰1978 · 低电音V2");
+        off.on = offs > 0;
+        m.items.add(off);
+        RingItem rs = ringItem("__ring:restart", "restart", "重连引擎", "点按重载", "RELOAD ENGINE");
+        rs.accent = true;
+        rs.disabled = preview;
+        m.items.add(rs);
+        RingItem ts = ringItem("__ring:test", "test", "试听播报", "电脑端试听", "TEST VOICE");
+        ts.accent = true;
+        m.items.add(ts);
+        m.title = "语音状态";
+        m.sub = "VerseCopilot " + (voice.engineVersion == null || voice.engineVersion.isEmpty() ? "0.2.1" : voice.engineVersion) + " · " + voice.langLabel + " · " + onCnt + "/" + total + " 项开启";
+        return m;
+    }
+
+    private void appendRingHits() {
+        hits.add(Hit.circle(K_RING_CENTER, logoCx, logoCy, logoSize * 0.5f - 2f));
+        if (!ringOpen) return;
+        RingModel m = ringModel();
+        int n = m.items.size();
+        if (n <= 0) return;
+        float span = (float) (Math.PI * 2.0 / n);
+        float half = span / 2f - ringGap(n);
+        for (int i = 0; i < n; i++) {
+            float ac = ringAngle(i, n);
+            hits.add(Hit.sector(m.items.get(i).key, logoCx, logoCy, RING_RIN - 1f, RING_ROUT + 1f, ac, half + ringGap(n) * 0.15f));
+        }
+    }
+
+    private void ringSectorPath(Path p, float cx, float cy, float r0, float r1, float a0, float a1) {
+        p.reset();
+        float deg0 = (float) Math.toDegrees(a0), sweep = (float) Math.toDegrees(a1 - a0);
+        p.moveTo(cx + (float) Math.cos(a0) * r1, cy + (float) Math.sin(a0) * r1);
+        ringOuter.set(cx - r1, cy - r1, cx + r1, cy + r1);
+        p.arcTo(ringOuter, deg0, sweep, false);
+        p.lineTo(cx + (float) Math.cos(a1) * r0, cy + (float) Math.sin(a1) * r0);
+        ringInner.set(cx - r0, cy - r0, cx + r0, cy + r0);
+        p.arcTo(ringInner, deg0 + sweep, -sweep, false);
+        p.close();
+    }
+
+    private static float ringGap(int n) {
+        if (n <= 4) return (float) Math.toRadians(1.9);
+        if (n <= 8) return (float) Math.toRadians(1.5);
+        return (float) Math.toRadians(1.25);
+    }
+
+    private static float ringAngle(int i, int n) {
+        return (float) (-Math.PI / 2.0 + i * (Math.PI * 2.0 / n));
+    }
+
+    private void drawRingBackdrop(Canvas c, float cx, float cy) {
+        float R = RING_HALO;
+        ringHaloPaint.setShader(new RadialGradient(cx, cy, R,
+                new int[]{0x00000000, 0x00000000, 0x8A000000, 0xA8000000, 0x00000000},
+                new float[]{0f, RING_RIN / R, (RING_RIN + 4f) / R, (RING_ROUT + 2f) / R, 1f},
+                Shader.TileMode.CLAMP));
+        c.drawCircle(cx, cy, R, ringHaloPaint);
+        ringHaloPaint.setShader(null);
+    }
+
+    private void drawRingBoard(Canvas c, float cx, float cy, long t) {
+        float r0 = RING_RIN - 4f, r1 = RING_ROUT + 7f;
+        float beat = 0.5f + 0.5f * (float) Math.sin(t * 0.0022f);
+        // full circular base ring: two half-annuli so the centre stays completely open
+        for (int half = 0; half < 2; half++) {
+            float a0 = half == 0 ? (float) (-Math.PI / 2.0) : (float) (Math.PI / 2.0);
+            ringSectorPath(ringPath, cx, cy, r0, r1, a0, a0 + (float) Math.PI);
+            ringPaint.setStyle(Paint.Style.FILL);
+            ringPaint.setStrokeWidth(0f);
+            ringPaint.setColor(C.al(C.mix(C.PANEL, C.BG, 0.14f), 242));
+            c.drawPath(ringPath, ringPaint);
+            ringPaint.setStyle(Paint.Style.STROKE);
+            ringPaint.setColor(C.al(C.LINE2, 178));
+            ringPaint.setStrokeWidth(1.7f);
+            c.drawPath(ringPath, ringPaint);
+        }
+        arc(c, cx, cy, r1 - 3.2f, 0f, 360f, C.al(C.LINE2, 128), 1.3f);
+        arc(c, cx, cy, r0 + 3.2f, 0f, 360f, C.al(C.LINE, 150), 1.2f);
+        int steps = 72;
+        for (int i = 0; i < steps; i++) {
+            float a = ringAngle(i, steps);
+            boolean major = i % 6 == 0;
+            float rr0 = r1 - (major ? 10f : 6.2f);
+            int aCol = major ? C.al(C.LINE2, 185 + (int) (40f * beat)) : C.al(C.LINE2, 100);
+            line(c, cx + (float) Math.cos(a) * rr0, cy + (float) Math.sin(a) * rr0,
+                    cx + (float) Math.cos(a) * (r1 - 1.4f), cy + (float) Math.sin(a) * (r1 - 1.4f),
+                    aCol, major ? 1.5f : 1f);
+        }
+        for (int i = 0; i < 12; i++) {
+            float a = ringAngle(i, 12);
+            float mx = cx + (float) Math.cos(a) * ((r0 + r1) / 2f);
+            float my = cy + (float) Math.sin(a) * ((r0 + r1) / 2f);
+            dot(c, mx, my, 1.8f, C.al(C.MINT, 120));
+        }
+    }
+
+    private void drawRingIcon(Canvas c, String icon, float x, float y, float s, int col, float sw) {
+        if (icon == null) icon = "";
+        if ("back".equals(icon)) {
+            line(c, x - s * 0.55f, y, x + s * 0.62f, y, col, sw);
+            line(c, x - s * 0.55f, y, x - s * 0.12f, y - s * 0.42f, col, sw);
+            line(c, x - s * 0.55f, y, x - s * 0.12f, y + s * 0.42f, col, sw);
+        } else if ("prev".equals(icon) || "next".equals(icon)) {
+            float d = "prev".equals(icon) ? -1f : 1f;
+            Path p = ringPath; p.reset();
+            p.moveTo(x + d * s * 0.42f, y - s * 0.56f);
+            p.lineTo(x - d * s * 0.46f, y);
+            p.lineTo(x + d * s * 0.42f, y + s * 0.56f);
+            ringPaint.setStyle(Paint.Style.STROKE); ringPaint.setColor(col); ringPaint.setStrokeWidth(sw);
+            ringPaint.setStrokeJoin(Paint.Join.ROUND);
+            c.drawPath(p, ringPaint);
+            line(c, x + d * s * 0.42f, y - s * 0.56f, x + d * s * 0.42f, y + s * 0.56f, col, sw);
+        } else if ("master".equals(icon)) {
+            arc(c, x, y - s * 0.05f, s * 0.62f, -58f, 296f, col, sw);
+            line(c, x, y - s * 0.72f, x, y - s * 0.02f, col, sw);
+        } else if ("voice".equals(icon)) {
+            float[] hs = {0.34f, 0.72f, 0.48f, 0.86f, 0.38f};
+            for (int i = 0; i < hs.length; i++) {
+                float lx = x + (i - 2) * s * 0.32f;
+                line(c, lx, y - s * hs[i] * 0.5f, lx, y + s * hs[i] * 0.5f, col, sw);
+            }
+        } else if ("wave".equals(icon)) {
+            float[] hs = {0.30f, 0.62f, 0.92f, 0.54f, 0.78f, 0.36f};
+            for (int i = 0; i < hs.length; i++) {
+                float lx = x + (i - 2.5f) * s * 0.28f;
+                line(c, lx, y - s * hs[i] * 0.5f, lx, y + s * hs[i] * 0.5f, col, sw);
+            }
+        } else if ("list".equals(icon)) {
+            for (int i = -1; i <= 1; i++) {
+                float ly = y + i * s * 0.42f;
+                dot(c, x - s * 0.62f, ly, sw * 0.85f, col);
+                line(c, x - s * 0.34f, ly, x + s * 0.68f, ly, col, sw);
+            }
+        } else if ("volume".equals(icon)) {
+            Path p = ringPath; p.reset();
+            p.moveTo(x - s * 0.72f, y - s * 0.20f);
+            p.lineTo(x - s * 0.36f, y - s * 0.20f);
+            p.lineTo(x + s * 0.02f, y - s * 0.56f);
+            p.lineTo(x + s * 0.02f, y + s * 0.56f);
+            p.lineTo(x - s * 0.36f, y + s * 0.20f);
+            p.lineTo(x - s * 0.72f, y + s * 0.20f);
+            p.close();
+            ringPaint.setStyle(Paint.Style.STROKE); ringPaint.setColor(col); ringPaint.setStrokeWidth(sw);
+            ringPaint.setStrokeJoin(Paint.Join.ROUND);
+            c.drawPath(p, ringPaint);
+            arc(c, x + s * 0.12f, y, s * 0.42f, -48f, 96f, col, sw);
+            arc(c, x + s * 0.12f, y, s * 0.72f, -46f, 92f, col, sw);
+        } else if ("test".equals(icon)) {
+            ring(c, x, y, s * 0.74f, col, sw);
+            Path p = ringPath; p.reset();
+            p.moveTo(x - s * 0.18f, y - s * 0.34f);
+            p.lineTo(x + s * 0.42f, y);
+            p.lineTo(x - s * 0.18f, y + s * 0.34f);
+            p.close();
+            dot(c, x, y, 0f, col);
+            ringPaint.setStyle(Paint.Style.FILL); ringPaint.setColor(col);
+            c.drawPath(p, ringPaint);
+        } else if ("ai".equals(icon)) {
+            float q = s * 0.48f;
+            rrS(c, x - q, y - q, x + q, y + q, 2.5f, col, sw);
+            rrS(c, x - q * 0.42f, y - q * 0.42f, x + q * 0.42f, y + q * 0.42f, 1.5f, col, sw * 0.9f);
+            for (int i = -1; i <= 1; i++) {
+                float o = i * s * 0.28f;
+                line(c, x + o, y - q - s * 0.24f, x + o, y - q, col, sw * 0.9f);
+                line(c, x + o, y + q, x + o, y + q + s * 0.24f, col, sw * 0.9f);
+                line(c, x - q - s * 0.24f, y + o, x - q, y + o, col, sw * 0.9f);
+                line(c, x + q, y + o, x + q + s * 0.24f, y + o, col, sw * 0.9f);
+            }
+        } else if ("preset".equals(icon)) {
+            for (int i = -1; i <= 1; i++) {
+                float ly = y + i * s * 0.42f;
+                line(c, x - s * 0.72f, ly, x + s * 0.72f, ly, col, sw * 0.9f);
+                float kx = x + (i == -1 ? -s * 0.28f : (i == 0 ? s * 0.22f : -s * 0.06f));
+                dot(c, kx, ly, s * 0.15f, col);
+            }
+        } else if ("status".equals(icon)) {
+            Path p = ringPath; p.reset();
+            p.moveTo(x - s * 0.82f, y);
+            p.lineTo(x - s * 0.38f, y);
+            p.lineTo(x - s * 0.16f, y - s * 0.50f);
+            p.lineTo(x + s * 0.12f, y + s * 0.50f);
+            p.lineTo(x + s * 0.34f, y);
+            p.lineTo(x + s * 0.82f, y);
+            ringPaint.setStyle(Paint.Style.STROKE); ringPaint.setColor(col); ringPaint.setStrokeWidth(sw);
+            ringPaint.setStrokeJoin(Paint.Join.ROUND);
+            c.drawPath(p, ringPaint);
+        } else if ("bell".equals(icon)) {
+            arc(c, x, y - s * 0.12f, s * 0.44f, 180f, 180f, col, sw);
+            line(c, x - s * 0.44f, y - s * 0.12f, x - s * 0.44f, y + s * 0.22f, col, sw);
+            line(c, x + s * 0.44f, y - s * 0.12f, x + s * 0.44f, y + s * 0.22f, col, sw);
+            line(c, x - s * 0.62f, y + s * 0.22f, x + s * 0.62f, y + s * 0.22f, col, sw);
+            line(c, x, y - s * 0.62f, x, y - s * 0.56f, col, sw);
+            dot(c, x, y + s * 0.44f, s * 0.13f, col);
+        } else if ("restart".equals(icon)) {
+            arc(c, x, y, s * 0.58f, -52f, 288f, col, sw);
+            float ax = x + (float) Math.cos(Math.toRadians(-52f)) * s * 0.58f;
+            float ay = y + (float) Math.sin(Math.toRadians(-52f)) * s * 0.58f;
+            line(c, ax, ay, ax + s * 0.34f, ay - s * 0.06f, col, sw);
+            line(c, ax, ay, ax + s * 0.08f, ay - s * 0.36f, col, sw);
+        } else if ("link".equals(icon)) {
+            ring(c, x, y, s * 0.30f, col, sw);
+            line(c, x, y - s * 0.78f, x, y - s * 0.30f, col, sw);
+            line(c, x, y + s * 0.30f, x, y + s * 0.78f, col, sw);
+            line(c, x - s * 0.78f, y, x - s * 0.30f, y, col, sw);
+            line(c, x + s * 0.30f, y, x + s * 0.78f, y, col, sw);
+        } else if ("radar".equals(icon)) {
+            ring(c, x, y, s * 0.70f, col, sw);
+            ring(c, x, y, s * 0.34f, C.al(col, 170), sw * 0.8f);
+            line(c, x, y, x + s * 0.50f, y - s * 0.48f, col, sw);
+            dot(c, x - s * 0.22f, y + s * 0.16f, s * 0.10f, col);
+        } else if ("plus".equals(icon)) {
+            line(c, x - s * 0.58f, y, x + s * 0.58f, y, col, sw);
+            line(c, x, y - s * 0.58f, x, y + s * 0.58f, col, sw);
+        } else if ("lang".equals(icon)) {
+            ring(c, x, y, s * 0.68f, col, sw);
+            line(c, x - s * 0.66f, y, x + s * 0.66f, y, col, sw);
+            line(c, x, y - s * 0.68f, x, y + s * 0.68f, col, sw * 0.85f);
+            arc(c, x - s * 0.70f, y, s * 0.72f, -52f, 104f, col, sw * 0.85f);
+            arc(c, x + s * 0.70f, y, s * 0.72f, 128f, 104f, col, sw * 0.85f);
+        } else if ("autoland".equals(icon)) {
+            line(c, x, y - s * 0.78f, x, y + s * 0.20f, col, sw);
+            line(c, x, y + s * 0.22f, x - s * 0.36f, y - s * 0.14f, col, sw);
+            line(c, x, y + s * 0.22f, x + s * 0.36f, y - s * 0.14f, col, sw);
+            line(c, x - s * 0.74f, y + s * 0.56f, x + s * 0.74f, y + s * 0.56f, col, sw);
+            dot(c, x - s * 0.28f, y + s * 0.26f, s * 0.08f, col);
+            dot(c, x + s * 0.28f, y + s * 0.26f, s * 0.08f, col);
+        } else if ("minus".equals(icon)) {
+            line(c, x - s * 0.58f, y, x + s * 0.58f, y, col, sw);
+        } else {
+            ring(c, x, y, s * 0.55f, col, sw);
+        }
+    }
+
+    private void drawRingCheck(Canvas c, float x, float y, float r) {
+        dot(c, x, y, r, C.al(C.MINT, 245));
+        Path p = ringPath; p.reset();
+        p.moveTo(x - r * 0.48f, y + r * 0.02f);
+        p.lineTo(x - r * 0.10f, y + r * 0.38f);
+        p.lineTo(x + r * 0.52f, y - r * 0.36f);
+        ringPaint.setStyle(Paint.Style.STROKE);
+        ringPaint.setColor(ink());
+        ringPaint.setStrokeWidth(Math.max(1.8f, r * 0.24f));
+        ringPaint.setStrokeJoin(Paint.Join.ROUND);
+        c.drawPath(p, ringPaint);
+    }
+
+    private void drawRingSector(Canvas c, RingItem it, float ac, float ah, int n, boolean root, long t) {
+        float cx = logoCx, cy = logoCy;
+        float r0 = RING_RIN + 3f, r1 = RING_ROUT - 3f;
+        boolean dim = it.disabled || it.noop;
+        boolean pr = !dim && it.key.equals(pressedKey);
+        boolean on = it.on && !dim;
+        int fill, stroke, textCol, valCol, subCol, iconCol;
+        float sw;
+        if (dim) {
+            fill = C.al(C.mix(C.PANEL, C.BG, 0.25f), 235);
+            stroke = C.al(C.LINE, 185);
+            textCol = C.al(C.DIM2, 205);
+            valCol = C.al(C.DIM2, 185);
+            subCol = C.al(C.DIM2, 150);
+            iconCol = C.al(C.DIM2, 190);
+            sw = 1.4f;
+        } else if (it.accent) {
+            fill = C.al(C.mix(C.PANEL2, C.HOT, 0.15f), 246);
+            stroke = pr ? C.lighten(C.HOT, 0.25f) : C.al(C.HOT, 232);
+            textCol = C.CREAM;
+            valCol = pr ? C.lighten(C.HOT, 0.22f) : C.HOT;
+            subCol = C.al(C.HOT, 205);
+            iconCol = valCol;
+            sw = pr ? 3.0f : 2.2f;
+        } else if (on && root) {
+            fill = C.al(C.mix(C.PANEL2, C.MINT, pr ? 0.52f : 0.36f), 246);
+            stroke = pr ? C.lighten(C.CREAM, 0.35f) : C.al(C.lighten(C.MINT, 0.12f), 240);
+            textCol = C.CREAM;
+            valCol = C.lighten(C.MINT, 0.26f);
+            subCol = C.al(C.CREAM, 190);
+            iconCol = C.lighten(C.MINT, 0.26f);
+            sw = pr ? 3.0f : 2.1f;
+        } else if (on) {
+            fill = C.al(C.lighten(C.MINT, 0.50f), 234);
+            stroke = pr ? C.lighten(C.CREAM, 0.3f) : C.lighten(C.MINT, 0.25f);
+            textCol = ink();
+            valCol = C.al(ink(), 220);
+            subCol = C.al(ink(), 175);
+            iconCol = ink();
+            sw = pr ? 3.2f : 2.6f;
+        } else if (pr) {
+            fill = C.al(C.lighten(C.PANEL2, 0.12f), 255);
+            stroke = C.lighten(C.MINT, 0.2f);
+            textCol = C.CREAM;
+            valCol = C.MINT;
+            subCol = C.al(C.CREAM, 190);
+            iconCol = C.MINT;
+            sw = 2.6f;
+        } else {
+            fill = C.al(C.lighten(C.PANEL2, 0.06f), 245);
+            stroke = C.al(C.LINE2, 230);
+            textCol = C.CREAM;
+            valCol = C.DIM;
+            subCol = C.al(C.DIM, 195);
+            iconCol = C.MINT;
+            sw = 1.8f;
+        }
+        ringSectorPath(ringPath, cx, cy, r0, r1, ac - ah, ac + ah);
+        if (!dim && (on || pr || it.accent)) {
+            ringPaint.setStyle(Paint.Style.STROKE);
+            ringPaint.setStrokeWidth(10f);
+            ringPaint.setColor(C.al(stroke, 46));
+            c.drawPath(ringPath, ringPaint);
+        }
+        ringPaint.setStyle(Paint.Style.FILL);
+        ringPaint.setColor(fill);
+        c.drawPath(ringPath, ringPaint);
+        ringPaint.setStyle(Paint.Style.STROKE);
+        ringPaint.setColor(stroke);
+        ringPaint.setStrokeWidth(sw);
+        c.drawPath(ringPath, ringPaint);
+
+        float d0 = (float) Math.toDegrees(ac - ah), dSweep = (float) Math.toDegrees(ah * 2f);
+        arc(c, cx, cy, r0 + 4.8f, d0 + 3.2f, Math.max(1f, dSweep - 6.4f), C.al(dim ? C.LINE : C.LINE2, 145), 1.15f);
+        float tSweep = Math.max(2f, dSweep * 0.42f);
+        float tStart = (float) Math.toDegrees(ac) - tSweep / 2f;
+        arc(c, cx, cy, r0 + 5.8f, tStart, tSweep, C.al(dim ? C.LINE : stroke, dim ? 130 : 210), 1.7f);
+        if (on && !it.accent) {
+            float onSweep = Math.max(2f, dSweep * 0.62f);
+            arc(c, cx, cy, r1 - 2.6f, (float) Math.toDegrees(ac) - onSweep / 2f, onSweep, C.al(stroke, 238), 2.8f);
+        }
+        if (pr) {
+            float prSweep = Math.max(2f, dSweep - 12f);
+            arc(c, cx, cy, r0 + 1.8f, d0 + 6f, prSweep, C.al(C.CREAM, 178), 1.9f);
+        }
+
+        if (it.noop) return;
+        // sector-local stack: icon, label, value, sub — stacked vertically on screen so side sectors stay readable
+        float rm = (r0 + r1) / 2f;
+        float px = cx + (float) Math.cos(ac) * rm, py = cy + (float) Math.sin(ac) * rm;
+        float maxW = Math.max(72f, 2f * rm * (float) Math.sin(Math.min(ah, 0.56f)) * 0.90f);
+        float iconDy, labelDy, valDy, subDy, labelSz, valSz, subSz, iconSz;
+        if (n <= 4) {
+            iconDy = -62f; labelDy = -21f; valDy = 13f; subDy = 42f;
+            labelSz = 25f; valSz = 14.5f; subSz = 11.6f; iconSz = 17f;
+        } else if (n <= 8) {
+            iconDy = -50f; labelDy = -20f; valDy = 2f; subDy = 24f;
+            labelSz = 21f; valSz = 13.8f; subSz = 10.7f; iconSz = 15.5f;
+        } else {
+            iconDy = -46f; labelDy = -18f; valDy = 3f; subDy = 23f;
+            labelSz = 17.6f; valSz = 12.2f; subSz = 9.7f; iconSz = 12.8f;
+        }
+        boolean hasVal = it.val != null && !it.val.isEmpty();
+        boolean hasSub = it.sub != null && !it.sub.isEmpty();
+        drawRingIcon(c, it.icon, px, py + iconDy, iconSz, iconCol, n <= 4 ? 2.6f : 2.3f);
+        textCShrink(c, it.label, px, py + labelDy + labelSz * 0.34f, labelSz, labelSz * 0.64f, textCol, Paint.Align.CENTER, true, maxW);
+        if (hasVal) {
+            textCShrink(c, it.val, px, py + valDy + valSz * 0.34f, valSz, valSz * 0.68f, valCol, Paint.Align.CENTER, true, maxW + 8f);
+        }
+        if (hasSub) {
+            textCShrink(c, it.sub, px, py + subDy + subSz * 0.34f, subSz, subSz * 0.70f, subCol, Paint.Align.CENTER, false, maxW + 10f);
+        }
+
+        // selected check badge (sub-menus only; the root has no check marks)
+        if (!root && on && !it.accent && !it.back && !it.disabled) {
+            float ba = ac + ah * 0.56f, br = r1 - (n <= 8 ? 24f : 21f);
+            float bx = cx + (float) Math.cos(ba) * br, by = cy + (float) Math.sin(ba) * br;
+            drawRingCheck(c, bx, by, n <= 8 ? 9.5f : 8.6f);
+        }
+        // text badge ("当前" / "未安装")
+        if (it.badge != null && !it.badge.isEmpty()) {
+            float bw = 38f + Math.max(0, it.badge.length() - 2) * 9f, bh = 18f;
+            float ba = ac + ah * 0.55f, br = r1 - (n <= 8 ? 24f : 21f);
+            float bx = cx + (float) Math.cos(ba) * br, by = cy + (float) Math.sin(ba) * br;
+            int bfill = dim ? C.al(C.PANEL, 240) : (on ? C.al(ink(), 215) : C.al(C.AMBER, 230));
+            int btxt = dim ? C.al(C.DIM, 230) : (on ? C.lighten(C.MINT, 0.55f) : C.BG);
+            rr(c, bx - bw / 2f, by - bh / 2f, bx + bw / 2f, by + bh / 2f, 9f, bfill);
+            textC(c, it.badge, bx, by + 4.2f, 10.8f, btxt, Paint.Align.CENTER, true);
+        }
+    }
+
+    private void drawRingChip(Canvas c, float cx, float y, String text, int color, float size, boolean strong) {
+        if (text == null || text.isEmpty()) return;
+        float tw = measureRaw(text, size, strong, true);
+        float w = Math.min(RING_ROUT * 1.5f, tw + 34f), h = 28f;
+        rr(c, cx - w / 2f, y - h / 2f, cx + w / 2f, y + h / 2f, 10f, C.al(C.BG, 214));
+        rrS(c, cx - w / 2f, y - h / 2f, cx + w / 2f, y + h / 2f, 10f, C.al(C.LINE2, 175), 1.3f);
+        textCShrink(c, text, cx, y + size * 0.36f, size, size * 0.74f, color, Paint.Align.CENTER, strong, w - 18f);
+    }
+
+    private void drawRingMenu(Canvas c, long t) {
+        if (!ringAllowed()) return;
+        long tm = now();
+        boolean closing = !ringOpen;
+        long at = closing ? ringCloseAt : ringAt;
+        long dur = closing ? RING_CLOSE_MS : RING_OPEN_MS;
+        if (closing && (at <= 0L || tm - at >= dur)) return;
+        float p = clamp01((tm - at) / (float) dur);
+        float k = closing ? 1f - easeOut(p) : easeOut(p);
+        if (k <= 0.002f) return;
+        RingModel m = ringModel();
+        float cx = logoCx, cy = logoCy;
+        c.save();
+        c.translate(cx, cy);
+        float sc = 0.92f + 0.08f * k;
+        c.scale(sc, sc);
+        c.translate(-cx, -cy);
+        boolean l = layer(c, k);
+        drawRingBackdrop(c, cx, cy);
+        drawRingBoard(c, cx, cy, t);
+        int n = m.items.size();
+        boolean root = ringView == RING_ROOT;
+        for (int i = 0; i < n; i++) {
+            float ac = ringAngle(i, n);
+            float ah = (float) (Math.PI / n) - ringGap(n);
+            drawRingSector(c, m.items.get(i), ac, ah, n, root, t);
+        }
+        // centre gap labels: top = product tag, bottom = current page / close hint (clear of the shield ring)
+        drawRingChip(c, cx, cy - 177f, "VERSE COPILOT · 语音播报", C.al(C.CREAM, 238), 12.2f, true);
+        if (root) {
+            drawRingChip(c, cx, cy + 177f, "点中心收回", C.al(C.DIM, 245), 12.5f, false);
+        } else {
+            drawRingChip(c, cx, cy + 177f, m.title + " · " + m.sub, C.al(C.CREAM, 238), 12.2f, true);
+        }
+        if (l) c.restore();
+        c.restore();
+    }
+
+    // ---- AI brain modal
+    private void openAiModal() {
+        aiOpen = true;
+        aiAt = now();
+        inputField = null;
+        if (preview && vPending.ai) {
+            aiDraftKey = vPending.aiKey == null ? "" : vPending.aiKey;
+            aiDraftBase = vPending.aiBase == null || vPending.aiBase.isEmpty() ? voice.aiBase : vPending.aiBase;
+            aiDraftModel = vPending.aiModel == null || vPending.aiModel.isEmpty() ? voice.aiModel : vPending.aiModel;
+        } else {
+            aiDraftKey = "";
+            aiDraftBase = voice.aiBase == null || voice.aiBase.isEmpty() ? "https://api.deepseek.com" : voice.aiBase;
+            aiDraftModel = voice.aiModel == null || voice.aiModel.isEmpty() ? "deepseek-flash" : voice.aiModel;
+        }
+        rebuildHits();
+        invalidate();
+    }
+
+    private void closeAiModal() {
+        if (inputField != null && inputField.startsWith("ai_")) inputField = null;
+        aiOpen = false;
+        rebuildHits();
+        invalidate();
+    }
+
+    private void commitAiModal(boolean test) {
+        String key = aiDraftKey == null ? "" : aiDraftKey.trim();
+        String base = aiDraftBase == null ? "" : aiDraftBase.trim();
+        String model = aiDraftModel == null ? "" : aiDraftModel.trim();
+        if (base.isEmpty()) base = "https://api.deepseek.com";
+        if (model.isEmpty()) model = "deepseek-flash";
+        boolean already = voice.aiConfigured || (preview && vPending.ai);
+        if (key.isEmpty() && !already) {
+            notify("请先填入 API Key", false);
+            return;
+        }
+        if (preview || !voiceLive()) {
+            if (!key.isEmpty()) {
+                vPending.ai = true;
+                vPending.aiKey = key;
+                vPending.aiHint = maskKey(key);
+            }
+            vPending.aiBase = base;
+            vPending.aiModel = model;
+            voice.aiBase = base;
+            voice.aiModel = model;
+            if (vPending.ai) {
+                voice.aiConfigured = true;
+                voice.aiHint = vPending.aiHint;
+            }
+            if (inputField != null && inputField.startsWith("ai_")) inputField = null;
+            aiOpen = false;
+            notify("AI 大脑设置已暂存 · 连接桥接后写入电脑", true);
+            rebuildHits();
+            invalidate();
+            if (listener != null) listener.onVoicePendingChanged();
+            return;
+        }
+        if (!key.isEmpty()) {
+            voice.aiConfigured = true;
+            voice.aiHint = maskKey(key);
+        }
+        voice.aiBase = base;
+        voice.aiModel = model;
+        if (inputField != null && inputField.startsWith("ai_")) inputField = null;
+        aiOpen = false;
+        notify(test ? "正在保存并测试 AI 大脑…" : "已保存 AI 大脑设置", true);
+        rebuildHits();
+        invalidate();
+        if (listener != null) listener.onVoiceAi(key, base, model, false, test);
+    }
+
+    private void clearAiBrain() {
+        if (preview || !voiceLive()) {
+            vPending.ai = false;
+            vPending.aiKey = "";
+            vPending.aiHint = "";
+            vPending.aiBase = "";
+            vPending.aiModel = "";
+            voice.aiConfigured = false;
+            voice.aiHint = "";
+            aiDraftKey = "";
+            if (inputField != null && inputField.startsWith("ai_")) inputField = null;
+            aiOpen = false;
+            notify("已断开 AI 大脑 · 基础播报不受影响", true);
+            rebuildHits();
+            invalidate();
+            if (listener != null) listener.onVoicePendingChanged();
+            return;
+        }
+        voice.aiConfigured = false;
+        voice.aiHint = "";
+        aiDraftKey = "";
+        if (inputField != null && inputField.startsWith("ai_")) inputField = null;
+        aiOpen = false;
+        notify("已断开 AI 大脑 · 基础播报不受影响", true);
+        rebuildHits();
+        invalidate();
+        if (listener != null) listener.onVoiceAi("", "", "", true, false);
+    }
+
+    private void drawAiButton(Canvas c, float[] r, String label, boolean primary, boolean danger, String key) {
+        boolean pr = key.equals(pressedKey);
+        int fill, stroke, col;
+        if (primary) {
+            fill = C.al(C.MINT, pr ? 105 : 62);
+            stroke = C.lighten(C.MINT, 0.22f);
+            col = C.CREAM;
+        } else if (danger) {
+            fill = pr ? C.al(C.RED, 70) : C.al(C.PANEL2, 225);
+            stroke = C.al(C.RED, 210);
+            col = C.al(C.CREAM, 235);
+        } else {
+            fill = pr ? C.al(C.PANEL2, 255) : C.al(C.PANEL2, 225);
+            stroke = C.al(C.LINE2, 235);
+            col = C.CREAM;
+        }
+        bevel(c, r[0], r[1], r[2], r[3], 11f, fill, stroke, pr ? 2.8f : 1.9f);
+        textCShrink(c, label, (r[0] + r[2]) / 2f, (r[1] + r[3]) / 2f + 6.5f, 17.5f, 11.5f, col, Paint.Align.CENTER, true, r[2] - r[0] - 16f);
+    }
+
+    private void drawAiField(Canvas c, float[] r, String label, String value, String placeholder, String fieldKey, boolean secret, long t) {
+        boolean editing = fieldKey.equals(inputField);
+        boolean p = ("aifield:" + fieldKey).equals(pressedKey) || editing;
+        bevel(c, r[0], r[1], r[2], r[3], 12f, p ? C.al(C.PANEL2, 255) : C.al(C.mix(C.PANEL2, C.BG, 0.25f), 240),
+                p ? C.lighten(C.MINT, 0.2f) : C.al(C.LINE2, 225), p ? 2.6f : 1.7f);
+        line(c, r[0] + 16f, r[1] + 1.2f, r[0] + 48f, r[1] + 1.2f, C.al(C.MINT, 215), 2.2f);
+        textC(c, label, r[0] + 16f, r[1] + 25f, 12.5f, C.al(C.DIM, 240), Paint.Align.LEFT, true);
+        String val = value == null ? "" : value;
+        boolean empty = val.isEmpty();
+        String shown;
+        if (secret && !editing) {
+            shown = empty ? placeholder : val;
+        } else {
+            shown = empty ? placeholder : val;
+        }
+        float maxW = r[2] - r[0] - 32f;
+        float sz = fitSize(shown, 19f, 11f, true, false, maxW);
+        textMShrink(c, shown, r[0] + 16f, r[1] + 53f, sz, 9.5f, empty ? C.al(C.DIM2, 235) : (secret && !editing ? C.al(C.MINT, 240) : C.al(C.CREAM, 245)),
+                Paint.Align.LEFT, true, maxW);
+        if (editing && ((t / 500) % 2 == 0)) {
+            float cx = r[0] + 16f + Math.min(maxW, measureRaw(shown, sz, true, false)) + 4f;
+            line(c, cx, r[1] + 34f, cx, r[1] + 58f, C.CREAM, 2.4f);
+        }
+    }
+
+    private void drawAiModal(Canvas c, long t) {
+        rr(c, 0f, 0f, W, DH, 0f, C.al(C.BG, 196));
+        float l = aiPanelR[0], tp = aiPanelR[1], r = aiPanelR[2], b = aiPanelR[3];
+        bevel(c, l, tp, r, b, 20f, C.al(C.PANEL, 252), C.al(C.LINE2, 235), 2f);
+        brackets(c, l + 12f, tp + 12f, r - 12f, b - 12f, 20f, C.al(C.MINT, 170), 1.6f);
+        line(c, l + 28f, tp + 1.2f, l + 84f, tp + 1.2f, C.al(C.MINT, 225), 3f);
+
+        textC(c, "AI 大脑接入", l + 30f, tp + 54f, 28f, C.CREAM, Paint.Align.LEFT, true);
+        textM(c, "VERSE COPILOT  ·  AI 音色与播报增强", l + 32f, tp + 78f, 11.5f, C.al(C.MINT, 225), Paint.Align.LEFT, false);
+
+        boolean on = voice.aiConfigured || (preview && vPending.ai);
+        String pill = on ? (preview && vPending.ai ? "待同步" : "已接入") : "未接入";
+        int pcol = on ? C.MINT : C.RED;
+        float pw = 74f, ph = 28f, px = r - 28f - pw, py = tp + 28f;
+        rr(c, px, py, px + pw, py + ph, 14f, C.al(pcol, on ? 42 : 34));
+        rrS(c, px, py, px + pw, py + ph, 14f, C.al(pcol, 230), 1.6f);
+        textC(c, pill, px + pw / 2f, py + 19f, 13f, on ? C.lighten(C.MINT, 0.28f) : C.RED, Paint.Align.CENTER, true);
+
+        textCShrink(c, "可选增强：AI 大脑负责副驾驶对话、音色语气与播报风格。不接入也能正常使用", l + 30f, tp + 108f, 13.2f, 10f,
+                C.al(C.CREAM, 228), Paint.Align.LEFT, false, r - l - 60f);
+        textCShrink(c, "音色、音量、14 项告警播报与试听；接入后 API Key 只保存在电脑端桥接配置。", l + 30f, tp + 128f, 13.2f, 10f,
+                C.al(C.CREAM, 228), Paint.Align.LEFT, false, r - l - 60f);
+
+        String keyHint = preview && vPending.ai ? Lang.t(" · 草稿已暂存") : (on && !voice.aiHint.isEmpty() ? Lang.t(" · 当前 ") + voice.aiHint : Lang.t(" · 留空将继续无 AI 使用"));
+        String kLabel = "API Key" + keyHint;
+        drawAiField(c, aiFieldR[0], kLabel, aiDraftKey, on && !aiDraftKey.isEmpty() ? aiDraftKey : "sk-...", "ai_key", true, t);
+        drawAiField(c, aiFieldR[1], "接口地址", aiDraftBase, "https://api.deepseek.com", "ai_base", false, t);
+        drawAiField(c, aiFieldR[2], "模型", aiDraftModel, "deepseek-flash", "ai_model", false, t);
+
+        // note box
+        float nx0 = l + 28f, nx1 = r - 28f, ny0 = aiNoteR[1], ny1 = aiNoteR[3];
+        rr(c, nx0, ny0, nx1, ny1, 9f, C.al(C.PANEL2, 105));
+        line(c, nx0 + 1.6f, ny0 + 8f, nx0 + 1.6f, ny1 - 8f, C.al(C.MINT, 200), 2.4f);
+        String note = preview
+                ? "当前为预览/未连接桥接：Key 只保留在本次会话，连接桥接后写入电脑端配置；不接入也能正常播报。"
+                : "Key 仅保存在电脑端桥接配置中，手机不回显明文；不接入也能正常播报与试听。";
+        textMShrink(c, note, nx0 + 16f, ny0 + 23f, 11.6f, 8.6f, C.al(C.DIM, 240), Paint.Align.LEFT, false, nx1 - nx0 - 30f);
+        textMShrink(c, preview ? "保存后点中心收回，点一下「一键桥接」即可把这些设置写入电脑。" : "保存后立即生效；「保存并测试」会清空旧 Key 缓存并检查连接。",
+                nx0 + 16f, ny0 + 43f, 11.6f, 8.6f, C.al(C.DIM, 240), Paint.Align.LEFT, false, nx1 - nx0 - 30f);
+
+        drawAiButton(c, aiClearR, "断开 AI", false, true, "ai:clear");
+        drawAiButton(c, aiCancelR, "取消", false, false, "ai:cancel");
+        drawAiButton(c, aiSaveR, "仅保存", false, false, "ai:save");
+        drawAiButton(c, aiSaveTestR, "保存并测试", true, false, "ai:save_test");
+    }
+
+    private void fireRing(String key) {
+        if (key == null) return;
+        long t = now();
+        if ("__ring:noop".equals(key)) return;
+        haptic(10);
+        if ("__ring:back".equals(key)) {
+            ringView = RING_ROOT;
+            ringPage = 0;
+            ringAt = t;
+            rebuildHits();
+            invalidate();
+            return;
+        }
+        if ("__ring:master".equals(key)) {
+            applyVoiceSetting("mute", voice.mute ? "0" : "1");
+            return;
+        }
+        if (key.startsWith("__ring:go:")) {
+            String v = key.substring("__ring:go:".length());
+            if ("voice".equals(v)) ringView = RING_VOICE;
+            else if ("alerts".equals(v)) { ringView = RING_ALERTS; ringPage = 0; }
+            else if ("volume".equals(v)) ringView = RING_VOLUME;
+            else if ("preset".equals(v)) ringView = RING_PRESET;
+            else if ("status".equals(v)) ringView = RING_STATUS;
+            ringAt = t;
+            rebuildHits();
+            invalidate();
+            return;
+        }
+        if ("__ring:test".equals(key)) {
+            if (voiceLive()) {
+                notify("正在电脑端试听当前音色…", true);
+                if (listener != null) listener.onVoiceTest("");
+            } else {
+                notify("预览模式 · 连接桥接后由电脑端试听当前音色", true);
+            }
+            invalidate();
+            return;
+        }
+        if ("__ring:ai".equals(key)) {
+            openAiModal();
+            return;
+        }
+        if ("__ring:restart".equals(key)) {
+            if (preview) { notify("预览模式无法重连语音引擎", false); return; }
+            notify("正在重连语音引擎…", true);
+            if (listener != null) listener.onVoiceRestart();
+            return;
+        }
+        if ("__ring:lang".equals(key)) {
+            String next = "en".equals(voice.language) ? "zh" : "en";
+            applyVoiceSetting("language", next);
+            return;
+        }
+        if ("__ring:autoland".equals(key)) {
+            if (!voiceLive()) { notify("辅助降落需连接电脑端语音引擎", false); return; }
+            if (listener != null) listener.onVoiceAutoland(!voice.autoLandingActive);
+            return;
+        }
+        if (key.startsWith("__ring:voice:")) {
+            String id = key.substring("__ring:voice:".length());
+            VoiceState.Option vo = voice.findVoice(id);
+            if (vo == null) return;
+            if (!vo.available) { notify(Lang.t("离线语音包未安装 · ") + vo.label + Lang.t(" · 可先用在线音色或系统离线"), false); return; }
+            if (id.equals(voice.voiceId)) { notify(Lang.t("当前已是 · ") + vo.label, true); return; }
+            applyVoiceSetting("voice_id", id);
+            return;
+        }
+        if (key.startsWith("__ring:alert:")) {
+            String k = key.substring("__ring:alert:".length());
+            boolean cur = Boolean.TRUE.equals(voice.alerts.get(k));
+            applyVoiceAlert(k, !cur);
+            return;
+        }
+        if (key.startsWith("__ring:alertpage:")) {
+            int n = parseIntSafe(key.substring("__ring:alertpage:".length()), 0);
+            ringPage = clampInt(n, 0, ringAlertPages() - 1);
+            ringAt = t;
+            rebuildHits();
+            invalidate();
+            return;
+        }
+        if (key.startsWith("__ring:volstep:")) {
+            String d = key.substring("__ring:volstep:".length());
+            int nv = clampInt(voice.volume + ("+10".equals(d) ? 10 : -10), 0, 100);
+            applyVoiceSetting("volume", String.valueOf(nv));
+            return;
+        }
+        if (key.startsWith("__ring:vol:set:")) {
+            int n = clampInt(parseIntSafe(key.substring("__ring:vol:set:".length()), voice.volume), 0, 100);
+            applyVoiceSetting("volume", String.valueOf(n));
+            return;
+        }
+        if (key.startsWith("__ring:preset:")) {
+            String id = key.substring("__ring:preset:".length());
+            if (id.equals(voice.preset)) { notify(Lang.t("当前已是「") + voice.presetLabel + Lang.t("」预设"), true); return; }
+            applyVoicePreset(id);
+            return;
+        }
+        if (key.startsWith("__ring:info:")) {
+            return;     // status read-outs: informational only
+        }
+        invalidate();
+    }
+
     private void rebuildHits() {
         hits.clear();
         topHits.clear();
+        if (ringOpen && !aiOpen && (updateOpen || overlay || notifSettings || langOpen || themeOpen || settingsOpen || custOpen)) {
+            closeRing(false);
+        }
 
         if (updateOpen) {
             hits.add(new Hit(K_UPDATE_YES, updateYesR[0], updateYesR[1], updateYesR[2], updateYesR[3]));
@@ -2498,11 +4706,30 @@ public class CockpitView extends View {
             hits.add(new Hit(K_APPLY, ovApplyR[0], ovApplyR[1], ovApplyR[2], ovApplyR[3]));
             return;
         }
-        if (notifSettings) {
-            hits.add(new Hit(K_SET_CLOSE, setCloseR[0], setCloseR[1], setCloseR[2], setCloseR[3]));
-            for (int i = 0; i < Notif.TYPES.length; i++) {
-                float[] r = settingRowRect(i);
-                hits.add(new Hit("ntog:" + Notif.TYPES[i].id, r[0], r[1], r[2], r[3]));
+        if (settingsOpen) {
+            hits.add(new Hit("__setexit", setExitR[0], setExitR[1], setExitR[2], setExitR[3]));
+            for (int i = 0; i < 4; i++) hits.add(new Hit("__settab:" + i, setTabR[i][0], setTabR[i][1], setTabR[i][2], setTabR[i][3]));
+            if (settingsTab == 0) {
+                for (int i = 0; i < langBtnR.size(); i++) {
+                    float[] r = langBtnR.get(i);
+                    hits.add(new Hit("lang:" + langBtnId.get(i), r[0], r[1], r[2], r[3]));
+                }
+            } else if (settingsTab == 1) {
+                for (int i = 0; i < themeBtnR.size(); i++) {
+                    float[] r = themeBtnR.get(i);
+                    hits.add(new Hit("theme:" + themeBtnKey.get(i), r[0], r[1], r[2], r[3]));
+                }
+                hits.add(new Hit(K_THEME_FOLLOW, themeFollowR[0], themeFollowR[1], themeFollowR[2], themeFollowR[3]));
+            } else if (settingsTab == 2) {
+                for (int i = 0; i < 5; i++) hits.add(new Hit("__setsnd:" + i, soundOptR[i][0], soundOptR[i][1], soundOptR[i][2], soundOptR[i][3]));
+                hits.add(new Hit("__sethap", hapticToggleR[0], hapticToggleR[1], hapticToggleR[2], hapticToggleR[3]));
+                
+                hits.add(new Hit("__setsysvib", sysVibR[0], sysVibR[1], sysVibR[2], sysVibR[3]));
+            } else {
+                float dy = -settingsScroll;
+                hits.add(new Hit(K_CHECK_UPDATE, setUpdateR[0], setUpdateR[1] + dy, setUpdateR[2], setUpdateR[3] + dy));
+                hits.add(new Hit("__setsupport", setSupportR[0], setSupportR[1] + dy, setSupportR[2], setSupportR[3] + dy));
+                hits.add(new Hit("__setkofi", setKofiR[0], setKofiR[1] + dy, setKofiR[2], setKofiR[3] + dy));
             }
             return;
         }
@@ -2524,24 +4751,23 @@ public class CockpitView extends View {
             hits.add(new Hit(K_THEME_FOLLOW, themeFollowR[0], themeFollowR[1], themeFollowR[2], themeFollowR[3]));
             return;
         }
+        if (aiOpen) {
+            for (int i = 0; i < 3; i++) {
+                float[] r = aiFieldR[i];
+                hits.add(new Hit("aifield:" + new String[]{"ai_key", "ai_base", "ai_model"}[i], r[0], r[1], r[2], r[3]));
+            }
+            hits.add(new Hit("ai:clear", aiClearR[0], aiClearR[1], aiClearR[2], aiClearR[3]));
+            hits.add(new Hit("ai:cancel", aiCancelR[0], aiCancelR[1], aiCancelR[2], aiCancelR[3]));
+            hits.add(new Hit("ai:save", aiSaveR[0], aiSaveR[1], aiSaveR[2], aiSaveR[3]));
+            hits.add(new Hit("ai:save_test", aiSaveTestR[0], aiSaveTestR[1], aiSaveTestR[2], aiSaveTestR[3]));
+            return;
+        }
         if (custOpen) return;      // the customiser handles its own touches (see onCustTouch)
 
         hits.add(new Hit(K_SETTINGS, statusR[0], statusR[1], statusR[2], statusR[3]));
-        hits.add(new Hit(K_LANG, langR[0], langR[1], langR[2], langR[3]));
-        hits.add(new Hit(K_THEME, themeR[0], themeR[1], themeR[2], themeR[3]));
+        hits.add(new Hit("__setopen", langR[0], langR[1], langR[2], langR[3]));
         hits.add(new Hit(K_LINK, teleR[0], teleR[1], teleR[2], teleR[3]));
-        hits.add(new Hit(K_NOTIF, notifR[0], notifR[1], notifR[2], notifR[3]));
-        if (notifExpand && !notifs.isEmpty()) {
-            // the whole expanded stack toggles back; the red cross on a card deletes just that item.
-            // These live in topHits so they win over the page buttons underneath the stack.
-            float[] lr = notifListRect();
-            topHits.add(new Hit(K_NOTIF, lr[0], lr[1], lr[2], lr[3]));
-            int shown = notifShown();
-            for (int d = 0; d < shown; d++) {
-                float[] r = notifCardRect(d);
-                topHits.add(new Hit("ndel:" + notifIndex(d), r[2] - 96f, r[1], r[2], r[3]));
-            }
-        }
+        // StarBoxVM: 星动栏 is a pure display — no tap / long-press hit box
 
         int mode = shownMode;
         if (mode == MODE_WAIT) {
@@ -2549,6 +4775,13 @@ public class CockpitView extends View {
             boolean liveNow = snap != null && "live".equals(snap.bridgeStatus);
             if (!liveNow && !preview) {
                 hits.add(new Hit(K_PREVIEW, previewBtnR[0], previewBtnR[1], previewBtnR[2], previewBtnR[3]));
+            }
+            // 17.0.0 final: the WAITING / DISCONNECTED centre radar is also a voice-ring trigger,
+            // identical to 玩家模式 / 载具模式 — register the centre circle + open ring sector hits.
+            appendRingHits();
+            if (ringOpen) {
+                RingModel rm = ringModel();
+                if (rm.items.isEmpty()) closeRing(false);
             }
             return;
         }
@@ -2564,6 +4797,13 @@ public class CockpitView extends View {
                 float[] r = playerBtnR[i];
                 hits.add(new Hit(b.id, r[0], r[1], r[2], r[3]));
             }
+            if (ringOpen) {
+                RingModel rm = ringModel();
+                appendRingHits();
+                if (rm.items.isEmpty()) closeRing(false);
+            } else {
+                appendRingHits();
+            }
             return;
         }
 
@@ -2572,7 +4812,7 @@ public class CockpitView extends View {
         hits.add(new Hit(K_MODE, modeR[0], modeR[1], modeR[2], modeR[3]));
         // the start button is drawn whenever main power is off, even before a power block arrives:
         // it must stay tappable in that state too
-        if (snap != null && !snap.powerOn()) {
+        if (bottomShowsStart(snap)) {
             hits.add(new Hit(K_START, speedoR[0], speedoR[1], speedoR[2], speedoR[3]));
         }
         hits.add(new Hit(atc.id, atcR[0], atcR[1], atcR[2], atcR[3]));
@@ -2581,6 +4821,7 @@ public class CockpitView extends View {
                 hits.add(new Hit(turret[i].id, turretR[i][0], turretR[i][1], turretR[i][2], turretR[i][3]));
             }
         }
+        appendRingHits();
     }
 
     // ---- notification stack: collapsed = the newest card fills the bar and covers the older ones,
@@ -2655,9 +4896,29 @@ public class CockpitView extends View {
         C.ORANGE = p[14]; C.RED = p[15]; C.LIME = p[16]; C.YELLOW = p[17]; C.HOT = p[18];
     }
 
+    /** 17.0.0 final: 非驾驶状态 covers the player screen, the waiting / disconnected pages and every
+     *  settings overlay. The colour dropped on the right tile in 配色 sets this theme; a plain tap
+     *  on a colour tile only changes the driving (vehicle-mode) theme. */
+    private boolean nonDriveContext() {
+        if (settingsOpen) return true;
+        if (preview) return previewMode == MODE_PLAYER;
+        if (shownMode == MODE_PLAYER) return true;
+        if (shownMode == MODE_WAIT) {
+            if (snap != null && snap.hasVehicle && boardActive(now())) return false;   // 登机动画 keeps the ship colours
+            return true;
+        }
+        return false;
+    }
+
     private void applyTheme(String maker, String cls, boolean player) {
-        // manual choice wins over the lookups; otherwise follow the vehicle (or the on-foot palette)
-        String key = !followGameTheme ? themeChoice : (player ? "PLAYER" : Theme.detect(maker, cls));
+        // manual choice wins over the lookups; otherwise follow the vehicle (or the non-driving palette).
+        boolean nd = nonDriveContext() || (preview && previewMode == MODE_PLAYER);
+        String key;
+        if (nd) {
+            key = (playerThemeKey != null && !playerThemeKey.isEmpty() && Theme.has(playerThemeKey)) ? playerThemeKey : "PLAYER";
+        } else {
+            key = !followGameTheme ? themeChoice : Theme.detect(maker, cls);
+        }
         if (key.equals(Theme.current)) return;     // same brand: never stomp a running cross-fade
         // The very first theme of a session — and any change while the entry animation is still on
         // screen — is applied instantly: the app must open straight into the chosen / ship's colours
@@ -2676,6 +4937,7 @@ public class CockpitView extends View {
         palFrom = from;
         palTo = grabPalette();
         palStart = now();
+        paletteSweepAt = palStart + 480L;      // StarBoxVM: one light band wipes across once the new palette lands
     }
 
     private void tickPalette(long t) {
@@ -2833,10 +5095,19 @@ public class CockpitView extends View {
     protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
         long t = now();
+        tickBoardClock(t);                   // 2.5 s boarding clock: 100% hand-over happens on time
+        tickStarLanding(t);                  // landing card returns to default 3 s after touchdown
+        tickThemeLongPress(t);               // 配色页长按色块计时（由逐帧动画驱动）
+        // StarBoxVM: every new press starts its ripple on this very frame — the ripple is decoration only
+        if (pressedKey != null && !pressedKey.equals(lastPressedKey)) pressAt = t;
+        lastPressedKey = pressedKey;
         long intro = introElapsed();
         Snapshot s = snap;
         settleMode(mode(s), false);          // a mode change only lands once it has proved stable
         int mode = shownMode;
+        // keep the palette in step with the scene that is actually on screen (player / waiting /
+        // disconnected / settings → 非驾驶状态 theme, ship & ground → driving theme)
+        applyTheme(s == null ? null : s.shipMaker, s == null ? null : s.shipClass, mode == MODE_PLAYER);
         tickPalette(t);
         updateBgShader();
         canvas.save();
@@ -2848,7 +5119,7 @@ public class CockpitView extends View {
         bgp.reset(); bgp.setColor(C.al(C.LINE, 26)); bgp.setStrokeWidth(1f);
         for (float gx = 0; gx <= W; gx += 90f) canvas.drawLine(gx, 0, gx, DH, bgp);
         for (float gy = 0; gy <= DH; gy += 90f) canvas.drawLine(0, gy, W, gy, bgp);
-        drawBackdrop(canvas);
+        drawBackdrop(canvas, t);
 
         // overall alert (ship collision/shield/hull; on-foot health/recovery): only starts once the
         // entry animation has fully revealed the cockpit, and fades in/out quickly (170 ms)
@@ -2918,6 +5189,7 @@ public class CockpitView extends View {
                 if (aC > 0.001f) {
                     boolean l = layer(canvas, aC);
                     drawPagePart(canvas, s, t, mode, page, ppage, turretOpen, panelL, panelR, emoteBtns);
+                    if (mode == MODE_SHIP) drawShipTitle(canvas, s, t);
                     if (mode == MODE_PLAYER) drawPlayerInfo(canvas, s, t);
                     if (l) canvas.restore();
                 }
@@ -2931,36 +5203,57 @@ public class CockpitView extends View {
             // the notification bar is part of the last reveal beat, just like the side panels
             if (aC > 0.001f) {
                 boolean l = layer(canvas, aC);
-                drawNotifBar(canvas, t);
+                drawStarBar(canvas, t);
                 drawPreviewTip(canvas);
                 if (l) canvas.restore();
             }
         } else {
             // steady state — page / mode switches cross-fade over an untouched background:
-            // the outgoing scene fades out while the incoming one fades in (never through black)
+            // the outgoing scene fades out while the incoming one fades in (never through black).
+            // StarBoxVM: eases are smootherstep, page turns also slide a short distance in the turn
+            // direction (28 dp, 190 ms) and mode switches get a soft scale pop — short enough that a
+            // quick double-tap never feels held back.
             float fade = clamp01((t - transAt) / (float) XFADE_MS);
+            float ke = Fx.smooth(fade);
             boolean xf = hasPrev && fade < 0.999f;
             if (xf && prevMode != mode) {
-                drawFullScene(canvas, s, t, prevMode, prevPage, prevPpage, prevTurret, prevPL, prevPR, prevEmotes, 1f - fade);
-                drawFullScene(canvas, s, t, mode, page, ppage, turretOpen, panelL, panelR, emoteBtns, fade);
+                float cx = W / 2f, cy = DH / 2f;
+                float so = 1f + 0.035f * ke;
+                canvas.save(); canvas.translate(cx, cy); canvas.scale(so, so); canvas.translate(-cx, -cy);
+                drawFullScene(canvas, s, t, prevMode, prevPage, prevPpage, prevTurret, prevPL, prevPR, prevEmotes, 1f - ke);
+                canvas.restore();
+                float si = 0.965f + 0.035f * ke;
+                canvas.save(); canvas.translate(cx, cy); canvas.scale(si, si); canvas.translate(-cx, -cy);
+                drawFullScene(canvas, s, t, mode, page, ppage, turretOpen, panelL, panelR, emoteBtns, ke);
+                canvas.restore();
             } else {
                 if (xf) {
-                    boolean l = layer(canvas, 1f - fade);
+                    // old page slides out against the turn direction, new one slides in from ahead
+                    float slide = 30f;
+                    canvas.save();
+                    canvas.translate(-pageDir * slide * ke, 0f);
+                    boolean l = layer(canvas, 1f - ke);
                     drawPagePart(canvas, s, t, prevMode, prevPage, prevPpage, prevTurret, prevPL, prevPR, prevEmotes);
                     if (l) canvas.restore();
-                }
-                if (xf) {
-                    boolean l = layer(canvas, fade);
+                    canvas.restore();
+                    canvas.save();
+                    canvas.translate(pageDir * slide * (1f - ke), 0f);
+                    boolean l2 = layer(canvas, ke);
                     drawPagePart(canvas, s, t, mode, page, ppage, turretOpen, panelL, panelR, emoteBtns);
-                    if (l) canvas.restore();
+                    if (l2) canvas.restore();
+                    canvas.restore();
                 } else {
                     drawPagePart(canvas, s, t, mode, page, ppage, turretOpen, panelL, panelR, emoteBtns);
                 }
                 drawChrome(canvas, s, t, mode, page, ppage);
             }
-            drawNotifBar(canvas, t);
+            drawStarBar(canvas, t);
             drawPreviewTip(canvas);
         }
+        // StarBoxVM: one-shot light band when the ship / theme changes palette (drawn under the UI layers)
+        drawThemeSweep(canvas, t);
+        if (intro >= SPLASH_MS + REVEAL_MS) drawRingMenu(canvas, t);
+        else closeRing(false);
         // UI wash: shifts every button / panel / label slightly toward the alert colour as it breathes
         if (alertPrev != ALERT_NONE && alertPrevAlpha > 0.004f) {
             boolean l = layer(canvas, alertPrevAlpha);
@@ -2973,12 +5266,7 @@ public class CockpitView extends View {
             if (l) canvas.restore();
         }
 
-        if (notifSettings) {
-            float a = clamp01((t - setAt) / (float) XFADE_MS);
-            boolean l = layer(canvas, a);
-            drawNotifSettings(canvas, t);
-            if (l) canvas.restore();
-        }
+        // StarBoxVM: notification settings page removed with the notification centre
         if (overlay) {
             float a = clamp01((t - ovAt) / (float) XFADE_MS);
             boolean l = layer(canvas, a);
@@ -2995,6 +5283,18 @@ public class CockpitView extends View {
             float a = clamp01((t - themeAt) / (float) XFADE_MS);
             boolean l = layer(canvas, a);
             drawThemePanel(canvas, t);
+            if (l) canvas.restore();
+        }
+        if (settingsOpen) {
+            float a = clamp01((t - settingsAt) / (float) XFADE_MS);
+            boolean l = layer(canvas, a);
+            drawSettingsPanel(canvas, t);
+            if (l) canvas.restore();
+        }
+        if (aiOpen) {
+            float a = clamp01((t - aiAt) / (float) XFADE_MS);
+            boolean l = layer(canvas, a);
+            drawAiModal(canvas, t);
             if (l) canvas.restore();
         }
         // over the health box the box itself shows the emote name, so the floating ghost would only cover it
@@ -3017,16 +5317,70 @@ public class CockpitView extends View {
             drawAlertBand(canvas, t, curAlert);
             if (l) canvas.restore();
         }
+        // StarBoxVM: boarding title card sits above the whole cockpit; any tap skips it
+        if (boardAt > 0L) drawBoarding(canvas, t);
+        // essential notices / failures stay on the very top layer
+        drawStarFail(canvas, t, notifR[0], notifR[3], notifR[2]);
         canvas.restore();
         postInvalidateOnAnimation();
     }
 
     // ---- scene composition -------------------------------------------------
     private void drawEmblemFor(Canvas c, Snapshot s, long t, int md) {
-        // the waiting / link-lost screen is plain text only: no radar circle, no animation.
-        // both cockpit modes (ship / on-foot) share the same animated centre emblem.
-        if (md == MODE_WAIT) return;
+        // 17.0.0 final: 等待中 / 连接断开 share the same animated circular radar as the cockpit modes;
+        // behind it a giant WAITING / DISCONNECTED marquee fills the band from just below the
+        // star bar to the bottom edge and drifts slowly from left to right.
+        if (md == MODE_WAIT) {
+            boolean live = s != null && "live".equals(s.bridgeStatus);
+            drawGiantMarquee(c, live ? "WAITING" : "DISCONNECTED", t, live ? C.MINT : C.RED);
+        }
         drawEmblem(c, logoCx, logoCy, logoSize, t, 1f, s, md, false);
+    }
+
+    /** Shared slow breathing for the giant background words (8.4 s cycle, dark, no glow). */
+    private static final long GIANT_BREATH_MS = 8400L;
+
+    /**
+     * Giant background marquee used by WAITING, DISCONNECTED and the boarding card: the visible
+     * glyph bounds fill the band [below star bar, bottom edge], repeated with a generous gap and
+     * scrolling slowly left→right. Colour stays dark (alpha 10..26) and breathes slowly in unison.
+     */
+    private void drawGiantMarquee(Canvas c, String word, long t, int rgb) {
+        if (word == null || word.isEmpty()) return;
+        float bandTop = notifR[3] + 8f;
+        float bandBottom = DH - 8f;
+        float bandH = Math.max(48f, bandBottom - bandTop);
+        // Measure the exact uppercase glyph box of the condensed bold face so the visible letters —
+        // not just the em box — sit flush under the star bar and at the bottom edge.
+        Paint p = tp;
+        p.reset(); p.setAntiAlias(true); p.setTypeface(condBold); p.setTextSize(100f);
+        Rect rb = new Rect();
+        p.getTextBounds(word, 0, word.length(), rb);
+        float gh = Math.max(1f, rb.bottom - rb.top);
+        // 17.0.0 acceptance: the giant word was 20% too large — keep 80% of the band height and
+        // centre the glyph box vertically inside the band (still spanning star-bar-bottom → bottom).
+        float glyphH = bandH * 0.80f;
+        float factor = glyphH / gh;
+        float size = 100f * factor;
+        // 17.0.0 r6: the marquee axis is always the centre-circle dot (logoCy / W/2), whatever the
+        // viewport size or aspect ratio, on waiting, disconnected and every boarding backdrop.
+        float centerY = logoCy;
+        float baselineY = centerY - (rb.top + rb.bottom) * 0.5f * factor;
+        float tw = measureRaw(word, size, true, true);
+        if (tw <= 1f) return;
+        float gap = size * 0.62f, unit = tw + gap;
+        float speed = W * 0.020f;                         // slightly quicker ticker: 20% of width/s
+        // Double precision on the absolute epoch timestamp: float(t * speed) froze the marquee
+        // (float only has ~7 digits, t is ~1.7e12 ms). Modulate the phase in double before casting.
+        double offD = ((double) t * (double) speed / 1000.0) % (double) unit;
+        if (offD < 0.0) offD += (double) unit;
+        float off = (float) offD;
+        float breath = Fx.wave(t, GIANT_BREATH_MS, 0f);   // unified slow breathing
+        int alpha = 10 + (int) (16f * breath);           // stays dark, same range on every page
+        int color = C.al(rgb, alpha);
+        for (float x0 = W * 0.5f - tw * 0.5f - unit + off; x0 < W + tw; x0 += unit) {
+            textC(c, word, x0, baselineY, size, color, Paint.Align.LEFT, true);
+        }
     }
 
     /** Page-independent body: waiting screen, ship bottom row or the on-foot vitals. */
@@ -3051,6 +5405,7 @@ public class CockpitView extends View {
     /** Page-independent chrome: emblem, body, top band and the page arrows. */
     private void drawChrome(Canvas c, Snapshot s, long t, int md, int pg, int pp) {
         drawEmblemFor(c, s, t, md);
+        if (md == MODE_SHIP) drawShipTitle(c, s, t);      // never slides on page turns
         if (md == MODE_PLAYER) drawPlayerInfo(c, s, t);   // page-independent: never fades on page turns
         drawBody(c, s, t, md);
         drawTopBand(c, s, t);
@@ -3067,7 +5422,33 @@ public class CockpitView extends View {
     }
 
     /** Symmetric line ornament (in-game MFD style) drawn over the backdrop; tinted by the theme. */
-    private void drawBackdrop(Canvas c) {
+    /**
+     * Theme-change wipe (StarBoxVM): a single soft diagonal light band crosses the screen once in
+     * ~620 ms right after a new manufacturer palette finishes fading in. Purely decorative — the
+     * palette itself still cross-fades over 700 ms as before, so nothing is delayed by this.
+     */
+    private void drawThemeSweep(Canvas c, long t) {
+        if (paletteSweepAt <= 0L) return;
+        float p = (t - paletteSweepAt) / 620f;
+        if (p <= 0f || p >= 1f) { if (p >= 1f) paletteSweepAt = 0L; return; }
+        float e = Fx.smooth(p);
+        float cx = Fx.mix(-W * 0.15f, W * 1.15f, e);
+        float band = W * 0.085f, skew = DH * 0.42f;
+        int a = (int) (30 * Math.sin(Math.PI * p));
+        if (a <= 1) return;
+        for (int k = -2; k <= 2; k++) {
+            float off = k * band * 0.62f;
+            float fall = 1f - Math.abs(k) / 3f;
+            Path q = path; q.reset();
+            q.moveTo(cx + off + skew, 0f); q.lineTo(cx + off + skew + band, 0f);
+            q.lineTo(cx + off + band, DH); q.lineTo(cx + off, DH); q.close();
+            fp.reset(); fp.setAntiAlias(true); fp.setStyle(Paint.Style.FILL);
+            fp.setColor(C.al(C.mix(C.MINT, C.CREAM, 0.55f), (int) (a * fall)));
+            c.drawPath(q, fp);
+        }
+    }
+
+    private void drawBackdrop(Canvas c, long t) {
         int col = C.al(C.LINE2, 52);
         int col2 = C.al(C.MINT, 30);
         float cx = W / 2f, cy = DH * 0.5f;
@@ -3102,6 +5483,30 @@ public class CockpitView extends View {
         // short centre ticks
         line(c, cx - 26f, cy, cx + 26f, cy, col2, 1.4f);
         line(c, cx, cy - 26f, cx, cy + 26f, col2, 1.4f);
+
+        // ---- StarBoxVM ambient motion (slow, low-contrast, behind every control) ----
+        // 1) a radar horizon line drifting top → bottom with a fading wake
+        float scanY = (float) ((t % 8400L) / 8400.0) * DH;
+        for (int k = 0; k < 5; k++) {
+            float yy = scanY - k * 4f;
+            if (yy < 0f || yy > DH) continue;
+            int a = (k == 0 ? 30 : 22 - k * 5);
+            line(c, W * 0.13f, yy, W * 0.87f, yy, C.al(C.MINT, a), 1.4f);
+        }
+        dot(c, W * 0.5f, scanY, 2.2f, C.al(C.MINT, 60));
+        // 2) data pulses climbing the two side ornaments
+        for (int sd = -1; sd <= 1; sd += 2) {
+            float ax = sd < 0 ? x0 : W - x0;
+            float ph = (float) ((t % 4200L) / 4200.0);
+            float yy = Fx.mix(yb, yt, ph);
+            rr(c, ax - 2.5f, yy - 20f, ax + 2.5f, yy + 20f, 2.5f, C.al(C.MINT, 70));
+            float yy2 = Fx.mix(yb, yt, (ph + 0.5f) % 1f);
+            rr(c, ax - 2f, yy2 - 9f, ax + 2f, yy2 + 9f, 2f, C.al(C.MINT, 38));
+        }
+        // 3) corner tick glints breathing out of phase
+        float g1 = Fx.wave(t, 3400f, 0f), g2 = Fx.wave(t, 3400f, 0.5f);
+        line(c, x1 + 6f, yt, x1 + 40f, yt, C.al(C.MINT, (int) (30 + 80 * g1)), 1.8f);
+        line(c, W - x1 - 6f, yb, W - x1 - 40f, yb, C.al(C.MINT, (int) (30 + 80 * g2)), 1.8f);
     }
 
     private boolean layer(Canvas c, float alpha) {
@@ -3257,6 +5662,12 @@ public class CockpitView extends View {
     // ---- centre emblem: radar rings + hull value
     private void drawEmblem(Canvas c, float cx, float cy, float size, long t, float gain, Snapshot s, int mode, boolean splash) {
         double beat = 0.5 + 0.5 * Math.sin(t / 720.0);
+        // StarBoxVM: player mode — the halo also beats with the R-wave of the on-screen ECG
+        float hbPulse = 0f;
+        if (mode == MODE_PLAYER && !splash && s != null && s.hasHeart && s.pHeart > 0f && !heartStopped(s)) {
+            float ph = Fx.frac((t % 600000L) / 60000.0 * s.pHeart);
+            hbPulse = Fx.bump(ph, 0.335f, 0.055f);
+        }
         if (haloShader == null || Math.abs(haloShaderSize - size) > 0.5f
                 || Math.abs(haloShaderX - cx) > 0.5f || Math.abs(haloShaderY - cy) > 0.5f) {
             haloShaderSize = size; haloShaderX = cx; haloShaderY = cy;
@@ -3265,7 +5676,7 @@ public class CockpitView extends View {
                     new float[]{0f, 0.6f, 1f}, Shader.TileMode.CLAMP);
         }
         hp.reset(); hp.setAntiAlias(true); hp.setShader(haloShader);
-        hp.setAlpha((int) ((120 + 95 * beat) * gain));
+        hp.setAlpha((int) ((120 + 95 * beat + 70 * hbPulse) * gain));
         c.drawCircle(cx, cy, size * 0.62f, hp);
 
         float outer = size * 0.50f;
@@ -3298,6 +5709,39 @@ public class CockpitView extends View {
         line(c, cx + (float) Math.cos(la) * size * 0.14f, cy + (float) Math.sin(la) * size * 0.14f,
                 cx + (float) Math.cos(la) * outer, cy + (float) Math.sin(la) * outer, C.al(C.SKY, (int) (115 * gain)), 1.2f);
 
+        // ---- StarBoxVM emblem motion ----
+        // comet head riding the tip of the radar sweep, with a bright short trail
+        int ca = (int) (190 * gain);
+        dot(c, cx + (float) Math.cos(la) * outer, cy + (float) Math.sin(la) * outer, 2.6f, C.al(C.lighten(C.SKY, 0.45f), ca));
+        arc(c, cx, cy, size * 0.33f, sweep - 16f, 16f, C.al(C.lighten(C.MINT, 0.4f), (int) (170 * gain)), 2.6f);
+        arc(c, cx, cy, size * 0.33f, sweep - 36f, 20f, C.al(C.MINT, (int) (80 * gain)), 2f);
+        // counter-rotating broken ring just inside the ticks (MERIDIAN-style orbit feel)
+        float orbit = -(float) ((t / 16000.0) % 1.0) * 360f;
+        for (int i = 0; i < 12; i++) {
+            int al = (i % 3 == 0) ? 92 : 40;
+            arc(c, cx, cy, size * 0.452f, orbit + i * 30f, i % 3 == 0 ? 10f : 5f, C.al(C.MINT, (int) (al * gain)), 1.8f);
+        }
+        // heartbeat: the halo swells on every R-wave of the ECG (player mode only)
+        if (mode == MODE_PLAYER && s != null && s.hasHeart && s.pHeart > 0f && !heartStopped(s)) {
+            float ph = Fx.frac((t % 600000L) / 60000.0 * s.pHeart);
+            float hb = Fx.bump(ph, 0.335f, 0.055f);
+            if (hb > 0.02f) {
+                ring(c, cx, cy, outer + 6f + 7f * hb, C.al(C.PINK, (int) (120 * hb * gain)), 2.2f);
+            }
+        }
+        // impact shockwave: hull drop (ship) / life drop (on foot) / strongest recent shield hit
+        long hitAt = Math.max(hullHitAt, lifeHitAt);
+        for (int i = 0; i < faceRippleAt.length; i++) hitAt = Math.max(hitAt, faceRippleAt[i]);
+        float hp = Fx.burst(t, hitAt, 560);
+        if (hp < 1f) {
+            float R = size * (0.34f + 0.32f * Fx.outCubic(hp));
+            int aa = (int) (210 * (1f - hp) * (1f - hp) * gain);
+            if (aa > 2) {
+                ring(c, cx, cy, R, C.al(C.RED, aa), 3f);
+                ring(c, cx, cy, R * 0.93f, C.al(C.RED, aa / 4), 8f);
+            }
+        }
+
         ring(c, cx, cy, size * 0.325f, C.al(C.MINT, (int) (235 * gain)), 2f);
         ring(c, cx, cy, size * 0.298f, C.al(C.MINT, (int) (105 * gain)), 1f);
 
@@ -3309,6 +5753,14 @@ public class CockpitView extends View {
             drawHull(c, cx, cy, size, t, s);
         } else if (mode == MODE_PLAYER) {
             drawPlayerHull(c, cx, cy, size, t, s);
+        } else if (mode == MODE_WAIT) {
+            boolean liveW = s != null && "live".equals(s.bridgeStatus);
+            String head = liveW ? "等待中" : "连接断开";
+            float hfs = fitSize(head, size * 0.128f, size * 0.075f, true, true, size * 0.66f - 12f);
+            textCShrink(c, head, cx, cy + size * 0.035f, hfs, hfs * 0.80f,
+                    C.al(liveW ? C.CREAM : C.RED, 242), Paint.Align.CENTER, true, size * 0.64f);
+            textM(c, liveW ? "WAITING" : "DISCONNECTED", cx, cy + size * 0.155f, Math.min(17f, size * 0.052f),
+                    C.al(liveW ? C.MINT : C.RED, 225), Paint.Align.CENTER, true);
         } else {
             textC(c, Lang.t("等待中") + dots(t), cx, cy + size * 0.045f, size * 0.115f, C.al(C.CREAM, 240), Paint.Align.CENTER, true);
             textM(c, "WAITING", cx, cy + size * 0.135f, size * 0.046f, C.al(C.DIM, 230), Paint.Align.CENTER, true);
@@ -3402,15 +5854,48 @@ public class CockpitView extends View {
         return sb.toString();
     }
 
+    /**
+     * StarBoxVM odometer text (after MERIDIAN's roll()): when the rolled value changed, each changed
+     * digit slides up out of its slot while the new one rises from below — least-significant digit
+     * first, ~300 ms total, clipped per slot. Same-length values only; anything else swaps on the
+     * spot so a readout is never unreadable for more than a blink.
+     */
+    private void textRollC(Canvas c, Fx.Roll roll, float x, float y, float size, int color, Paint.Align align) {
+        String nx = roll.cur, pv = roll.prev;
+        float p = roll.p(now());
+        if (p >= 1f || pv == null || pv.isEmpty() || pv.length() != nx.length()) {
+            textC(c, nx, x, y, size, color, align, true);
+            return;
+        }
+        int n = nx.length();
+        float total = measureRaw(nx, size, true, true);
+        float sx = align == Paint.Align.CENTER ? x - total / 2f : (align == Paint.Align.RIGHT ? x - total : x);
+        float shift = size * 1.05f;
+        for (int i = 0; i < n; i++) {
+            String a = nx.substring(i, i + 1), b = pv.substring(i, i + 1);
+            float cw = measureRaw(a, size, true, true);
+            if (!a.equals(b)) {
+                float lag = (n - 1 - i) * 0.045f;
+                float span = 0.84f + (n - 1 - i) * 0.04f - lag;
+                float d = Fx.smooth(Fx.clamp01((p - lag) / span));
+                if (d > 0f && d < 1f) {
+                    c.save();
+                    c.clipRect(sx - 3f, y - size * 1.04f, sx + cw + 4f, y + size * 0.26f);
+                    textC(c, b, sx, y - shift * d, size, color, Paint.Align.LEFT, true);
+                    textC(c, a, sx, y + shift * (1f - d), size, color, Paint.Align.LEFT, true);
+                    c.restore();
+                    sx += cw;
+                    continue;
+                }
+            }
+            textC(c, nx.substring(i, i + 1), sx, y, size, color, Paint.Align.LEFT, true);
+            sx += cw;
+        }
+    }
+
     private void drawHull(Canvas c, float cx, float cy, float size, long t, Snapshot s) {
         boolean power = s.powerOn();
         boolean booting = bootStart > 0 && (t - bootStart) < BOOT_MS;
-        if (!power) {
-            textC(c, "主电源关闭", cx, cy - size * 0.01f, size * 0.105f, C.al(C.CREAM, 235), Paint.Align.CENTER, true);
-            textM(c, "POWER OFF", cx, cy + size * 0.085f, size * 0.048f, C.al(C.DIM, 235), Paint.Align.CENTER, true);
-            textM(c, "按下下方「一键启动」", cx, cy + size * 0.165f, size * 0.042f, C.al(C.DIM2, 245), Paint.Align.CENTER, false);
-            return;
-        }
         if (booting) {
             float p = clamp01((t - bootStart) / (float) BOOT_MS);
             arc(c, cx, cy, size * 0.36f, -90f, 360f * p, C.al(C.HOT, 240), 7f);
@@ -3420,15 +5905,34 @@ public class CockpitView extends View {
                     C.al(C.HOT, 240), Paint.Align.CENTER, true);
             return;
         }
+        if (!power && !isGroundVehicle(s)) {
+            textC(c, "主电源关闭", cx, cy - size * 0.01f, size * 0.105f, C.al(C.CREAM, 235), Paint.Align.CENTER, true);
+            textM(c, "POWER OFF", cx, cy + size * 0.085f, size * 0.048f, C.al(C.DIM, 235), Paint.Align.CENTER, true);
+            textM(c, "按下下方「一键启动」", cx, cy + size * 0.165f, size * 0.042f, C.al(C.DIM2, 245), Paint.Align.CENTER, false);
+            return;
+        }
 
         float hull = s.hasHealth ? clamp01(s.health) : -1f;
         String hv = hull < 0f ? "—" : String.valueOf(Math.round(hull * 100f));
+        // StarBoxVM: hull drop → impact shockwave on the emblem + number pop / red flash
+        if (hull >= 0f) {
+            if (lastHullF >= 0f && hull < lastHullF - 0.004f) hullHitAt = t;
+            lastHullF = hull;
+            if (hull > 0.995f && hullHitAt > 0L && t - hullHitAt > 1200L) hullHitAt = 0L;
+        } else lastHullF = -1f;
+        rollHull.update(hv, t);
+        float hp = Fx.burst(t, hullHitAt, 460);
+        float pop = hp < 1f ? (1f - Fx.outCubic(hp)) : 0f;
         float ts = size * 0.44f;
         float w = measure(hv, ts, true, true);
         float maxW = size * 0.54f;
         if (w > maxW) { ts *= maxW / w; w = maxW; }
-        int col = hull < 0f ? C.DIM : (hull < 0.3f ? C.RED : C.CREAM);
-        textGlow(c, hv, cx, cy + ts * 0.34f, ts, col, C.al(hull < 0.3f ? C.RED : C.MINT, 120));
+        ts *= 1f + 0.07f * pop;
+        int col = hull < 0f ? C.DIM : (hull < 0.3f ? C.RED : C.mix(C.CREAM, C.RED, 0.60f * pop));
+        int glowC = C.al(hull < 0.3f || pop > 0.2f ? C.RED : C.MINT, 120 + (int) (95 * pop));
+        float baseY = cy + ts * 0.34f;
+        if (rollHull.rolling(t)) textRollC(c, rollHull, cx, baseY, ts, col, Paint.Align.CENTER);
+        else textGlow(c, hv, cx, baseY, ts, col, glowC);
         textM(c, "HULL · 装甲", cx, cy - ts * 0.62f, size * 0.042f, C.al(C.DIM, 225), Paint.Align.CENTER, true);
         if (s.hasShield) {
             String sv = Lang.f("护盾 {0}%", Math.round(clamp01(s.shieldLevel) * 100f));
@@ -3447,23 +5951,53 @@ public class CockpitView extends View {
                 : (alert == ALERT_GREEN ? C.LIME : 0));
         int col = !has ? C.DIM : (aCol != 0 ? C.lighten(aCol, 0.12f) : C.CREAM);
         String hv = has ? String.valueOf(Math.round(frac * 100f)) : "—";
+        // StarBoxVM: life drop → shockwave + number pop / red flash; every heart beat gives the
+        // number a tiny swell and the life arc a bright leading edge
+        if (has) {
+            if (lastLifeF >= 0f && frac < lastLifeF - 0.004f) lifeHitAt = t;
+            lastLifeF = frac;
+        } else lastLifeF = -1f;
+        rollLife.update(hv, t);
+        float hp = Fx.burst(t, lifeHitAt, 500);
+        float pop = hp < 1f ? (1f - Fx.outCubic(hp)) : 0f;
+        float hb = 0f;
+        if (has && s.hasHeart && s.pHeart > 0f && !heartStopped(s)) {
+            float ph = Fx.frac((t % 600000L) / 60000.0 * s.pHeart);
+            hb = Fx.bump(ph, 0.335f, 0.055f);
+        }
         float ts = size * 0.44f;
         float w = measure(hv, ts, true, true);
         float maxW = size * 0.54f;
         if (w > maxW && w > 0f) { ts *= maxW / w; }
-        textGlow(c, hv, cx, cy + ts * 0.34f, ts, col, C.al(aCol != 0 ? aCol : C.MINT, 120));
-        textM(c, "生命 HEALTH", cx, cy - ts * 0.62f, size * 0.042f, C.al(C.DIM, 225), Paint.Align.CENTER, true);
+        ts *= 1f + 0.032f * hb + 0.07f * pop;
+        int dcol = pop > 0.05f ? C.mix(col, C.RED, 0.65f * pop) : col;
+        int dglow = C.al(aCol != 0 ? aCol : (pop > 0.2f ? C.RED : C.MINT), 120 + (int) (100 * pop + 45 * hb));
+        float baseY = cy + ts * 0.34f;
+        if (rollLife.rolling(t)) textRollC(c, rollLife, cx, baseY, ts, dcol, Paint.Align.CENTER);
+        else textGlow(c, hv, cx, baseY, ts, dcol, dglow);
         if (s != null && s.hasOxygen && s.pOxygenMax > 0f) {
             float ox = clamp01(s.pOxygen / s.pOxygenMax);
             textM(c, Lang.f("血氧 {0}", pct(ox)), cx, cy + ts * 0.34f + size * 0.085f, size * 0.045f,
                     ox < 0.30f ? C.RED : C.al(C.SKY, 235), Paint.Align.CENTER, true);
         }
         // outer life arc: same single-ring language as the ship's bubble shield, coloured by alert
+        // StarBoxVM: the fill eases to the new value (retargetable tween) and gets a soft comet head
         float r = size * 0.5f + 18f, sw = 16f;
         int ringCol = aCol != 0 ? aCol : C.SKY;
+        heatTw.set(has ? frac : 0f, t, 260);
+        float shown = Fx.clamp01(heatTw.sample(t));
         arc(c, cx, cy, r, 0f, 360f, C.al(C.LINE2, 95), sw);
-        if (has && frac > 0f) arc(c, cx, cy, r, -90f, 360f * frac, C.al(ringCol, 235), sw);
-        ring(c, cx, cy, r + 17f, C.al(ringCol, 60), 1.2f);
+        if (has && shown > 0.001f) {
+            arc(c, cx, cy, r, -90f, 360f * shown, C.al(ringCol, 235), sw);
+            if (shown > 0.02f) {
+                // leading edge: short bright cap + halo, brightened by the heartbeat
+                float end = -90f + 360f * shown;
+                int capCol = C.lighten(ringCol, 0.55f + 0.25f * hb);
+                arc(c, cx, cy, r, end - 4f, 4f, C.al(capCol, 245), sw + 1.5f);
+                arc(c, cx, cy, r, end - 16f, 12f, C.al(C.lighten(ringCol, 0.4f), (int) (120 + 90 * hb)), sw * 0.45f);
+            }
+        }
+        ring(c, cx, cy, r + 17f, C.al(ringCol, (int) (60 + 90 * hb + 70 * pop)), 1.2f + 0.9f * hb);
     }
 
     /** Shield bars around the emblem. 1 face = bubble, 2 = front/back, 4 = quadrant. */
@@ -3476,10 +6010,18 @@ public class CockpitView extends View {
         for (int arcIdx = 0; arcIdx < 4; arcIdx++) {
             int face = faceForArc(n, arcIdx);
             if (face < 0) continue;
+            int fi = Math.min(face, 3);
             float v = clamp01(s.shieldFace(face));
             float start, sweep;
             if (n == 2) { start = arcIdx == 0 ? -174f : 6f; sweep = 168f; }
             else { start = -90f + arcIdx * 90f - 41f; sweep = 82f; }
+
+            // StarBoxVM: the arc glides to its new value; a quick drop fires a ripple that runs
+            // outward from the hit face, and a soft highlight keeps sliding around live arcs
+            float prevShown = shieldTw[fi].sample(t);
+            if (shieldTw[fi].ready() && v < prevShown - 0.012f) faceRippleAt[fi] = t;
+            shieldTw[fi].set(v, t, 280);
+            float sv = Fx.clamp01(shieldTw[fi].sample(t));
 
             boolean down = v <= 0.001f;
             boolean low = !down && v < 0.3f;
@@ -3492,8 +6034,32 @@ public class CockpitView extends View {
             else col = C.SKY;
 
             arc(c, cx, cy, r, start, sweep, C.al(C.LINE2, 95), sw);
-            if (!down) arc(c, cx, cy, r, start, sweep * v, C.al(col, 235 * a), sw);
-            else arc(c, cx, cy, r, start, sweep, C.al(C.RED, 120 * a), sw);
+            if (!down) {
+                arc(c, cx, cy, r, start, sweep * sv, C.al(col, 235 * a), sw);
+                if (sv > 0.01f) {
+                    // comet head at the arc's leading edge
+                    float end = start + sweep * sv;
+                    arc(c, cx, cy, r, end - 3.5f, 3.5f, C.al(C.lighten(col, 0.6f), 245 * a), sw + 1.5f);
+                    arc(c, cx, cy, r, end - 14f, 10f, C.al(C.lighten(col, 0.45f), 110 * a), sw * 0.45f);
+                    // sliding sheen inside the filled span
+                    if (sv > 0.2f && !dropping) {
+                        float ph = (float) (((t / 2100.0) + arcIdx * 0.27) % 1.0);
+                        float sh = start + sweep * sv * ph;
+                        arc(c, cx, cy, r, sh - 9f, 18f, C.al(C.lighten(col, 0.7f), 95 * a), sw * 0.44f);
+                    }
+                }
+            } else arc(c, cx, cy, r, start, sweep, C.al(C.RED, 120 * a), sw);
+
+            // impact ripple: expanding stroke + inner flash, 640 ms, one-shot
+            float rp = Fx.burst(t, faceRippleAt[fi], 640);
+            if (rp < 1f) {
+                float e = Fx.outCubic(rp);
+                int ra = (int) (220 * (1f - rp) * (1f - rp));
+                if (ra > 2) {
+                    arc(c, cx, cy, r + 26f * e, start + 2f, sweep - 4f, C.al(C.lighten(col, 0.35f), ra), 3.2f);
+                    arc(c, cx, cy, r - 4f + 10f * e, start + 4f, sweep - 8f, C.al(C.RED, ra / 3), 7f);
+                }
+            }
         }
         if (n == 1) ring(c, cx, cy, r + 17f, C.al(C.SKY, 60), 1.2f);
     }
@@ -3537,6 +6103,22 @@ public class CockpitView extends View {
         }
         float hx = bx + ((t % 1500) / 1500f) * barW;
         line(c, hx, by - 8f, hx, by + barH + 8f, C.al(C.CREAM, 130), 1.6f);
+        // StarBoxVM: a glowing hot tail trails the fill head, and a quick sweep highlight runs over
+        // the lit cells so the boot bar feels like energy filling up (not just a progress readout)
+        float headX = bx + p * barW;
+        for (int k = 1; k <= 5; k++) {
+            float x1 = Math.max(bx, headX - k * 7f), x0 = Math.max(bx, headX - (k + 1) * 7f);
+            if (x1 - x0 > 0.5f) rr(c, x0 + 0.8f, by + 1.5f, x1 - 0.8f, by + barH - 1.5f, 1.4f, C.al(C.CREAM, 150 - k * 26));
+        }
+        float swp = Fx.frac((double) t / 1800.0);
+        float sx0 = bx + swp * barW;
+        for (int k = 0; k < 6; k++) {
+            float xx = sx0 + k * 3.5f;
+            if (xx > bx && xx < Math.min(bx + barW, headX)) line(c, xx, by - 2f, xx, by + barH + 2f, C.al(C.CREAM, 90 - k * 14), 2f);
+        }
+        float pb = Fx.wave(t, 900f, 0f);
+        ring(c, bx - 26f, by + barH / 2f, 7f + 5f * pb, C.al(C.MINT, (int) (110 + 100 * pb)), 2f);
+        dot(c, bx - 26f, by + barH / 2f, 4f, C.MINT);
 
         String st = p < 0.35f ? "正在连接遥测接口" : (p < 0.85f ? "正在同步驾驶舱数据" : "就绪");
         textM(c, st + dots(t), bx, by + barH + 40f, 14f, C.al(C.DIM, 235), Paint.Align.LEFT, false);
@@ -3550,45 +6132,238 @@ public class CockpitView extends View {
         return sb.toString();
     }
 
-    // ---- waiting / link-lost screen: one big headline, same size as 连接断开 — no circle
+    // ---- StarBoxVM boarding title card (player climbs into a ship)
+    // Full-screen card in the detected manufacturer's palette, MERIDIAN motion language: letterbox bars
+    // slide in, a giant brand monogram drifts behind counter-rotating arcs, the English ship name rises
+    // through a clip mask, a light band sweeps across the settled letters, then a glowing segmented
+    // progress bar. Runs BOARD_MS (2.5 s) and any tap during it is swallowed — it can never be skipped.
+    private void drawBoarding(Canvas c, long t) {
+        if (boardAt <= 0L) return;
+        long el = t - boardAt;
+        if (el < 0L) return;
+        float out;
+        if (boardHold) out = 0f;
+        else {
+            long fe = t - boardDoneAt;
+            if (fe < 0L || fe >= BOARD_FADE_MS) { boardAt = 0L; boardDoneAt = 0L; return; }
+            out = Fx.smooth(clamp01(fe / (float) BOARD_FADE_MS));
+        }
+        String key = boardBrandKey == null ? "RSI" : boardBrandKey;
+        // the giant letters behind the ship name always follow the piloted ship's manufacturer —
+        // never the selected theme (switching themes must not change the monogram)
+        String monoKey = Theme.detect(boardMaker, boardClass);
+        int bBg = Theme.bgOf(key), bPanel = Theme.panelOf(key), bPanel2 = Theme.panel2Of(key),
+                bLine2 = Theme.line2Of(key), bAcc = Theme.accentOf(key), bText = Theme.textOf(key),
+                bDim = Theme.dimOf(key), bHot = Theme.hotOf(key);
+        float in = Fx.smooth(clamp01(el / 180f));
+        float ga = in * (1f - out);
+        if (ga <= 0.003f) return;
+        boolean lay = layer(c, ga);
+
+        float cx = W / 2f, cy = DH * 0.46f;
+        // 1) opaque themed backdrop + breathing radial glow in the brand accent
+        rr(c, 0f, 0f, W, DH, 0f, C.al(bBg, 255));
+        float br = Fx.wave(t, 2600f, 0f);
+        try {
+            RadialGradient rg = new RadialGradient(cx, cy, Math.max(W, DH) * 0.62f,
+                    new int[]{C.al(bAcc, (int) (46 + 24 * br)), C.al(bPanel2, 30), C.al(bBg, 0)},
+                    new float[]{0f, 0.46f, 1f}, Shader.TileMode.CLAMP);
+            fp.reset(); fp.setAntiAlias(true); fp.setStyle(Paint.Style.FILL); fp.setShader(rg);
+            c.drawRect(0f, 0f, W, DH, fp); fp.setShader(null);
+        } catch (Throwable ignored) {}
+
+        // 2) giant manufacturer monogram ghost — shares the WAITING page's full-band slow marquee,
+// slow 8.4 s breathing and dark alpha (no glow), filling star-bar-bottom → screen bottom
+        String mono = monoKey.toUpperCase(Locale.US);
+        drawGiantMarquee(c, mono, t, bAcc);
+
+        // 3) counter-rotating arc pair around the title
+        float rr0 = Math.min(W * 0.42f, DH * 0.60f);
+        float rotA = (t % 24000L) / 24000f * 360f;
+        arc(c, cx, cy, rr0, rotA, 96f, C.al(bAcc, 70), 2.2f);
+        arc(c, cx, cy, rr0, rotA + 180f, 46f, C.al(bAcc, 46), 1.8f);
+        float rotB = (720f - rotA * 0.6f) % 360f;
+        arc(c, cx, cy, rr0 * 0.78f, rotB, 120f, C.al(bLine2, 110), 1.6f);
+        arc(c, cx, cy, rr0 * 0.78f, rotB + 200f, 60f, C.al(bAcc, 40), 1.6f);
+
+        // 4) top / bottom letterbox bars slide in with the brand's edge colour + scrolling micro ticks
+        float barH = DH * 0.052f;
+        float slide = Fx.outCubic(clamp01(el / 340f));
+        float topH = barH * slide;
+        rr(c, 0f, 0f, W, topH, 0f, C.al(bPanel, 255));
+        line(c, 0f, topH, W, topH, C.al(bAcc, 140), 1.6f);
+        float botY = DH - topH;
+        rr(c, 0f, botY, W, DH, 0f, C.al(bPanel, 255));
+        line(c, 0f, botY, W, botY, C.al(bAcc, 140), 1.6f);
+        float tickShift = (t * 0.045f) % 34f;
+        for (float x = -tickShift; x < W; x += 34f) {
+            int a = 70 + (int) (60 * Fx.hash((int) (x + tickShift) * 13 + 7));
+            if (topH > 4f) {
+                line(c, x, topH - 5f, x + 12f, topH - 5f, C.al(bAcc, a), 1.6f);
+                line(c, x + 8f, botY + 5f, x + 20f, botY + 5f, C.al(bAcc, a), 1.6f);
+            }
+        }
+        if (topH > barH * 0.7f) {
+            float ts = Math.max(11f, barH * 0.40f);
+            textM(c, Theme.enOf(key).toUpperCase(Locale.US), 30f, topH * 0.66f, ts, C.al(bAcc, 235), Paint.Align.LEFT, true);
+            textM(c, "BOARDING SEQUENCE", W - 30f, topH * 0.66f, ts, C.al(bText, 210), Paint.Align.RIGHT, false);
+            float bs = Math.max(10f, barH * 0.34f);
+            textM(c, "STARBOX  //  BOARDING LINK", 30f, botY + topH * 0.64f, bs, C.al(bDim, 220), Paint.Align.LEFT, false);
+            String clsU = boardClass == null ? "" : boardClass.toUpperCase(Locale.US);
+            textM(c, clsU, W - 30f, botY + topH * 0.64f, bs, C.al(bDim, 220), Paint.Align.RIGHT, false);
+        }
+        float cb = Fx.wave(t, 2200f, 0f);
+        brackets(c, 18f, 18f, W - 18f, DH - 18f, 54f, C.al(bAcc, (int) (50 + 50 * cb)), 2f);
+
+        // 5) the English ship name: the hero, as large as the screen allows
+        String nm = boardName == null ? "" : boardName.replace("\n", " ").trim();
+        if (nm.isEmpty()) nm = "BOARDING";
+        nm = nm.toUpperCase(Locale.US);
+        float maxW = W * 0.86f;
+        float size = fitSize(nm, 300f, 72f, true, true, maxW);
+        size = Math.min(size, DH * 0.30f);
+        float nw = measure(nm, size, true, true);
+        float titleY = cy + size * 0.34f;
+
+        // brand line (EN // CN) rides up above the name
+        float bp = Fx.outCubic(clamp01((el - 120f) / 380f));
+        if (bp > 0.001f) {
+            float by0 = titleY - size * 0.92f + (1f - bp) * 14f;
+            String brandLine = (Theme.enOf(key) + "   //   " + Theme.cnOf(key)).toUpperCase(Locale.US);
+            textMShrink(c, brandLine, cx, by0, 19f, 11f, C.al(bAcc, (int) (238 * bp)), Paint.Align.CENTER, true, maxW);
+            line(c, cx - 26f * bp, by0 + 12f, cx + 26f * bp, by0 + 12f, C.al(bHot, (int) (200 * bp)), 2f);
+        }
+        // name rises through a clip mask (slide-up reveal, out-cubic ~480 ms)
+        float tp = Fx.outCubic(clamp01((el - 170f) / 480f));
+        if (tp > 0.001f) {
+            c.save();
+            c.clipRect(cx - maxW / 2f - 24f, cy - size * 0.66f, cx + maxW / 2f + 24f, cy + size * 0.60f);
+            float dy = (1f - tp) * size * 0.64f;
+            textC(c, nm, cx, titleY + dy, size, C.al(bText, 255), Paint.Align.CENTER, true);
+            c.restore();
+        }
+        // light band sweeps across the settled letters once
+        float sp = clamp01((el - 620f) / 560f);
+        if (sp > 0f && sp < 1f && tp > 0.99f) {
+            float bandW = Math.max(58f, nw * 0.12f);
+            float bx = (cx - nw / 2f) - bandW + (nw + bandW * 2f) * Fx.outCubic(sp);
+            float cl = Math.max(cx - nw / 2f - 4f, bx - bandW * 0.5f);
+            float cr = Math.min(cx + nw / 2f + 4f, bx + bandW * 0.5f);
+            if (cr > cl) {
+                c.save();
+                c.clipRect(cl, cy - size * 0.66f, cr, cy + size * 0.60f);
+                textC(c, nm, cx, titleY, size, C.al(C.lighten(bText, 0.75f), 255), Paint.Align.CENTER, true);
+                c.restore();
+            }
+        }
+        // accent rules grow out from the centre once the name lands, tips breathe
+        float up = Fx.outCubic(clamp01((el - 460f) / 360f));
+        if (up > 0.001f) {
+            float hw = (nw * 0.5f + 30f) * up;
+            float uy = titleY + size * 0.17f;
+            line(c, cx - hw, uy, cx - 10f, uy, C.al(bAcc, 235), 2.6f);
+            line(c, cx + 10f, uy, cx + hw, uy, C.al(bAcc, 235), 2.6f);
+            dot(c, cx - hw, uy, 3.4f + 1.2f * br, C.al(bHot, 245));
+            dot(c, cx + hw, uy, 3.4f + 1.2f * br, C.al(bHot, 245));
+        }
+        float zp = Fx.outCubic(clamp01((el - 520f) / 360f));
+        if (zp > 0.001f) {
+            String sub = Theme.cnOf(key) + (boardClass != null && !boardClass.isEmpty() ? "  ·  " + boardClass : "");
+            textMShrink(c, sub, cx, titleY + size * 0.34f, 16f, 11f, C.al(bDim, (int) (235 * zp)), Paint.Align.CENTER, false, maxW);
+        }
+
+        // 6) segmented progress bar under the name, glowing head + tail + sweep + percent
+        float pw = Math.min(W * 0.64f, 980f);
+        float px0 = cx - pw / 2f, px1 = cx + pw / 2f;
+        float pby = Math.min(titleY + size * 0.34f + 86f, DH - DH * 0.16f);
+        float pbarH = 12f;
+        float bpp = Fx.outCubic(clamp01((el - 600f) / 340f));
+        if (bpp > 0.001f) {
+            brackets(c, px0 - 16f, pby - 16f, px1 + 16f, pby + pbarH + 16f, Math.max(4f, 16f * bpp), C.al(bLine2, (int) (210 * bpp)), 1.6f);
+            int cells = 64;
+            float cw = pw / cells;
+            // 2.5 s boarding animation: the bar climbs LINEARLY 0→99% and holds at 99% until the real
+            // vehicle panel is ready; only then does it jump to 100% on the exact 载具模式 frame.
+        float prog = boardHold ? clamp01(el / (float) BOARD_MS) * 0.99f
+                : Math.min(1f, boardProgAtDone + (1f - boardProgAtDone) * clamp01((t - boardDoneAt) / 220f));
+            int lit = (int) (prog * cells);
+            float headX = px0 + prog * pw;
+            for (int i = 0; i < cells; i++) {
+                float x = px0 + i * cw;
+                boolean on = i < lit, head = i == lit;
+                rr(c, x + 1.5f, pby, x + cw - 1.5f, pby + pbarH, 1.5f,
+                        head ? C.al(C.mix(bHot, bText, 0.6f), 255) : (on ? C.al(bAcc, 235) : C.al(bPanel2, 210)));
+            }
+            for (int k = 1; k <= 5; k++) {
+                float x1 = Math.max(px0, headX - k * 7f), x0 = Math.max(px0, headX - (k + 1) * 7f);
+                if (x1 - x0 > 0.5f) rr(c, x0 + 0.8f, pby + 1.5f, x1 - 0.8f, pby + pbarH - 1.5f, 1.4f, C.al(C.lighten(bHot, 0.45f), 150 - k * 26));
+            }
+            float swp = Fx.frac((double) t / 1500.0);
+            float sx0 = px0 + swp * pw;
+            for (int k = 0; k < 6; k++) {
+                float xx = sx0 + k * 3.5f;
+                if (xx > px0 && xx < Math.min(px1, headX)) line(c, xx, pby - 2f, xx, pby + pbarH + 2f, C.al(bText, 100 - k * 15), 2f);
+            }
+            float pbp = Fx.wave(t, 820f, 0f);
+            ring(c, px0 - 26f, pby + pbarH / 2f, 7f + 5f * pbp, C.al(bAcc, (int) (110 + 100 * pbp)), 2f);
+            dot(c, px0 - 26f, pby + pbarH / 2f, 4f, C.al(bAcc, 255));
+            String st;
+            if (!boardHold) st = "VEHICLE LINKED";
+            else if (el < BOARD_MS * 0.35f) st = "LINKING TELEMETRY";
+            else if (el < BOARD_MS * 0.72f) st = "SYNCING VEHICLE";
+            else st = "FINALIZING SEAT LINK";
+            textM(c, st + dots(t), px0, pby + pbarH + 38f, 14f, C.al(bDim, 235), Paint.Align.LEFT, false);
+            textM(c, String.format(Locale.US, "%d%%", (int) (prog * 100f)), px1, pby + pbarH + 38f, 15f, C.al(bText, 245), Paint.Align.RIGHT, true);
+        }
+        if (lay) c.restore();
+    }
+
+    // ---- waiting / link-lost screen (17.0.0 final): the same animated circular radar as the
+    // cockpit modes sits in the centre with 等待中 / 连接断开 inside the ring; a giant WAITING /
+    // DISCONNECTED marquee drifts left→right behind it (drawn in drawEmblemFor) and the waiting
+    // page keeps its live audio-spectrum waveform below the radar. The whole radar is tappable
+    // to summon the VerseCopilot voice ring.
     private void drawWaiting(Canvas c, Snapshot s, long t) {
         String bs = s == null ? "none" : s.bridgeStatus;
         boolean live = "live".equals(bs);
         long el = leaveAt > 0 ? t - leaveAt : -1L;
-        boolean entering = live && enterAt > 0 && t - enterAt < ENTER_MAX_MS;
-        boolean stage1 = live && el >= 0 && (el < 200L || (s != null && s.hasActor && s.seated()));
-        boolean leaving = live && el >= 0 && el < EXIT_MAX_MS && !stage1;
+        boolean entering = live && enterAt > 0 && t - enterAt < ENTER_BOARD_MAX_MS;
+        boolean stage1 = live && el >= 0 && el < 200L;
+        boolean leaving = live && el >= 200L && el < 8000L;
+        int wcol = live ? C.MINT : C.RED;
 
-        rr(c, 0, 0, W, DH, 0, C.al(C.BG, 208));          // dim whatever is behind the headline
-
-        float cy = DH * 0.47f;
-        String head = live ? "等待中" : "连接断开";
-        int col = live ? C.al(C.MINT, 255) : C.al(C.RED, 255);
-        textC(c, head, W / 2f, cy, 92f, col, Paint.Align.CENTER, true);
-        float w = measure(head, 92f, true, true);
-        float lw = Math.min(W * 0.5f, w + 220f);
-        line(c, W / 2f - lw / 2f, cy + 30f, W / 2f + lw / 2f, cy + 30f, C.al(live ? C.MINT : C.RED, 220), 3f);
-
-        // English tag + translated reason on two lines (the reason goes through Lang on its own)
+        // soft top/bottom vignette only — the radar and rammarquee stay bright behind it
+        float radarTop = logoCy - logoSize * 0.5f;
+        float infoY = Math.max(midT + 30f, radarTop - 88f);
+        float infoAlpha = 1f;
         String tag = live
-                ? (entering ? "ENTERING SEAT" : (stage1 ? "NOT IN SEAT" : (leaving ? "LEAVING SEAT" : "WAITING")))
+                ? (entering ? "ENTERING VEHICLE" : (stage1 ? "NOT IN SEAT" : (leaving ? "LEAVING SEAT" : "WAITING")))
                 : "LINK LOST";
         String why = live
-                ? (entering ? "正在进入驾驶位…"
+                ? (entering ? (boardPending ? "已检测到进入载具，正在识别载具…" : "正在进入驾驶位…")
                 : (stage1 ? "当前不在驾驶位"
                 : (leaving ? "正在离开驾驶位…"
                 : "已在游戏内，但当前不在驾驶位")))
                 : ("auth_error".equals(bs) ? "遥测口令被拒绝"
                 : ("offline".equals(bs) ? "游戏未运行或遥测未开启"
                 : ("stale".equals(bs) ? "遥测数据停更" : "未连接电脑桥接")));
-        textM(c, tag, W / 2f, cy + 72f, 17f, C.al(live ? C.MINT : C.RED, 235), Paint.Align.CENTER, true);
-        textCShrink(c, why, W / 2f, cy + 108f, 24f, 16f, C.al(C.CREAM, 235), Paint.Align.CENTER, true, W * 0.8f);
-        textMShrink(c, "右上角「游戏连接」可填写桥接地址与遥测口令", W / 2f, cy + 140f, 14f, 10f,
-                C.al(C.DIM, 235), Paint.Align.CENTER, false, W * 0.8f);
+        float blink = live && !entering && !stage1 && !leaving ? (0.72f + 0.28f * Fx.wave(t, 1200f, 0f)) : 1f;
+        textM(c, tag, W / 2f, infoY, 16.5f, C.al(wcol, (int) (235 * blink)), Paint.Align.CENTER, true);
+        // tiny progress dots under the tag: left→right sweep while waiting (MERIDIAN-style micro motion)
+        float dotY = infoY + 12f, dotStep = 16f, dot0 = W / 2f - dotStep * 2f;
+        for (int i = 0; i < 5; i++) {
+            float ph = Fx.frac(t / 1400.0 - i * 0.12);
+            float a = live ? 46f + 160f * (float) Math.pow(Math.max(0f, 1f - Math.abs(ph - 0.5f) * 2f), 3f) : 36f;
+            dot(c, dot0 + i * dotStep, dotY, 2.2f, C.al(wcol, (int) a));
+        }
+        textCShrink(c, why, W / 2f, infoY + 40f, 26f, 16f, C.al(C.CREAM, 238), Paint.Align.CENTER, true, W * 0.8f);
+        textMShrink(c, "点击中心雷达呼出语音播报 · 右上角「游戏连接」可填写桥接地址与遥测口令", W / 2f, infoY + 66f, 13.5f, 9.5f,
+                C.al(C.DIM, 232), Paint.Align.CENTER, false, W * 0.86f);
         if (!live) drawPreviewBtn(c, t);          // link lost: explore / customise without a game link
         if (live) {
-            // 等待中 keeps its audio-spectrum waveform under the headline (连接断开 stays static)
-            drawSpectrum(c, W / 2f, cy + 250f, Math.min(W * 0.62f, 920f), t);
+            // 等待中 keeps its audio-spectrum waveform under the radar
+            float sy = Math.min(DH - M - 44f, logoCy + logoSize * 0.5f + 122f);
+            drawSpectrum(c, W / 2f, sy, Math.min(W * 0.62f, 920f), t);
         }
     }
 
@@ -3625,8 +6400,7 @@ public class CockpitView extends View {
     // ---- top band: status capsule · language switch · game link (the notification bar is drawn once, on top)
     private void drawTopBand(Canvas c, Snapshot s, long t) {
         drawStatus(c, s, t);
-        drawLangBtn(c, t);
-        drawThemeBtn(c, t);
+        drawLangBtn(c, t);                 // 17.0.0: L → 设置 (gear icon)
         drawLinkBtn(c, s, t);
     }
 
@@ -3645,20 +6419,30 @@ public class CockpitView extends View {
     /** Small always-on caption under the notification bar while preview mode is active. */
     private void drawPreviewTip(Canvas c) {
         if (!preview) return;
-        float cx = (notifR[0] + notifR[2]) / 2f, y = notifR[3] + 25f;
-        textCShrink(c, "当前为预览模式，可熟悉星盒操作并自定义键位，长按左上角模式区域退出", cx, y, 14.5f, 9f,
-                C.al(C.lighten(C.MINT, 0.3f), 240), Paint.Align.CENTER, true, W - 2f * M - 40f);
+        float cx = (notifR[0] + notifR[2]) / 2f, y = notifR[3] + 16f;
+        textCShrink(c, "当前为预览模式，可熟悉星盒操作并自定义键位，长按左上角模式区域退出", cx, y, 12.5f, 9f,
+                C.al(C.lighten(C.MINT, 0.3f), 236), Paint.Align.CENTER, true, W - 2f * M - 40f);
     }
 
     /** Small "L" button right of the status capsule: opens the language panel. */
+    /** Settings entry (replaces the old L button): a compact gear glyph matching the top-band buttons. */
     private void drawLangBtn(Canvas c, long t) {
         float l = langR[0], tp = langR[1], r = langR[2], b = langR[3];
-        boolean pr = K_LANG.equals(pressedKey) || langOpen;
+        boolean pr = "__setopen".equals(pressedKey) || settingsOpen;
         bevel(c, l, tp, r, b, 16f, pr ? C.al(C.PANEL2, 255) : C.al(C.PANEL, 215),
                 pr ? C.lighten(C.MINT, 0.2f) : C.al(C.LINE2, 210), pr ? 2.4f : 1.6f);
-        float cx = (l + r) / 2f, cy = (tp + b) / 2f;
-        textC(c, "L", cx, cy + 11f, 34f, pr ? C.CREAM : C.al(C.MINT, 240), Paint.Align.CENTER, true);
-        textM(c, Lang.code().toUpperCase(Locale.US), cx, b - 12f, 11f, C.al(C.DIM, 225), Paint.Align.CENTER, true);
+        float cx = (l + r) / 2f, cy = (tp + b) / 2f - 4f;
+        int gc = pr ? C.CREAM : C.al(C.MINT, 240);
+        float rot = pr ? (float) (Fx.frac((double) t / 7000.0) * Math.PI * 2.0) : 0f;
+        for (int i = 0; i < 8; i++) {
+            double a = rot + i * Math.PI / 4.0;
+            float x1 = cx + (float) Math.cos(a) * 10.5f, y1 = cy + (float) Math.sin(a) * 10.5f;
+            float x2 = cx + (float) Math.cos(a) * 15.5f, y2 = cy + (float) Math.sin(a) * 15.5f;
+            line(c, x1, y1, x2, y2, gc, 3.2f);
+        }
+        ring(c, cx, cy, 10.5f, gc, 2.6f);
+        dot(c, cx, cy, 3.2f, gc);
+        textC(c, "设置", cx, b - 12f, 11f, C.al(C.DIM, 228), Paint.Align.CENTER, true);
     }
 
     /** Language picker: every supported language as its own button, current one highlighted. */
@@ -3687,6 +6471,374 @@ public class CockpitView extends View {
             textM(c, Lang.LANGS[i][2], (q[0] + q[2]) / 2f, q[3] - 13f, 11f, C.al(C.DIM, 215),
                     Paint.Align.CENTER, false);
             if (on) dot(c, q[2] - 16f, q[1] + 16f, 5f, C.al(C.MINT, 245));
+        }
+    }
+
+    // ---- 17.0.0 full-screen settings page (settingsOpen)
+    private static final String[] SET_TABS = {"语言", "配色", "声音与反馈", "关于星盒"};
+    private static final String[] SET_TAB_EN = {"LANGUAGE", "COLOUR", "SOUND & HAPTICS", "ABOUT"};
+    private static final String[] AUTHOR_PARAS = {
+            "星盒制作非常非常不易，拿豆包做的 {悲} ，不是手搓的但胜似手搓的了，17.0.0经作者一个人连续和豆包鏖战数天熬大夜做出，希望能带给您不错的星际公民移动遥测体验",
+            "若对星盒使用较满意，有意愿资助的支持者可以点击下方两个按钮：左：（国内）爱发电，右：（国外）ko-fi。作者在这里祝所有玩家：使用愉快！",
+            "星盒官方QQ群号：1138724942，在群内提供您的宝贵建议并其他支持者交流，本项目为开源，但严禁未经作者允许将本项目用于任何商业行为",
+            "作者游戏内ID为Fuyoo，可以添加作者好友一同进行游戏内星盒体验"
+    };
+    private static final String CREDIT_VERSE_PARA = "VerseCopilot 是小黑开发的开源《星际公民》语音播报与辅助工具，提供飞船、告警、星图等语音能力。星盒内置的语音播报内核来自该项目，当前内置版本为 v0.2.1：进入座舱后点击环形语音工具栏，即可使用语音播报、语言切换、辅助降落与告警音。推荐前往项目主页体验与支持。";
+    private static final String CREDIT_MERIDIAN_PARA = "MERIDIAN 是喵5开发的开源界面与动效项目，以克制的排版、状态驱动的转场、呼吸与扫光细节见长。星盒 17.0.0 的动效语言与星动栏信息显示均从该项目获得灵感，特此致谢并推荐前往体验。";
+    private static final String[] SET_TAB_GLYPH = {"文", "色", "声", "i"};
+    private static final String[] SOUND_NAMES = {"关闭", "清脆", "气泡", "机械", "和弦"};
+
+    private static RectF rectF(float l, float t, float r, float b) { RectF q = new RectF(); q.set(l, t, r, b); return q; }
+    /** 17.0.0: pattern icons for the four settings tabs (no more text glyphs). */
+    private void drawSetTabIcon(Canvas c, int idx, float x, float y, float s, int col) {
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(Math.max(2.2f, s * 0.11f)); p.setStrokeCap(Paint.Cap.ROUND); p.setColor(col);
+        float r = s * 0.42f;
+        if (idx == 0) {                          // globe → language
+            c.drawCircle(x, y, r, p);
+            c.drawLine(x, y - r, x, y + r, p);
+            c.drawLine(x - r, y, x + r, y, p);
+            c.drawLine(x - r * 0.86f, y - r * 0.46f, x + r * 0.86f, y - r * 0.46f, p);
+            c.drawLine(x - r * 0.86f, y + r * 0.46f, x + r * 0.86f, y + r * 0.46f, p);
+        } else if (idx == 1) {                   // swatch board → colour
+            c.drawRoundRect(rectF(x - r, y - r, x + r, y + r), r * 0.6f, r * 0.6f, p);
+            Paint f = new Paint(Paint.ANTI_ALIAS_FLAG);
+            float q = r * 0.34f;
+            f.setColor(C.MINT); c.drawCircle(x - q, y - q, q, f);
+            f.setColor(C.ORANGE); c.drawCircle(x + q, y - q, q, f);
+            f.setColor(C.RED); c.drawCircle(x - q, y + q, q, f);
+            f.setColor(C.CREAM); c.drawCircle(x + q, y + q, q, f);
+        } else if (idx == 2) {                   // waveform bars → sound & haptics
+            Paint f = new Paint(Paint.ANTI_ALIAS_FLAG); f.setColor(col);
+            float bh[] = {0.5f, 1.15f, 1.8f, 1.1f, 0.65f};
+            float gap = s * 0.20f, bw = s * 0.11f, x0 = x - gap * 2f;
+            for (int i = 0; i < 5; i++) {
+                float hh = r * bh[i];
+                c.drawRoundRect(rectF(x0 + i * gap - bw / 2f, y - hh, x0 + i * gap + bw / 2f, y + hh), bw, bw, f);
+            }
+        } else {                                 // info ring → about
+            c.drawCircle(x, y, r, p);
+            Paint f = new Paint(Paint.ANTI_ALIAS_FLAG); f.setColor(col);
+            c.drawCircle(x, y - r * 0.46f, Math.max(1.8f, s * 0.075f), f);
+            p.setStrokeWidth(Math.max(2.4f, s * 0.125f));
+            c.drawLine(x, y - r * 0.08f, x, y + r * 0.55f, p);
+        }
+    }
+
+    /** Segmented slider styled after the boarding progress cells. */
+    private void sunHapticSlider(Canvas c, float[] q, String label, String en, int value, boolean active, boolean hapticIcon) {
+        boolean on = value > 0;
+        bevel(c, q[0], q[1], q[2], q[3], 14f, active ? C.al(C.PANEL2, 255) : C.al(C.PANEL, 228),
+                active ? C.lighten(C.MINT, 0.2f) : C.al(C.LINE2, 205), active ? 2.2f : 1.4f);
+        textC(c, label, q[0] + 16f, q[1] + 30f, 19f, C.al(C.CREAM, 238), Paint.Align.LEFT, true);
+        textM(c, en, q[0] + 16f + measure(label, 19f, true, false) + 12f, q[1] + 28f, 10.5f, C.al(C.DIM, 215), Paint.Align.LEFT, false);
+        String pct = value + "%";
+        textC(c, pct, q[2] - 16f, q[1] + 30f, 20f, on ? C.MINT : C.al(C.DIM, 220), Paint.Align.RIGHT, true);
+        float bx0 = q[0] + 16f, bx1 = q[2] - 16f, by = q[1] + 46f, bh = 22f;
+        int cells = 20, cw = (int) bx1 - (int) bx0, gap = 3;
+        float cellW = (cw - (float) gap * (cells - 1)) / cells;
+        int lit = Math.round(value / 100f * cells);
+        for (int i = 0; i < cells; i++) {
+            float x = bx0 + i * (cellW + gap);
+            boolean f = i < lit;
+            rr(c, x, by, x + cellW, by + bh, 4f, f ? C.al(C.MINT, 240) : C.al(C.PANEL2, 235));
+        }
+    }
+
+    /** Character-level paragraph wrap so enlarged about text stays inside the content column. */
+    private float drawParagraph(Canvas c, String text, float x, float y, int col, float size, float lineH, float maxW, boolean bold) {
+        // Translate the whole paragraph first: wrapped fragments cannot be looked up in the table.
+        text = Lang.t(text);
+        StringBuilder ln = new StringBuilder();
+        float yy = y;
+        for (int i = 0; i < text.length(); i++) {
+            char ch = text.charAt(i);
+            if (ch == '\n') { textC(c, ln.toString(), x, yy, size, col, Paint.Align.LEFT, bold); ln.setLength(0); yy += lineH; continue; }
+            ln.append(ch);
+            if (measure(ln.toString(), size, bold, false) > maxW && ln.length() > 1) {
+                ln.setLength(ln.length() - 1);
+                textC(c, ln.toString(), x, yy, size, col, Paint.Align.LEFT, bold);
+                ln.setLength(0); ln.append(ch); yy += lineH;
+            }
+        }
+        if (ln.length() > 0) { textC(c, ln.toString(), x, yy, size, col, Paint.Align.LEFT, bold); yy += lineH; }
+        return yy;
+    }
+
+    /** Height of a wrapped paragraph without drawing (same wrap rule as drawParagraph). */
+    private float paragraphHeight(String text, float size, float lineH, float maxW, boolean bold) {
+        text = Lang.t(text);
+        StringBuilder ln = new StringBuilder();
+        float h = 0f;
+        for (int i = 0; i < text.length(); i++) {
+            char ch = text.charAt(i);
+            if (ch == '\n') { ln.setLength(0); h += lineH; continue; }
+            ln.append(ch);
+            if (measure(ln.toString(), size, bold, false) > maxW && ln.length() > 1) {
+                ln.setLength(ln.length() - 1);
+                ln.setLength(0); ln.append(ch); h += lineH;
+            }
+        }
+        if (ln.length() > 0) h += lineH;
+        return h;
+    }
+
+    private void drawSettingsPanel(Canvas c, long t) {
+        float inP = Fx.smooth(clamp01((t - settingsAt) / 280f));
+        rr(c, 0, 0, W, DH, 0, C.al(C.BG, 248));
+        // subtle Meridian-style grid lines entering from the left
+        for (int i = 0; i < 5; i++) {
+            float x = -W * 0.2f + (W * 1.4f) * Fx.smooth(clamp01((t - settingsAt) / 520f)) + i * 90f;
+            line(c, x, 0, x - 120f, DH, C.al(C.LINE2, 26), 1f);
+        }
+        brackets(c, M - 2f, M - 2f, W - M + 2f, DH - M + 2f, 22f, C.al(C.MINT, 150), 1.6f);
+        // header — 顶栏：左「设置」· 中 StarBox · 右退出（退出键与 StarBox 在顶栏上下居中）
+        textC(c, "设置", M + 10f, 56f, 32f, C.CREAM, Paint.Align.LEFT, true);
+        textM(c, "SETTINGS  ·  STARBOX 17.0.0", M + 10f + measure("设置", 32f, true, true) + 16f, 52f, 13f,
+                C.al(C.DIM, 228), Paint.Align.LEFT, false);
+        textC(c, "StarBox", W / 2f, 52f, 36f, C.al(C.CREAM, 242), Paint.Align.CENTER, true);
+        line(c, W / 2f - 46f, 68f, W / 2f + 46f, 68f, C.al(C.MINT, 215), 2.4f);
+        line(c, M + 10f, 82f, W - M - 10f, 82f, C.al(C.LINE2, 120), 1.2f);
+        // red exit button — 下方边缘收在顶栏指示线之内
+        boolean ex = "__setexit".equals(pressedKey);
+        bevel(c, setExitR[0], setExitR[1], setExitR[2], setExitR[3], 14f,
+                ex ? C.al(C.RED, 235) : C.al(C.mix(C.RED, C.BG, 0.30f), 235),
+                C.lighten(C.RED, ex ? 0.25f : 0.05f), ex ? 2.6f : 1.8f);
+        float exx = setExitR[0] + 30f, exy = (setExitR[1] + setExitR[3]) / 2f;
+        line(c, exx - 6f, exy - 6f, exx + 6f, exy + 6f, C.al(C.CREAM, 240), 2.2f);
+        line(c, exx + 6f, exy - 6f, exx - 6f, exy + 6f, C.al(C.CREAM, 240), 2.2f);
+        textC(c, "退出", setExitR[0] + 52f, exy + 8f, 22f, C.CREAM, Paint.Align.LEFT, true);
+
+        // left tab column: square tiles matching the ship side-button height
+        for (int i = 0; i < 4; i++) {
+            float[] q = setTabR[i];
+            boolean on = settingsTab == i, pr = ("__settab:" + i).equals(pressedKey);
+            if (on) bevel(c, q[0] - 3f, q[1] - 3f, q[2] + 3f, q[3] + 3f, 18f, 0, C.al(C.MINT, 52), 5f);
+            bevel(c, q[0], q[1], q[2], q[3], 16f,
+                    on ? C.al(C.mix(C.MINT, C.PANEL2, 0.62f), 248) : (pr ? C.al(C.PANEL2, 255) : C.al(C.PANEL, 225)),
+                    on ? C.lighten(C.MINT, 0.25f) : C.al(C.LINE2, 205), on ? 2.4f : 1.4f);
+            float qx = (q[0] + q[2]) / 2f;
+            drawSetTabIcon(c, i, qx, q[1] + (q[3] - q[1]) * 0.34f, Math.min(38f, (q[3] - q[1]) * 0.40f), on ? C.MINT : C.al(C.MINT, 225));
+            textC(c, SET_TABS[i], qx, q[1] + (q[3] - q[1]) * 0.66f, 18f, on ? C.CREAM : C.al(C.CREAM, 225), Paint.Align.CENTER, true);
+            textM(c, SET_TAB_EN[i], qx, q[3] - 13f, 9.5f, C.al(C.DIM, 210), Paint.Align.CENTER, true);
+        }
+
+        float cx = setContentR[0], cy = setContentR[1], cr = setContentR[2], cb = setContentR[3];
+        float fade = Fx.smooth(clamp01((t - settingsTabAt) / 220f));
+        boolean lay = layer(c, fade);
+        c.save();
+        c.translate((1f - fade) * 18f, 0f);
+
+        if (settingsTab == 0) {
+            textC(c, "语言", cx + 12f, cy + 34f, 27f, C.CREAM, Paint.Align.LEFT, true);
+            textM(c, "界面语言即时切换并自动记忆", cx + 96f, cy + 32f, 12.5f, C.al(C.DIM, 228), Paint.Align.LEFT, false);
+            for (int i = 0; i < langBtnR.size(); i++) {
+                float[] q = langBtnR.get(i);
+                String id = langBtnId.get(i);
+                boolean on = id.equals(Lang.code()), pr = ("lang:" + id).equals(pressedKey);
+                bevel(c, q[0], q[1], q[2], q[3], 12f, on ? C.al(C.MINT, 70) : (pr ? C.al(C.PANEL2, 255) : C.al(C.PANEL, 235)),
+                        on ? C.lighten(C.MINT, 0.2f) : C.al(C.LINE2, 205), on ? 2.2f : 1.4f);
+                textC(c, Lang.LANGS[i][1], (q[0] + q[2]) / 2f, q[1] + 33f, 20f, on ? C.CREAM : C.al(C.CREAM, 225), Paint.Align.CENTER, true);
+                textM(c, Lang.LANGS[i][2], (q[0] + q[2]) / 2f, q[3] - 12f, 10.5f, C.al(C.DIM, 215), Paint.Align.CENTER, false);
+                if (on) dot(c, q[2] - 15f, q[1] + 15f, 4.5f, C.al(C.MINT, 245));
+            }
+        } else if (settingsTab == 1) {
+            textC(c, "配色", cx + 12f, cy + 34f, 27f, C.CREAM, Paint.Align.LEFT, true);
+            textM(c, "点击船厂固定使用其配色 · 下方可恢复跟随飞船", cx + 96f, cy + 32f, 12.5f, C.al(C.DIM, 228), Paint.Align.LEFT, false);
+            for (int i = 0; i < themeBtnR.size(); i++) {
+                float[] q = themeBtnR.get(i);
+                String key = themeBtnKey.get(i);
+                boolean on = !followGameTheme && key.equals(themeChoice), pr = ("theme:" + key).equals(pressedKey);
+                boolean held = themeDragging && key.equals(themePendingKey);
+                int accent = Theme.accentAt(i), fill = Theme.fillAt(i), txt = Theme.textAt(i);
+                if (on) bevel(c, q[0] - 3f, q[1] - 3f, q[2] + 3f, q[3] + 3f, 14f, 0, C.al(accent, 70), 5f);
+                int tileFill = held ? C.mix(fill, C.BG, 0.58f) : (pr ? C.lighten(fill, 0.2f) : fill);
+                int tileStroke = held ? C.al(accent, 140) : (on ? C.lighten(accent, 0.4f) : C.al(accent, 215));
+                bevel(c, q[0], q[1], q[2], q[3], 12f, tileFill, tileStroke, on ? 3.4f : 1.8f);
+                line(c, q[0] + 18f, q[1] + 7f, q[0] + 44f, q[1] + 7f, C.al(accent, held ? 80 : 160), 1.6f);
+                line(c, q[2] - 18f, q[3] - 7f, q[2] - 44f, q[3] - 7f, C.al(accent, held ? 80 : 160), 1.6f);
+                String label = Theme.shortAt(i);
+                float size = Math.min((q[2] - q[0]) * 0.30f, 30f);
+                textCShrink(c, label, (q[0] + q[2]) / 2f, (q[1] + q[3]) / 2f + size * 0.36f, size, 13f,
+                        C.al(txt, held ? 125 : 255), Paint.Align.CENTER, true, (q[2] - q[0]) - 20f);
+                if (on) dot(c, q[2] - 15f, q[1] + 15f, 5f, C.lighten(accent, 0.45f));
+                if (playerThemeKey != null && !playerThemeKey.isEmpty() && key.equals(playerThemeKey))
+                    ring(c, q[0] + 15f, q[1] + 15f, 4.5f, C.al(C.lighten(accent, 0.45f), 245), 2f);
+            }
+            float[] f = themeFollowR;
+            boolean on = followGameTheme, pr = K_THEME_FOLLOW.equals(pressedKey);
+            bevel(c, f[0], f[1], f[2], f[3], 16f,
+                    on ? C.al(C.lighten(C.MINT, 0.52f), pr ? 255 : 232) : (pr ? C.al(C.PANEL2, 255) : C.al(C.lighten(C.PANEL2, 0.06f), 225)),
+                    on ? C.lighten(C.MINT, 0.25f) : (pr ? C.lighten(C.MINT, 0.2f) : C.al(C.LINE2, 230)), on ? 2.6f : 1.8f);
+            textCShrink(c, "跟随游戏所驾驶船舶配色", (f[0] + f[2]) / 2f, f[1] + 39f, 24f, 18f, on ? ink() : C.CREAM, Paint.Align.CENTER, true, (f[2] - f[0]) - 78f);
+            textMShrink(c, "FOLLOW SHIP COLOURS", (f[0] + f[2]) / 2f, f[3] - 13f, 11.5f, 8.5f, on ? C.al(ink(), 180) : C.al(C.DIM, 225), Paint.Align.CENTER, true, (f[2] - f[0]) - 30f);
+            dot(c, f[0] + 32f, (f[1] + f[3]) / 2f, 7f, on ? ink() : C.al(C.LINE2, 235));
+            // ---- player-mode theme drop target, mirrored across the content centre
+            drawPlayerThemeTarget(c, themePlayerR, t);
+        } else if (settingsTab == 2) {
+            textC(c, "声音与反馈", cx + 12f, cy + 34f, 27f, C.CREAM, Paint.Align.LEFT, true);
+            textM(c, "按键音效与震动 · 触感反馈", cx + 164f, cy + 32f, 12.5f, C.al(C.DIM, 228), Paint.Align.LEFT, false);
+            textC(c, "按键音效", cx + 12f, cy + 90f, 17f, C.al(C.MINT, 235), Paint.Align.LEFT, true);
+            String[] sndCn = {"关闭音效", "清脆", "气泡", "机械", "和弦"};
+            String[] sndEn = {"SILENT", "CLICK", "POP", "TICK", "CHIME"};
+            for (int i = 0; i < 5; i++) {
+                float[] q = soundOptR[i];
+                boolean on = keySound == i, pr = ("__setsnd:" + i).equals(pressedKey);
+                int acc = i == 0 ? C.RED : C.MINT;
+                bevel(c, q[0], q[1], q[2], q[3], 14f, on ? C.al(acc, 64) : (pr ? C.al(C.PANEL2, 255) : C.al(C.PANEL, 228)),
+                        on ? C.lighten(acc, 0.25f) : C.al(C.LINE2, 205), on ? 2.4f : 1.4f);
+                textC(c, sndCn[i], (q[0] + q[2]) / 2f, q[1] + 40f, 22f, on ? C.CREAM : C.al(C.CREAM, 225), Paint.Align.CENTER, true);
+                textM(c, sndEn[i], (q[0] + q[2]) / 2f, q[3] - 15f, 11f, C.al(C.DIM, 215), Paint.Align.CENTER, false);
+                if (on) dot(c, q[2] - 15f, q[1] + 15f, 4.5f, C.al(acc, 245));
+            }
+
+            // vibration master switch + system settings shortcut
+            float[] h = hapticToggleR;
+            boolean hp = "__sethap".equals(pressedKey);
+            bevel(c, h[0], h[1], h[2], h[3], 14f, keyHaptic ? C.al(C.MINT, 64) : (hp ? C.al(C.PANEL2, 255) : C.al(C.PANEL, 228)),
+                    keyHaptic ? C.lighten(C.MINT, 0.25f) : C.al(C.LINE2, 205), keyHaptic ? 2.4f : 1.4f);
+            textC(c, Lang.t("震动反馈  ") + (keyHaptic ? Lang.t("开") : Lang.t("关")), (h[0] + h[2]) / 2f, h[1] + 44f, 23f, keyHaptic ? C.CREAM : C.al(C.CREAM, 225), Paint.Align.CENTER, true);
+            float[] sv = sysVibR;
+            boolean sp = "__setsysvib".equals(pressedKey);
+            bevel(c, sv[0], sv[1], sv[2], sv[3], 14f, sp ? C.al(C.PANEL2, 255) : C.al(C.PANEL, 228), C.al(C.LINE2, 205), sp ? 2.2f : 1.4f);
+            textC(c, "系统震动被关闭？前往系统震动设置", (sv[0] + sv[2]) / 2f, sv[1] + 34f, 19f, C.al(C.CREAM, 232), Paint.Align.CENTER, true);
+            textM(c, "SYSTEM VIBRATION SETTINGS", (sv[0] + sv[2]) / 2f, sv[3] - 14f, 10.5f, C.al(C.DIM, 215), Paint.Align.CENTER, false);
+
+            // 17.0.0: sliders instead of 3 chips — segmented bars modelled on the loading progress cells
+            sunHapticSlider(c, volSliderR, "按键音量", "KEY VOLUME", keyVolume, sliderDrag == 1, false);
+            sunHapticSlider(c, hapticSliderR, "震动强度", "HAPTIC STRENGTH", keyHapticLevel, sliderDrag == 2, true);
+            textM(c, "滑动调节 · 按键音效与震动仅作用于星盒界面按钮，不影响游戏内声音。", cx + 12f, cy + 664f, 12.5f, C.al(C.DIM, 220), Paint.Align.LEFT, false);
+        } else {
+            c.save();
+            c.clipRect(setContentR[0], setContentR[1], setContentR[2], setContentR[3]);
+            c.translate(0f, -settingsScroll);
+            float ax = cx + 12f, ay = cy;
+            textC(c, "关于星盒", ax, ay + 34f, 27f, C.CREAM, Paint.Align.LEFT, true);
+            textM(c, "STARBOX 17.0.0  ·  FOR STAR CITIZEN", ax + 120f, ay + 32f, 12.5f, C.al(C.DIM, 228), Paint.Align.LEFT, false);
+            textC(c, "当前版本", ax, ay + 82f, 17f, C.al(C.MINT, 235), Paint.Align.LEFT, true);
+            textC(c, "v" + BuildInfo.VERSION + "  ·  Android / iOS PWA / HarmonyOS NEXT", ax + 94f, ay + 82f, 18f, C.CREAM, Paint.Align.LEFT, true);
+            boolean up = K_CHECK_UPDATE.equals(pressedKey);
+            bevel(c, setUpdateR[0], setUpdateR[1], setUpdateR[2], setUpdateR[3], 14f,
+                    up ? C.al(C.MINT, 235) : C.al(C.MINT, 190), C.lighten(C.MINT, 0.25f), up ? 2.6f : 1.8f);
+            textC(c, "检测新版本", (setUpdateR[0] + setUpdateR[2]) / 2f, setUpdateR[1] + 48f, 22f, C.BG, Paint.Align.CENTER, true);
+
+            float pw = cr - ax - 28f;
+            textC(c, "致谢与灵感来源", ax, ay + 246f, 26f, C.al(C.MINT, 240), Paint.Align.LEFT, true);
+            line(c, ax, ay + 262f, cr - 12f, ay + 262f, C.al(C.LINE2, 130), 1.2f);
+            textC(c, "VerseCopilot  ·  作者 小黑", ax, ay + 310f, 32f, C.CREAM, Paint.Align.LEFT, true);
+            textM(c, "https://github.com/fuchunqing/VerseCopilot", ax, ay + 342f, 17f, C.al(C.MINT, 232), Paint.Align.LEFT, false);
+            float y1 = drawParagraph(c, CREDIT_VERSE_PARA,
+                    ax, ay + 382f, C.al(C.CREAM, 228), 21f, 32f, pw, false);
+            float y2 = y1 + 26f;
+            textC(c, "MERIDIAN  ·  作者 喵5", ax, y2 + 36f, 32f, C.CREAM, Paint.Align.LEFT, true);
+            textM(c, "https://github.com/NoctiluxM5/MERIDIAN", ax, y2 + 68f, 17f, C.al(C.MINT, 232), Paint.Align.LEFT, false);
+            float y3 = drawParagraph(c, CREDIT_MERIDIAN_PARA,
+                    ax, y2 + 108f, C.al(C.CREAM, 228), 21f, 32f, pw, false);
+            // 作者的话：蓝色标题 + 橙色正文（沿用原橙色字 20 / 行高 28 / 粗体），替代原橙色段落位置
+            textC(c, "作者的话", ax, setAuthorTitleY, 26f, C.al(C.BLUE, 248), Paint.Align.LEFT, true);
+            float ayy = setAuthorBodyY;
+            for (int ai = 0; ai < AUTHOR_PARAS.length; ai++) {
+                ayy = drawParagraph(c, AUTHOR_PARAS[ai], ax, ayy, C.al(C.ORANGE, 248), 20f, 28f, pw, true);
+                if (ai < AUTHOR_PARAS.length - 1) ayy += 12f;
+            }
+
+            float[] sp = setSupportR;
+            boolean spr = "__setsupport".equals(pressedKey);
+            bevel(c, sp[0] - 3f, sp[1] - 3f, sp[2] + 3f, sp[3] + 3f, 18f, 0, C.al(C.ORANGE, 40), 5f);
+            bevel(c, sp[0], sp[1], sp[2], sp[3], 16f, spr ? C.al(C.ORANGE, 235) : C.al(C.mix(C.ORANGE, C.PANEL, 0.38f), 240),
+                    C.lighten(C.ORANGE, 0.2f), spr ? 2.6f : 1.8f);
+            textC(c, "支持作者 · 爱发电", (sp[0] + sp[2]) / 2f, sp[1] + 40f, 25f, C.CREAM, Paint.Align.CENTER, true);
+            textM(c, "ifdian.net/a/StarBoxSC/plan", (sp[0] + sp[2]) / 2f, sp[3] - 16f, 11.5f, C.al(C.CREAM, 205), Paint.Align.CENTER, false);
+            float[] kp = setKofiR;
+            boolean kpr = "__setkofi".equals(pressedKey);
+            bevel(c, kp[0] - 3f, kp[1] - 3f, kp[2] + 3f, kp[3] + 3f, 18f, 0, C.al(C.BLUE, 40), 5f);
+            bevel(c, kp[0], kp[1], kp[2], kp[3], 16f, kpr ? C.al(C.BLUE, 235) : C.al(C.mix(C.BLUE, C.PANEL, 0.34f), 240),
+                    C.lighten(C.BLUE, 0.2f), kpr ? 2.6f : 1.8f);
+            textC(c, "支持作者 · Ko-fi", (kp[0] + kp[2]) / 2f, kp[1] + 40f, 25f, C.CREAM, Paint.Align.CENTER, true);
+            textM(c, "ko-fi.com/fuyoosc", (kp[0] + kp[2]) / 2f, kp[3] - 16f, 11.5f, C.al(C.CREAM, 205), Paint.Align.CENTER, false);
+            textC(c, "点击投喂作者，加速星盒开发（和让作者熬更多的夜）！", (sp[0] + sp[2]) / 2f, sp[3] + 26f, 13f,
+                    C.al(C.DIM, 225), Paint.Align.CENTER, false);
+            c.restore();
+        }
+        c.restore();
+        if (lay) c.restore();
+        // 右下角常驻作者署名（所有栏目均显示，仅文字无底框）
+        textC(c, "作者: FUYOO", W - M - 22f, DH - M - 18f, 21f,
+                C.al(C.lighten(C.mix(C.MINT, C.CREAM, 0.45f), 0.20f), 250), Paint.Align.RIGHT, true);
+        drawThemeGhost(c, t);
+    }
+
+    private int themeIndex(String key) {
+        if (key == null) return -1;
+        for (int i = 0; i < Theme.count(); i++) if (key.equals(Theme.keyAt(i))) return i;
+        return -1;
+    }
+
+    /** 配色页右侧：非驾驶状态主题色拖放目标（与左侧「跟随飞船」等大、关于中轴对称）。 */
+    private void drawPlayerThemeTarget(Canvas c, float[] r, long t) {
+        boolean has = playerThemeKey != null && !playerThemeKey.isEmpty() && Theme.has(playerThemeKey);
+        int idx = has ? themeIndex(playerThemeKey) : -1;
+        int accent = idx >= 0 ? Theme.accentAt(idx) : C.MINT;
+        int fill = idx >= 0 ? Theme.fillAt(idx) : C.PANEL2;
+        float pulse = 0.5f + 0.5f * Fx.wave(t, 1600f, 0f);
+        boolean hot = themeDropHot && themeDragging;
+        float cut = 16f;
+        // soft breathing rim invites a drop; while hovering it turns into a strong glow
+        int glowA = hot ? (int) (125 + 70 * pulse) : (int) (26 + 30 * pulse);
+        bevel(c, r[0] - 4f, r[1] - 4f, r[2] + 4f, r[3] + 4f, cut + 3f, 0, C.al(hot ? accent : C.MINT, glowA), hot ? 6f : 3.2f);
+        float fl = Fx.burst(t, themeDropFlashAt, 640);
+        if (fl < 1f) {
+            float grow = 8f + 20f * Fx.outCubic(fl);
+            bevel(c, r[0] - grow, r[1] - grow, r[2] + grow, r[3] + grow, cut + 6f, 0,
+                    C.al(accent, (int) (210 * (1f - fl))), 3.4f);
+        }
+        int baseFill = hot ? C.al(C.mix(C.PANEL2, accent, 0.34f), 248) : C.al(C.lighten(C.PANEL2, 0.05f), 228);
+        bevel(c, r[0], r[1], r[2], r[3], cut, baseFill,
+                hot ? C.lighten(accent, 0.30f) : (has ? C.al(accent, 190) : C.al(C.LINE2, 230)), hot ? 3.4f : 1.8f);
+        line(c, r[0] + cut + 6f, r[1] + 7f, r[0] + cut + 24f, r[1] + 7f, C.al(hot ? accent : C.LINE2, 155), 1.5f);
+        line(c, r[2] - cut - 6f, r[3] - 7f, r[2] - cut - 24f, r[3] - 7f, C.al(hot ? accent : C.LINE2, 155), 1.5f);
+
+        float sx = r[0] + 32f, sy = (r[1] + r[3]) / 2f;
+        if (has) {
+            ring(c, sx, sy, 13f, C.al(accent, 235), 2.2f);
+            dot(c, sx, sy, 8.5f, fill);
+        } else {
+            ring(c, sx, sy, 13f, C.al(C.DIM, 225), 1.8f);
+            dot(c, sx, sy, 3.2f + 1.2f * pulse, C.al(C.DIM, 190));
+        }
+        float w = r[2] - r[0];
+        if (w < 430f) {
+            textCShrink(c, "按住色块拖动至此", (r[0] + r[2]) / 2f, r[1] + 31f, 21f, 15f,
+                    hot ? C.CREAM : C.al(C.CREAM, 240), Paint.Align.CENTER, true, w - 72f);
+            textCShrink(c, "设置非驾驶状态主题色", (r[0] + r[2]) / 2f, r[1] + 56f, 21f, 15f,
+                    hot ? C.CREAM : C.al(C.CREAM, 240), Paint.Align.CENTER, true, w - 24f);
+        } else {
+            textCShrink(c, "按住色块拖动至此设置非驾驶状态主题色", (r[0] + r[2]) / 2f, r[1] + 39f, 24f, 17f,
+                    hot ? C.CREAM : C.al(C.CREAM, 242), Paint.Align.CENTER, true, w - 78f);
+        }
+        textMShrink(c, "DROP COLOUR · NON-PILOT THEME", (r[0] + r[2]) / 2f, r[3] - 13f, 11.5f, 8.5f,
+                C.al(has ? accent : C.DIM, 225), Paint.Align.CENTER, true, w - 28f);
+    }
+
+    /** Ghost colour disc that follows the finger after a long press on a colour tile. */
+    private void drawThemeGhost(Canvas c, long t) {
+        if (!themeDragging || themePendingKey == null) return;
+        int idx = themeIndex(themePendingKey);
+        if (idx < 0) return;
+        int accent = Theme.accentAt(idx), fill = Theme.fillAt(idx);
+        float dia = !themeBtnR.isEmpty() ? (themeBtnR.get(0)[2] - themeBtnR.get(0)[0]) : 120f;
+        float rad = Math.max(44f, Math.min(dia * 0.5f, 92f));
+        float x = themeGhostX, y = themeGhostY;
+        float pulse = 0.5f + 0.5f * Fx.wave(t, 900f, 0f);
+        dot(c, x, y, rad + 12f + 4f * pulse, C.al(accent, (int) (26 + 18 * pulse)));
+        dot(c, x, y, rad, C.al(fill, 150));
+        ring(c, x, y, rad, C.al(C.lighten(accent, 0.28f), 240), 3.2f);
+        ring(c, x, y, Math.max(2f, rad - 6f), C.al(accent, 110), 1.4f);
+        ring(c, x, y, Math.max(1f, rad - 12f), C.al(C.CREAM, 42), 1f);
+        arc(c, x, y, rad - 3f, -70f + 30f * pulse, 60f, C.al(C.CREAM, 190), 2.2f);
+        if (themeDropHot) {
+            dot(c, x, y, rad + 22f + 6f * pulse, C.al(accent, 34));
+            ring(c, x, y, rad + 12f, C.al(C.lighten(accent, 0.35f), 160), 1.8f);
         }
     }
 
@@ -3730,8 +6882,8 @@ public class CockpitView extends View {
         String bs = s == null ? "none" : s.bridgeStatus;
         boolean live = "live".equals(bs);
         String modeCn = preview
-                ? (mode == MODE_PLAYER ? "玩家模式" : "飞船模式")
-                : (mode == MODE_SHIP ? "飞船模式" : (mode == MODE_PLAYER ? "玩家模式" : (live ? "等待中" : "连接断开")));
+                ? (mode == MODE_PLAYER ? "玩家模式" : "载具模式")
+                : (mode == MODE_SHIP ? "载具模式" : (mode == MODE_PLAYER ? "玩家模式" : (live ? "等待中" : "连接断开")));
         int stCol = preview ? C.MINT : (live ? C.MINT : ("auth_error".equals(bs) ? C.RED : ("stale".equals(bs) ? C.ORANGE : C.DIM)));
         boolean pr = K_SETTINGS.equals(pressedKey);
         boolean active = live || preview;
@@ -3772,28 +6924,32 @@ public class CockpitView extends View {
     private void drawLinkBtn(Canvas c, Snapshot s, long t) {
         float l = teleR[0], tp = teleR[1], r = teleR[2], b = teleR[3];
         boolean pressed = K_LINK.equals(pressedKey) || overlay;
+        float lw = r - l, lh = b - tp;
+        float u = clamp(lw / 268f, 0.88f, 1.28f);   // every reading scales with the panel width
+        float tfs = Math.min(31f, 27f * u);
         String bs = s == null ? "none" : s.bridgeStatus;
         int col = "live".equals(bs) ? C.MINT : "auth_error".equals(bs) ? C.RED
                 : ("stale".equals(bs) || "offline".equals(bs)) ? C.HOT : C.DIM;
         bevel(c, l, tp, r, b, 16f, pressed ? C.al(C.PANEL2, 255) : C.al(C.PANEL, 215),
                 pressed ? C.lighten(C.MINT, 0.2f) : C.al(C.LINE2, 215), pressed ? 2.6f : 1.6f);
-        line(c, l + 20f, tp + 1.2f, l + 58f, tp + 1.2f, C.al(C.MINT, 215), 2.6f);
-        textC(c, "游戏连接", l + 20f, tp + 42f, 27f, C.CREAM, Paint.Align.LEFT, true);
+        line(c, l + 20f, tp + 1.2f, l + 20f + 38f * u, tp + 1.2f, C.al(C.MINT, 215), 2.6f);
+        textC(c, "游戏连接", l + 20f, tp + lh * 0.44f, tfs, C.CREAM, Paint.Align.LEFT, true);
         // signal bars + state dot stay on the title row so the second line is never crowded
-        float bx = r - 92f, by = tp + 44f;
+        float bw2 = 9f * Math.min(1.12f, u), bgap = 14f * Math.min(1.12f, u);
+        float bx = r - 22f - (bw2 * 4f + bgap * 3f), by = tp + lh * 0.46f;
         for (int i = 0; i < 4; i++) {
             float ph = (float) (((t / 620.0) + i * 0.22) % 1.0);
-            float h = 8f + 22f * (0.35f + 0.65f * (float) Math.abs(Math.sin(ph * Math.PI)));
-            if (!"live".equals(bs)) h = 6f + i * 2.5f;
-            rr(c, bx + i * 14f, by - h, bx + i * 14f + 9f, by, 2f, C.al(col, "live".equals(bs) ? 235 : 150));
+            float hh = (8f + 22f * (0.35f + 0.65f * (float) Math.abs(Math.sin(ph * Math.PI)))) * Math.min(1.18f, u);
+            if (!"live".equals(bs)) hh = 6f + i * 2.5f;
+            rr(c, bx + i * (bw2 + 5f * u), by - hh, bx + i * (bw2 + 5f * u) + bw2, by, 2f, C.al(col, "live".equals(bs) ? 235 : 150));
         }
-        dot(c, r - 22f, tp + 22f, 5f, col);
+        dot(c, r - 22f, tp + 22f, 5f * Math.min(1.2f, u), col);
         // second line carries the remaining two readings (latency is on the mode board) at the same
         // size as the title; no ship name
         String sub = "live".equals(bs) ? perfSub(s)
                 : ("auth_error".equals(bs) ? "口令被拒" : (("stale".equals(bs) || "offline".equals(bs)) ? "数据停更" : "等待游戏"));
-        textCShrink(c, sub, l + 20f, tp + 78f, 27f, 16f,
-                "live".equals(bs) ? C.al(C.MINT, 240) : C.al(C.DIM, 225), Paint.Align.LEFT, true, (r - l) - 40f);
+        textCShrink(c, sub, l + 20f, tp + lh * 0.82f, tfs, 16f,
+                "live".equals(bs) ? C.al(C.MINT, 240) : C.al(C.DIM, 225), Paint.Align.LEFT, true, lw - 40f);
     }
 
     /**
@@ -3801,45 +6957,457 @@ public class CockpitView extends View {
      * from the top, so a new notification completely covers the previous one. Expanded: every card is
      * listed under the bar, newest first; a tap anywhere on the stack folds it back.
      */
-    private void drawNotifBar(Canvas c, long t) {
+    private void drawStarBar(Canvas c, long t) {
         float l = notifR[0], tp = notifR[1], r = notifR[2], b = notifR[3];
-        boolean pressed = K_NOTIF.equals(pressedKey);
-        if (notifs.isEmpty()) {
-            bevel(c, l, tp, r, b, 16f, pressed ? C.al(C.PANEL2, 255) : C.al(C.PANEL, 205), C.al(C.LINE2, 205), 1.6f);
-            line(c, l + 20f, tp + 1.2f, l + 62f, tp + 1.2f, C.al(C.MINT, 215), 2.6f);
-            textM(c, "通知 NOTIFICATIONS", l + 20f, tp + 26f, 12f, C.al(C.DIM, 215), Paint.Align.LEFT, true);
-            textC(c, "暂无通知", l + 20f, tp + 64f, 24f, C.al(C.DIM, 230), Paint.Align.LEFT, true);
-            textM(c, "长按可设置通知类型", r - 20f, tp + 62f, 12.5f, C.al(C.DIM2, 240), Paint.Align.RIGHT, false);
-            return;
+        Snapshot s = snap;
+        int st = starState;
+        boolean hasShip = s != null && (s.hasVehicle || s.seatOnly) && st != SB_PLAYER;
+        String makerKey = hasShip ? Theme.detect(s.shipMaker, s.shipClass) : null;
+        int accent = makerKey != null ? Theme.accentOf(makerKey) : C.MINT;
+        int borderCol = accent;
+        if (st == SB_MISSILE) borderCol = C.RED;
+        else if (st == SB_BOOST && s != null && s.boostReserves < 0.25f) borderCol = C.ORANGE;
+
+        int fill = C.al(C.mix(C.PANEL, C.BG, 0.62f), 248);
+        bevel(c, l, tp, r, b, 16f, fill, C.al(borderCol, 210), 1.7f);
+        float glow = Fx.wave(t, 2800f, 0f);
+        int glowA = 16 + (int) (14 * glow);
+        if (st == SB_MISSILE) glowA += (int) (44 * (0.5f + 0.5f * Fx.wave(t, 620f, 0f)));
+        bevel(c, l - 2.5f, tp - 2.5f, r + 2.5f, b + 2.5f, 18f, 0, C.al(borderCol, glowA), 3.6f);
+
+        c.save();
+        c.clipRect(l + 2f, tp + 2f, r - 2f, b - 2f);
+        // MERIDIAN-style state swap: the outgoing state glides up while fading, the incoming one rises in
+        float p = Fx.smooth(clamp01((t - starStateAt) / 260f));
+        if (starPrevState != st && p < 0.999f) drawStarContent(c, starPrevState, s, t, l, tp, r, b, 1f - p, -5f * p, makerKey);
+        drawStarContent(c, st, s, t, l, tp, r, b, p, (1f - p) * 9f, makerKey);
+        c.restore();
+
+        drawStarHit(c, t, l, tp, r, b, borderCol);
+        drawStarHitBand(c, t, borderCol);
+    }
+
+    private static String starEta(float sec) {
+        int s = (int) Math.max(0f, Math.ceil(sec));
+        return String.format(Locale.US, "%02d:%02d", s / 60, s % 60);
+    }
+
+    /** One 星动栏 state, drawn into the bar rect with an alpha / vertical offset for the swap. */
+    private void drawStarContent(Canvas c, int state, Snapshot s, long t, float l, float tp, float r, float b,
+                                 float alpha, float dy, String makerKey) {
+        if (alpha <= 0.004f) return;
+        boolean lay = layer(c, alpha);
+        c.save();
+        c.translate(0f, dy);
+        float w = r - l, h = b - tp, cy = (tp + b) / 2f;
+        int accent = makerKey != null ? Theme.accentOf(makerKey) : C.MINT;
+        int hot = makerKey != null ? Theme.hotOf(makerKey) : C.HOT;
+        float br = Fx.wave(t, 2400f, 0f);
+
+        switch (state) {
+            case SB_MAKER: {
+                String en = Theme.enOf(makerKey).toUpperCase(Locale.US);
+                String cn = Theme.cnOf(makerKey);
+                // breathing accent rail on the left edge
+                rr(c, l + 12f, tp + 18f, l + 18f, b - 18f, 3f, C.al(accent, (int) (160 + 80 * br)));
+                float ox = l + 30f;
+                boolean gv = isGroundVehicle(s);
+                String gn = s != null && s.shipName != null ? s.shipName.replace("\n", " ").trim() : "";
+                String head = gv ? (!gn.isEmpty() ? gn.toUpperCase(Locale.US) + "  ·  VEHICLE"
+                        : "载具制造商  ·  VEHICLE MAKER")
+                        : "飞船制造商  ·  SHIP MANUFACTURER";
+                if (gv) textCShrink(c, head, ox, tp + 25f, 11.5f, 8.5f, C.al(C.DIM, 230), Paint.Align.LEFT, true, Math.max(70f, w - 196f));
+                else textC(c, head, ox, tp + 25f, 11.5f, C.al(C.DIM, 230), Paint.Align.LEFT, true);
+                textC(c, cn, r - 22f, tp + 25f, 12f, C.al(C.mix(accent, C.CREAM, 0.35f), 238), Paint.Align.RIGHT, true);
+                float maxW = Math.max(80f, w - 152f);
+                float fs = Math.min(38f, fitSize(en, 38f, 17f, true, true, maxW));
+                float tw = measure(en, fs, true, true);
+                float by = tp + 68f;
+                textC(c, en, ox, by, fs, C.al(C.mix(C.CREAM, accent, 0.22f), 246), Paint.Align.LEFT, true);
+                // MERIDIAN loop: a light band sweeps across the builder name every 3.3 s
+                float cyc = Fx.frac((double) t / 3300.0);
+                if (cyc > 0.18f && cyc < 0.50f) {
+                    float sw = Fx.smooth(clamp01((cyc - 0.18f) / 0.32f));
+                    float bandW = Math.max(56f, tw * 0.16f);
+                    float bx = ox - bandW + (tw + bandW * 2f) * sw;
+                    float cl = Math.max(ox, bx - bandW * 0.5f), cr = Math.min(ox + tw, bx + bandW * 0.5f);
+                    if (cr > cl) {
+                        c.save(); c.clipRect(cl, by - fs * 0.95f, cr, by + fs * 0.30f);
+                        textC(c, en, ox, by, fs, C.al(C.lighten(C.CREAM, 0.7f), 232), Paint.Align.LEFT, true);
+                        c.restore();
+                    }
+                }
+                // underline grows with the breath; a spark keeps travelling along it
+                float uw = Math.min(maxW, tw + 6f);
+                line(c, ox, b - 15f, ox + uw * (0.72f + 0.28f * br), b - 15f, C.al(accent, 150), 1.6f);
+                dot(c, ox + uw * Fx.frac((double) t / 2600.0), b - 15f, 2.6f, C.al(hot, 240));
+                // brand monogram chip on the right
+                float cw = 88f, ch = 38f;
+                float chx = r - 20f - cw, chy = tp + 37f;
+                bevel(c, chx, chy, chx + cw, chy + ch, 10f, C.al(C.BG, 185), C.al(accent, 175), 1.4f);
+                textC(c, makerKey, chx + cw / 2f, chy + ch / 2f + 6.5f, 19f, C.al(C.lighten(accent, 0.15f), 250), Paint.Align.CENTER, true);
+                break;
+            }
+            case SB_QUANTUM: {
+                String dest = s != null && s.qDest != null && !s.qDest.trim().isEmpty() ? s.qDest.trim() : "跃迁中";
+                float progRaw;
+                if (starQTotal > 0.05f && s != null && s.hasEta) progRaw = clamp01(1f - s.eta / starQTotal);
+                else progRaw = clamp01((t - starQAt) / 30000f) * 0.9f;
+                starQProgTw.set(progRaw, t, 320);
+                float prog = clamp01(starQProgTw.sample(t));
+                textC(c, "量子跃迁  ·  QUANTUM JUMP", l + 26f, tp + 25f, 11.5f, C.al(C.DIM, 230), Paint.Align.LEFT, true);
+                String ds = "→ " + dest;
+                float dmax = Math.max(80f, w - 246f);
+                float dfs = Math.min(32f, fitSize(ds, 32f, 17f, true, true, dmax));
+                textC(c, ds, l + 26f, tp + 60f, dfs, C.al(C.CREAM, 246), Paint.Align.LEFT, true);
+                textC(c, "预计到达  ETA", r - 26f, tp + 25f, 11.5f, C.al(C.DIM, 230), Paint.Align.RIGHT, true);
+                textC(c, s != null && s.hasEta ? starEta(s.eta) : "--:--", r - 26f, tp + 58f, 27f, C.al(C.mix(accent, C.CREAM, 0.25f), 248), Paint.Align.RIGHT, true);
+                float bx0 = l + 26f, bx1 = r - 26f, bw = bx1 - bx0, pby = b - 25f, ph = 8f;
+                rr(c, bx0, pby, bx1, pby + ph, 4f, C.al(C.BG, 232));
+                rrS(c, bx0, pby, bx1, pby + ph, 4f, C.al(C.LINE2, 190), 1.2f);
+                float hx = bx0 + bw * prog;
+                if (hx > bx0 + 1f) {
+                    rr(c, bx0, pby, hx, pby + ph, 4f, C.al(C.mix(accent, C.CREAM, 0.20f), 240));
+                    rr(c, Math.max(bx0, hx - 26f), pby, hx, pby + ph, 4f, C.al(C.lighten(accent, 0.55f), 232));
+                }
+                // scanning shimmer inside the filled part (real-time position feel)
+                float sw = Fx.frac((double) t / 1600.0), sx0 = bx0 + sw * bw;
+                for (int k = 0; k < 5; k++) {
+                    float xx = sx0 + k * 3f;
+                    if (xx > bx0 && xx < hx) line(c, xx, pby - 2f, xx, pby + ph + 2f, C.al(C.CREAM, 92 - k * 16), 1.6f);
+                }
+                dot(c, bx0, pby + ph / 2f, 4.2f, C.al(C.DIM, 240));
+                float ep = 0.5f + 0.5f * Fx.wave(t, 1200f, 0f);
+                ring(c, bx1, pby + ph / 2f, 4f + 3.2f * ep, C.al(accent, (int) (165 - 120 * ep)), 1.6f);
+                dot(c, bx1, pby + ph / 2f, 3.6f, C.al(accent, 250));
+                // ship marker riding the bar
+                dot(c, hx, pby + ph / 2f, 6.8f, C.al(C.BG, 255));
+                ring(c, hx, pby + ph / 2f, 5.4f, C.al(C.CREAM, 250), 2f);
+                textC(c, "起点", bx0, b - 6f, 9.5f, C.al(C.DIM, 215), Paint.Align.LEFT, false);
+                textC(c, "终点", bx1, b - 6f, 9.5f, C.al(C.DIM, 215), Paint.Align.RIGHT, false);
+                break;
+            }
+            case SB_LANDING: {
+                boolean landed = s != null && s.isLanded;
+                boolean hasAlt = s != null && s.hasRadarAlt;
+                float alt = landed ? 0f : (hasAlt ? Math.max(0f, s.radarAlt) : 0f);
+                // 17.0.0 final: the left side mirrors the gear readout on the right — one prominent
+                // line in the same size / baseline / pulse, full text 距接触面距离：xxM.
+                String apre = "距接触面距离：";
+                String alts = landed ? "0M" : (hasAlt ? String.format(Locale.US, "%.0fM", alt) : "--M");
+                float apulse = landed ? 1f : 0.82f + 0.18f * Fx.wave(t, 900f, 0f);
+                float amax = Math.max(150f, w * 0.36f);
+                float afs = fitSize(apre + alts, 34f, 18f, true, true, amax);
+                afs = Math.min(afs, h * 0.42f);
+                float apw = measure(apre, afs, true, true), avw = measure(alts, afs, true, true);
+                float ax = l + 24f, ay = tp + h * 0.62f;
+                textC(c, apre, ax, ay, afs, C.al(C.CREAM, 242), Paint.Align.LEFT, true);
+                textC(c, alts, ax + apw, ay, afs, C.al(accent, (int) (250 * apulse)), Paint.Align.LEFT, true);
+                textC(c, landed ? "已着陆  ·  LANDED" : "雷达高度  ·  RADAR ALT", ax, tp + h * 0.87f, Math.min(12.5f, h * 0.15f),
+                        C.al(C.mix(accent, C.CREAM, 0.30f), 230), Paint.Align.LEFT, true);
+                // Prominent gear status across the middle / centre-right: 起落架状态：展开 / 收回
+                String g = s != null && s.gear != null ? s.gear.toUpperCase(Locale.US) : "";
+                String gtxt, gsub; int gcol; float pulse = 0.82f + 0.18f * Fx.wave(t, 900f, 0f);
+                if (g.contains("DEPLOYING")) { gtxt = "展开"; gsub = "展开中  ·  DEPLOYING"; gcol = C.LIME; }
+                else if (g.contains("DEPLOYED")) { gtxt = "展开"; gsub = "已放下  ·  DEPLOYED"; gcol = C.LIME; }
+                else if (g.contains("RETRACTING")) { gtxt = "收回"; gsub = "收回中  ·  RETRACTING"; gcol = C.ORANGE; }
+                else if (g.contains("RETRACTED")) { gtxt = "收回"; gsub = "已收起  ·  RETRACTED"; gcol = C.ORANGE; }
+                else { gtxt = "—"; gsub = "状态未知  ·  UNKNOWN"; gcol = C.DIM; pulse = 1f; }
+                String pre = "起落架状态：";
+                float gmax = Math.max(140f, w * 0.36f);
+                float gfs = fitSize(pre + gtxt, 34f, 19f, true, true, gmax);
+                float pw = measure(pre, gfs, true, true), vw = measure(gtxt, gfs, true, true);
+                float gx = r - 24f - (pw + vw), gy = tp + h * 0.62f;   // hug the right edge
+                textC(c, pre, gx, gy, gfs, C.al(C.CREAM, 242), Paint.Align.LEFT, true);
+                textC(c, gtxt, gx + pw, gy, gfs, C.al(gcol, (int) (250 * pulse)), Paint.Align.LEFT, true);
+                textC(c, gsub, r - 24f, tp + h * 0.87f, Math.min(12.5f, h * 0.15f), C.al(C.mix(gcol, C.CREAM, 0.30f), 230), Paint.Align.RIGHT, true);
+                // centre gap gets the same dim breathing STARBOX mark as player mode when there is room
+                float leftEnd = ax + apw + avw;
+                if (gx - leftEnd > 140f) {
+                    float cxk = (l + r) / 2f, br2 = 0.5f + 0.5f * Fx.wave(t, 2600f, 0f);
+                    float cfs = Math.min(20f, Math.max(13f, w * 0.022f));
+                    int ccol = C.al(C.mix(accent, C.DIM, 0.45f), (int) (72 + 78 * br2));
+                    textC(c, "STARBOX", cxk, cy + 4f, cfs, ccol, Paint.Align.CENTER, true);
+                    float hw2 = Math.max(24f, measure("STARBOX", cfs, true, true) * 0.5f + 8f + 4f * br2);
+                    line(c, cxk - hw2, tp + 22f, cxk + hw2, tp + 22f, C.al(accent, (int) (34 + 40 * br2)), 1.2f);
+                    line(c, cxk - hw2, b - 18f, cxk + hw2, b - 18f, C.al(accent, (int) (34 + 40 * br2)), 1.2f);
+                    dot(c, cxk, tp + 22f, 1.8f + 1.0f * br2, C.al(accent, (int) (90 + 90 * br2)));
+                }
+                break;
+            }
+            case SB_BOOST: {
+                float res = s != null && s.hasBoost ? clamp01(s.boostReserves) : 0f;
+                starBoostTw.set(res, t, 190);
+                float val = clamp01(starBoostTw.sample(t));
+                boolean low = res < 0.25f;
+                int bcol = low ? C.ORANGE : accent;
+                float pulse = low ? (0.55f + 0.45f * Fx.wave(t, 520f, 0f)) : 1f;
+                textC(c, "加力  ·  BOOST", l + 26f, tp + 27f, 13.5f, C.al(low ? C.ORANGE : C.DIM, 238), Paint.Align.LEFT, true);
+                textC(c, String.format(Locale.US, "%d%%", Math.round(res * 100f)), r - 26f, tp + 34f, 25f,
+                        C.al(low ? C.lighten(C.ORANGE, 0.25f) : C.CREAM, 250), Paint.Align.RIGHT, true);
+                float bx0 = l + 26f, bx1 = r - 26f, pby = tp + 48f, ph = 22f;
+                rr(c, bx0, pby, bx1, pby + ph, 6f, C.al(C.BG, 230));
+                rrS(c, bx0, pby, bx1, pby + ph, 6f, C.al(C.mix(bcol, C.LINE2, 0.4f), 205), 1.4f);
+                float hx = bx0 + (bx1 - bx0) * val;
+                if (hx > bx0 + 1f) {
+                    rr(c, bx0, pby, hx, pby + ph, 6f, C.al(C.mix(bcol, C.BG, 0.12f), (int) (195 + 50 * pulse)));
+                    rr(c, Math.max(bx0, hx - 30f), pby, hx, pby + ph, 6f, C.al(C.lighten(bcol, 0.55f), 236));
+                    c.save(); c.clipRect(bx0, pby, hx, pby + ph);
+                    float off = (float) (Fx.frac((double) t / 700.0) * 24f);
+                    for (float sx = bx0 - 40f + off; sx < hx; sx += 24f) line(c, sx, pby + ph, sx + 14f, pby, C.al(C.BG, 72), 4f);
+                    c.restore();
+                }
+                for (int i = 1; i < 10; i++) {
+                    float tx = bx0 + (bx1 - bx0) * i / 10f;
+                    line(c, tx, pby - 3f, tx, pby + ph + 3f, C.al(C.LINE2, 125), 1.2f);
+                }
+                dot(c, hx, pby + ph / 2f, 5.8f, C.al(C.BG, 255));
+                ring(c, hx, pby + ph / 2f, 5.0f, C.al(C.lighten(bcol, 0.5f), 250), 2f);
+                if (low) textC(c, "加力不足", r - 26f, b - 7f, 10.5f, C.al(C.ORANGE, (int) (175 + 75 * pulse)), Paint.Align.RIGHT, true);
+                break;
+            }
+            case SB_MISSILE: {
+                float strobe = 0.5f + 0.5f * Fx.wave(t, 520f, 0f);
+                float pulse = 0.6f + 0.4f * Fx.wave(t, 900f, 0f);
+                bevel(c, l + 3f, tp + 3f, r - 3f, b - 3f, 14f, C.al(C.RED, (int) (22 + 24 * strobe)), 0, 0f);
+                // scrolling hazard stripes (clipped to the bar interior)
+                c.save(); c.clipRect(l + 18f, tp + 12f, r - 18f, b - 12f);
+                float off = (float) (Fx.frac((double) t / 900.0) * 34f);
+                for (float sx = l - 60f + off; sx < r + 60f; sx += 34f) {
+                    line(c, sx, b, sx + 26f, tp, C.al(C.RED, 26), 8f);
+                }
+                c.restore();
+                brackets(c, l + 14f, tp + 12f, r - 14f, b - 12f, 24f, C.al(C.RED, (int) (130 + 110 * pulse)), 2.2f);
+                float tx = l + 56f, ty = cy;
+                float tw = 25f + 2.4f * strobe;
+                int wc = C.al(C.lighten(C.RED, 0.35f), 250);
+                line(c, tx - tw * 0.55f, ty + tw * 0.48f, tx, ty - tw * 0.52f, wc, 3.2f);
+                line(c, tx, ty - tw * 0.52f, tx + tw * 0.55f, ty + tw * 0.48f, wc, 3.2f);
+                line(c, tx - tw * 0.55f, ty + tw * 0.48f, tx + tw * 0.55f, ty + tw * 0.48f, wc, 3.2f);
+                line(c, tx, ty - tw * 0.16f, tx, ty + tw * 0.16f, wc, 3f);
+                dot(c, tx, ty + tw * 0.33f, 2.0f, wc);
+                float avail = Math.max(100f, w - 220f);
+                float fs = Math.min(44f, fitSize("导弹预警", 44f, 20f, true, true, avail));
+                textC(c, "导弹预警", l + 92f, tp + 61f, fs, C.al(C.lighten(C.RED, 0.30f + 0.20f * strobe), 250), Paint.Align.LEFT, true);
+                float efs = Math.min(17f, Math.max(10f, w * 0.027f));
+                textC(c, "MISSILE WARNING", r - 28f, tp + 43f, efs, C.al(C.lighten(C.RED, 0.45f), 238), Paint.Align.RIGHT, true);
+                float ba = 0.4f + 0.6f * (Fx.frac((double) t / 700.0) < 0.5 ? 1f : 0.35f);
+                textC(c, "导弹来袭  ·  立即规避", r - 28f, tp + 67f, 11.5f,
+                        C.al(C.mix(C.RED, C.CREAM, 0.25f), (int) (235 * ba)), Paint.Align.RIGHT, true);
+                break;
+            }
+            case SB_PLAYER: {
+                String loc = s != null && s.locName != null && !s.locName.trim().isEmpty() ? s.locName.trim() : "位置未知";
+                String pname = s != null && s.playerName != null && !s.playerName.trim().isEmpty() ? s.playerName.trim() : "玩家";
+                float cx = (l + r) / 2f;
+                float cfs = Math.min(19f, Math.max(12f, w * 0.022f));
+                float markHalf = measureRaw("STARBOX", cfs, true, true) * 0.5f + 8f;
+                float centerKeep = Math.max(markHalf + 14f, Math.min(66f, w * 0.085f));
+                float leftX = l + 30f, rightX = r - 30f;
+                float sideMax = Math.max(118f, cx - centerKeep - leftX);
+                float rightMax = Math.max(110f, rightX - (cx + centerKeep));
+                // 17.0.0 final: split a bilingual location (中文站名 + English name) into two
+                // large stacked lines instead of shrinking one long line to ~13sp. The main line
+                // targets ~3x the old size; short addresses (Area18 …) still use a single big line.
+                String cnPart = loc, enPart = "";
+                boolean hasCjk = false;
+                for (int i = 0; i < loc.length(); i++) {
+                    char ch = loc.charAt(i);
+                    if (ch >= 0x3400 && ch <= 0x9FFF) { hasCjk = true; break; }
+                }
+                if (hasCjk) {
+                    boolean seenCjk = false, split = false;
+                    for (int i = 0; i < loc.length(); i++) {
+                        char ch = loc.charAt(i);
+                        if (ch >= 0x3400 && ch <= 0x9FFF) { seenCjk = true; continue; }
+                        if (seenCjk && !split && ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z'))) {
+                            cnPart = loc.substring(0, i).trim();
+                            enPart = loc.substring(i).trim();
+                            split = true;
+                            break;
+                        }
+                    }
+                }
+                boolean stacked = !enPart.isEmpty() && cnPart.length() > 0 && !cnPart.equals(loc);
+                // ---- left: current location, prominent
+                rr(c, l + 12f, tp + 18f, l + 18f, b - 18f, 3f, C.al(accent, (int) (150 + 70 * br)));
+                textC(c, "当前位置  ·  CURRENT LOCATION", leftX, tp + 23f, 10.5f, C.al(C.DIM, 225), Paint.Align.LEFT, true);
+                float lsz, ltw, lby;
+                float mainMaxW;
+                if (stacked) {
+                    lsz = fitSize(cnPart, 38f, 18f, true, false, sideMax);
+                    float esz = fitSize(enPart, 21f, 11f, true, false, sideMax);
+                    lby = tp + 56f;
+                    textC(c, cnPart, leftX, lby, lsz, C.al(C.CREAM, 246), Paint.Align.LEFT, false);
+                    textC(c, enPart, leftX, tp + 81f, esz, C.al(C.mix(C.CREAM, accent, 0.25f), 232), Paint.Align.LEFT, false);
+                    ltw = Math.max(measure(cnPart, lsz, true, false), measure(enPart, esz, true, false));
+                    mainMaxW = measure(cnPart, lsz, true, false);
+                } else {
+                    lsz = fitSize(loc, 38f, 16f, true, false, sideMax);
+                    lby = tp + 65f;
+                    textC(c, loc, leftX, lby, lsz, C.al(C.CREAM, 246), Paint.Align.LEFT, false);
+                    ltw = measure(loc, lsz, true, false);
+                    mainMaxW = ltw;
+                }
+                ltw = Math.min(sideMax, ltw);
+                float uy = b - 13f;
+                rr(c, leftX, uy - 1f, leftX + ltw * (0.72f + 0.28f * br), uy + 1f, 1f, C.al(accent, 150));
+                dot(c, leftX + ltw * Fx.frac((double) t / 2600.0), uy, 2.6f, C.al(hot, 240));
+                float cyc = Fx.frac((double) t / 3300.0);
+                if (cyc > 0.18f && cyc < 0.50f && mainMaxW > 1f) {
+                    float sw = Fx.smooth(clamp01((cyc - 0.18f) / 0.32f));
+                    float bandW = Math.max(50f, mainMaxW * 0.16f), bx = leftX - bandW + (mainMaxW + bandW * 2f) * sw;
+                    float cl = Math.max(leftX, bx - bandW * 0.5f), cr2 = Math.min(leftX + mainMaxW, bx + bandW * 0.5f);
+                    if (cr2 > cl) {
+                        c.save(); c.clipRect(cl, lby - lsz * 0.95f, cr2, lby + lsz * 0.30f);
+                        textC(c, cnPart, leftX, lby, lsz, C.al(C.lighten(C.CREAM, 0.7f), 234), Paint.Align.LEFT, false);
+                        c.restore();
+                    }
+                }
+                // ---- right: player name, same prominence / typographic format as the location
+                textC(c, "玩家  ·  PILOT", rightX, tp + 23f, 10.5f, C.al(C.DIM, 225), Paint.Align.RIGHT, true);
+                float rsz = fitSize(pname, 38f, 16f, true, false, rightMax);
+                float rby = tp + 65f;
+                textC(c, pname, rightX, rby, rsz, C.al(C.CREAM, 246), Paint.Align.RIGHT, false);
+                float rtw = Math.min(rightMax, measure(pname, rsz, true, false));
+                rr(c, rightX - rtw * (0.72f + 0.28f * br), uy - 1f, rightX, uy + 1f, 1f, C.al(accent, 150));
+                dot(c, rightX - rtw * Fx.frac((double) t / 2600.0), uy, 2.6f, C.al(hot, 240));
+                if (cyc > 0.18f && cyc < 0.50f && rtw > 1f) {
+                    float sw = Fx.smooth(clamp01((cyc - 0.18f) / 0.32f));
+                    float bandW = Math.max(50f, rtw * 0.16f), bx = rightX + bandW - (rtw + bandW * 2f) * sw;
+                    float cl = Math.max(rightX - rtw, bx - bandW * 0.5f), cr2 = Math.min(rightX, bx + bandW * 0.5f);
+                    if (cr2 > cl) {
+                        c.save(); c.clipRect(cl, rby - rsz * 0.95f, cr2, rby + rsz * 0.30f);
+                        textC(c, pname, rightX, rby, rsz, C.al(C.lighten(C.CREAM, 0.7f), 234), Paint.Align.RIGHT, false);
+                        c.restore();
+                    }
+                }
+                // ---- centre: small, dim, breathing STARBOX mark
+                float br2 = 0.5f + 0.5f * Fx.wave(t, 2600f, 0f);
+                int ccol = C.al(C.mix(accent, C.DIM, 0.45f), (int) (72 + 78 * br2));
+                textC(c, "STARBOX", cx, cy + 4f, cfs, ccol, Paint.Align.CENTER, true);
+                float hw2 = Math.max(22f, markHalf + 4f * br2);
+                line(c, cx - hw2, tp + 22f, cx + hw2, tp + 22f, C.al(accent, (int) (34 + 40 * br2)), 1.2f);
+                line(c, cx - hw2, b - 18f, cx + hw2, b - 18f, C.al(accent, (int) (34 + 40 * br2)), 1.2f);
+                dot(c, cx, tp + 22f, 1.8f + 1.0f * br2, C.al(accent, (int) (90 + 90 * br2)));
+                break;
+            }
+            case SB_IDLE:
+            default: {
+                rr(c, l + 12f, tp + 18f, l + 18f, b - 18f, 3f, C.al(accent, (int) (150 + 70 * br)));
+                textC(c, "星动栏  ·  STAR BAR", l + 30f, tp + 25f, 11.5f, C.al(C.DIM, 230), Paint.Align.LEFT, true);
+                float fsz = Math.min(36f, fitSize("STARBOX", 36f, 18f, true, true, Math.max(90f, w - 170f)));
+                textC(c, "STARBOX", l + 30f, tp + 63f, fsz, C.al(C.CREAM, 242), Paint.Align.LEFT, true);
+                float tw = measure("STARBOX", fsz, true, true);
+                float cyc = Fx.frac((double) t / 3300.0);
+                if (cyc > 0.18f && cyc < 0.50f) {
+                    float sw = Fx.smooth(clamp01((cyc - 0.18f) / 0.32f));
+                    float bandW = Math.max(50f, tw * 0.16f), bx = l + 30f - bandW + (tw + bandW * 2f) * sw;
+                    float cl = Math.max(l + 30f, bx - bandW * 0.5f), cr = Math.min(l + 30f + tw, bx + bandW * 0.5f);
+                    if (cr > cl) {
+                        c.save(); c.clipRect(cl, tp + 63f - fsz * 0.95f, cr, tp + 63f + fsz * 0.30f);
+                        textC(c, "STARBOX", l + 30f, tp + 63f, fsz, C.al(C.lighten(C.CREAM, 0.7f), 232), Paint.Align.LEFT, true);
+                        c.restore();
+                    }
+                }
+                for (int i = 0; i < 3; i++) {
+                    float hh = 7f + 17f * Fx.wave(t + i * 210L, 1500f, 0f);
+                    float dx = r - 74f + i * 17f;
+                    rr(c, dx, cy + 14f - hh, dx + 9f, cy + 14f, 3f, C.al(accent, 185));
+                }
+                break;
+            }
         }
-        float ex = notifExpandAnim(t);
-        int shown = notifShown();
-        if (ex > 0.01f) {
-            float[] lr = notifListRect();
-            rr(c, lr[0], lr[1], lr[2], lr[3], 18f, C.al(C.BG, 242 * ex));
-            rrS(c, lr[0], lr[1], lr[2], lr[3], 18f, C.al(C.LINE2, 150 * ex), 1.6f);
+        c.restore();
+        if (lay) c.restore();
+    }
+
+    /** One flash per hit on top of whatever the 星动栏 is showing: shield = border accent, hull = pale red. */
+    private void drawStarHit(Canvas c, long t, float l, float tp, float r, float b, int borderCol) {
+        float hs = starShieldHitAt > 0L ? 1f - clamp01((t - starShieldHitAt) / 460f) : 0f;
+        if (hs > 0.001f && hs < 1f) {
+            float e = Fx.outCubic(hs);
+            int col = C.lighten(borderCol, 0.4f);
+            bevel(c, l - 2.5f, tp - 2.5f, r + 2.5f, b + 2.5f, 18f, 0, C.al(col, (int) (72 * e)), 9f);
+            bevel(c, l, tp, r, b, 16f, 0, C.al(C.lighten(col, 0.25f), (int) (238 * e)), 2f + 2.6f * e);
         }
-        // older cards only exist while the stack is expanded
-        for (int d = shown - 1; d >= 1; d--) {
-            if (ex <= 0.01f) break;
-            Notif.Item it = notifs.get(notifIndex(d));
-            float[] rc = notifCardRect(d);
-            float y = tp + (rc[1] - tp) * ex;
-            drawNotifCard(c, it, rc[0], y, rc[2], y + (rc[3] - rc[1]), false, false);
+        float hh = starHullHitAt > 0L ? 1f - clamp01((t - starHullHitAt) / 460f) : 0f;
+        if (hh > 0.001f && hh < 1f) {
+            float e = Fx.outCubic(hh);
+            int pale = 0xFFFFC9C9;
+            bevel(c, l, tp, r, b, 16f, C.al(pale, (int) (48 * e)), 0, 0f);
+            bevel(c, l - 2.5f, tp - 2.5f, r + 2.5f, b + 2.5f, 18f, 0, C.al(pale, (int) (86 * e)), 9f);
+            bevel(c, l, tp, r, b, 16f, 0, C.al(pale, (int) (240 * e)), 2f + 2.6f * e);
         }
-        Notif.Item newest = notifs.get(notifs.size() - 1);
-        float slide = (1f - easeOut(clamp01((t - newest.at) / 300f))) * ((b - tp) + 24f);
-        drawNotifCard(c, newest, l, tp - slide, r, b - slide, pressed, true);
-        if (notifExpand && notifs.size() > shown) {
-            float[] last = notifCardRect(shown - 1);
-            textM(c, Lang.f("… 另有 {0} 条较早的通知", notifs.size() - shown), W / 2f, last[3] + 22f, 12.5f,
-                    C.al(C.DIM, 230), Paint.Align.CENTER, false);
-        }
+    }
+
+    /** Subtle in-app alert light band sweeping across the screen once per hit. */
+    private void drawStarHitBand(Canvas c, long t, int borderCol) {
+        boolean hull = starHullHitAt >= starShieldHitAt;
+        long at = hull ? starHullHitAt : starShieldHitAt;
+        if (at <= 0L) return;
+        float p = (t - at) / 560f;
+        if (p < 0f || p >= 1f) return;
+        float e = 1f - Fx.outCubic(p);
+        int col = hull ? 0xFFFFC9C9 : C.lighten(borderCol, 0.35f);
+        float bw = W * 0.30f;
+        float bx = -bw * 0.5f + (W + bw) * Fx.outCubic(p);
+        // soft horizontal light band: three nested slabs approximate a gradient without shaders
+        float bh = DH * 0.30f;
+        float x0 = bx - bw * 0.5f, x1 = bx + bw * 0.5f;
+        rr(c, x0, 0f, x1, bh, 0f, C.al(col, (int) (14 * e)));
+        rr(c, x0 + bw * 0.18f, 0f, x1 - bw * 0.18f, bh, 0f, C.al(col, (int) (18 * e)));
+        rr(c, x0 + bw * 0.34f, 0f, x1 - bw * 0.34f, bh, 0f, C.al(col, (int) (22 * e)));
+        // faint app-wide frame in the same flash colour (very light, one pulse)
+        int fc = C.al(col, (int) (52 * e));
+        c.drawRect(0f, 0f, W, 3f, edgePaint(fc));
+        c.drawRect(0f, DH - 3f, W, DH, edgePaint(fc));
+        c.drawRect(0f, 0f, 3f, DH, edgePaint(fc));
+        c.drawRect(W - 3f, 0f, W, DH, edgePaint(fc));
+    }
+
+    private Paint edgeP = null;
+    private Paint edgePaint(int color) {
+        if (edgeP == null) { edgeP = new Paint(); edgeP.setStyle(Paint.Style.FILL); }
+        edgeP.setColor(color);
+        return edgeP;
+    }
+
+    /** Small-text failure bubble under the 星动栏; the only notification-like element left. */
+    private void drawStarFail(Canvas c, long t, float l, float b, float r) {
+        if (failAt <= 0L || failMsg == null || failMsg.isEmpty()) return;
+        long age = t - failAt;
+        final long dur = 3400L;
+        if (age < 0L || age >= dur) { failAt = 0L; return; }
+        float a = Fx.smooth(clamp01(age / 160f)) * (1f - Fx.smooth(clamp01((age - (dur - 320f)) / 320f)));
+        if (a <= 0.004f) return;
+        boolean lay = layer(c, a);
+        int col = failInfo ? C.MINT : C.RED;
+        float fs = 14.5f;
+        float maxText = Math.max(80f, (r - l) - 64f);
+        float tw = Math.min(maxText, measure(failMsg, fs, false, false));
+        float bw = Math.min(r - l, tw + 58f);
+        float bh = 36f;
+        float x0 = l + ((r - l) - bw) / 2f;
+        float y0 = b + 8f + (1f - Fx.outCubic(clamp01(age / 200f))) * 5f;
+        bevel(c, x0, y0, x0 + bw, y0 + bh, 10f, C.al(C.mix(C.PANEL, C.BG, 0.35f), 244), C.al(col, 190), 1.4f);
+        dot(c, x0 + 16f, y0 + bh / 2f, 4f, C.al(col, 245));
+        textMShrink(c, failMsg, x0 + 28f, y0 + bh / 2f + 5f, fs, 10.5f,
+                C.al(C.mix(col, C.CREAM, 0.38f), 242), Paint.Align.LEFT, false, bw - 42f);
+        if (lay) c.restore();
     }
 
     private void drawNotifCard(Canvas c, Notif.Item it, float l, float tp, float r, float b, boolean pressed, boolean newest) {
         int col = levelColor(it.level);
         int fill = C.al(C.mix(C.PANEL2, C.BG, newest ? 0.10f : 0.38f), 252);
+        // StarBoxVM: the newest card breathes a soft outer glow and flashes once as it lands
+        if (newest) {
+            long tn = now();
+            float np = Fx.burst(tn, it.at, 560);
+            float gl = Fx.wave(tn, 2400f, 0f);
+            int ga = (int) (24 + 26 * gl + 150 * (1f - Fx.outCubic(np)));
+            bevel(c, l - 3f, tp - 3f, r + 3f, b + 3f, 18f, 0, C.al(col, Math.min(230, ga)), 5f + 2f * (1f - np));
+        }
         bevel(c, l, tp, r, b, 16f, fill, C.al(newest ? col : C.LINE2, newest ? 240 : 210),
                 pressed ? 3.2f : (newest ? 2.4f : 1.6f));
         line(c, l + 18f, tp + 16f, l + 18f, b - 16f, col, 6f);
@@ -3874,20 +7442,51 @@ public class CockpitView extends View {
     }
 
     // ---- page switchers: slanted plates like the in-game MFD footer buttons
+    /**
+     * StarBoxVM: chevrons that light up one after another along the travel direction (MERIDIAN's
+     * staged pulses). {@code periodMs} is the time for one pulse to travel the whole run; the
+     * chevron shape and position never move, only opacity pulses — so the glyph stays crisp and
+     * the hit box is untouched.
+     */
+    private void chevronsFlow(Canvas c, float cx, float cy, int dir, int count, float size, int color, float sw, long t, float periodMs) {
+        float gap = size * 1.28f;
+        float span = (count - 1) * gap + size;
+        float tip0 = dir < 0 ? cx - span / 2f : cx + span / 2f;
+        Path p = fxPath;
+        for (int k = 0; k < count; k++) {
+            // travel runs from the back chevron to the leading one
+            float order = (span - Math.abs(k * gap)) / span;   // 0 at trailing chevron .. 1 at leading chevron
+            float ph = Fx.frac((double) t / periodMs - order * 0.55 + 1.0);
+            float pulse = Fx.bump(ph, 0.52f, 0.20f);
+            float a = 0.34f + 0.66f * pulse;
+            int col = C.mix(color, C.lighten(color, 0.75f), 0.55f * pulse);
+            sp.reset(); sp.setAntiAlias(true); sp.setStyle(Paint.Style.STROKE);
+            sp.setColor(C.al(col, (int) (255 * a)));
+            sp.setStrokeWidth(sw); sp.setStrokeCap(Paint.Cap.ROUND); sp.setStrokeJoin(Paint.Join.ROUND);
+            float tip = tip0 - dir * (k * gap);
+            p.reset();
+            if (dir < 0) { p.moveTo(tip + size, cy - size); p.lineTo(tip, cy); p.lineTo(tip + size, cy + size); }
+            else { p.moveTo(tip - size, cy - size); p.lineTo(tip, cy); p.lineTo(tip - size, cy + size); }
+            c.drawPath(p, sp);
+        }
+    }
+
     private void drawArrows(Canvas c, long t, int md, int pg, int pp) {
         int pages = md == MODE_PLAYER ? playerPages() : PAGES;
         int cur = md == MODE_PLAYER ? pp : pg;
         // pages wrap around in both directions: last → first on 下一页, first → last on 上一页
-        drawArrow(c, prevR, -1, K_PREV.equals(pressedKey), false);
-        drawArrow(c, nextR, 1, K_NEXT.equals(pressedKey), false);
+        drawArrow(c, prevR, -1, K_PREV.equals(pressedKey), false, t);
+        drawArrow(c, nextR, 1, K_NEXT.equals(pressedKey), false, t);
     }
 
-    private void drawArrow(Canvas c, float[] r, int dir, boolean pressed, boolean edge) {
+    private void drawArrow(Canvas c, float[] r, int dir, boolean pressed, boolean edge, long t) {
         float l = r[0], tp = r[1], rt = r[2], b = r[3];
         float h = b - tp, w = rt - l;
         float cut = Math.min(22f, h * 0.2f), slant = Math.min(30f, w * 0.2f);
-        int fill = pressed ? C.al(C.PANEL2, 255) : C.al(C.BG, 235);
-        int stroke = edge ? C.al(C.LINE2, 110) : C.al(C.SKY, 215);
+        // 17.0.0 final: pressed state only shifts the fill + chevron tone. No brighter border, no
+        // ripple outline — users read the old bright stroke / expanding inner box as a white flash.
+        int fill = pressed ? C.mix(C.BG, C.PANEL2, 0.45f) : C.al(C.BG, 235);
+        int stroke = edge ? C.al(C.LINE2, 110) : C.al(C.SKY, pressed ? 170 : 215);
         int chev = edge ? C.al(C.DIM2, 195) : (pressed ? C.CREAM : C.lighten(C.SKY, 0.35f));
 
         Path p = path; p.reset();
@@ -3901,15 +7500,16 @@ public class CockpitView extends View {
         fp.reset(); fp.setAntiAlias(true); fp.setStyle(Paint.Style.FILL); fp.setColor(fill);
         c.drawPath(p, fp);
         sp.reset(); sp.setAntiAlias(true); sp.setStyle(Paint.Style.STROKE); sp.setColor(stroke);
-        sp.setStrokeWidth(pressed ? 3f : 2.2f); sp.setStrokeJoin(Paint.Join.ROUND);
+        sp.setStrokeWidth(2.2f); sp.setStrokeJoin(Paint.Join.ROUND);
         c.drawPath(p, sp);
 
         int tick = edge ? C.al(C.DIM2, 150) : C.al(C.SKY, 190);
         line(c, l + cut + 8f, tp + 9f, l + cut + 34f, tp + 9f, tick, 2f);
         line(c, rt - cut - 8f, b - 9f, rt - cut - 34f, b - 9f, tick, 2f);
         float size = Math.min(h * 0.17f, w * 0.10f);
-        chevrons(c, (l + rt) / 2f + (dir < 0 ? -slant * 0.25f : slant * 0.25f), (tp + b) / 2f, dir, 3, size, chev,
-                Math.max(4f, size * 0.34f));
+        // StarBoxVM: chevrons pulse along the direction of travel; pressing speeds the pulse up
+        chevronsFlow(c, (l + rt) / 2f + (dir < 0 ? -slant * 0.25f : slant * 0.25f), (tp + b) / 2f, dir, 3, size, chev,
+                Math.max(4f, size * 0.34f), t, pressed ? 520f : 1500f);
     }
 
     // ---- side columns
@@ -3929,8 +7529,20 @@ public class CockpitView extends View {
     }
 
     // ---- bottom row
+    /** Speed panel becomes the one-key start plate whenever main power is off. Seat-only ground
+     *  vehicles never report a power block, so after the 1.3 s one-key-start animation we switch to
+     *  the speed panel locally once the command was sent instead of staying on the start plate. */
+    private boolean bottomShowsStart(Snapshot s) {
+        if (s == null) return false;
+        if (groundSimActive) {
+            if (!s.powerOn()) return true;
+            return bootStart > 0L && now() - bootStart < BOOT_MS;
+        }
+        return !s.powerOn();
+    }
+
     private void drawBottomRow(Canvas c, Snapshot s, long t) {
-        boolean power = s != null && s.powerOn();
+        boolean power = !bottomShowsStart(s);
         drawBtnAt(c, atc, atcR, t, false);
         drawBtnAt(c, modeBtn, modeR, t, false);
         if (power) drawSpeedo(c, s, t);
@@ -3996,10 +7608,37 @@ public class CockpitView extends View {
         brackets(c, l + 14f, tp + 14f, r - 14f, b - 14f, 20f, C.al(C.HOT, 180), 1.8f);
         float cx = (l + r) / 2f, cy = (tp + b) / 2f;
         float rad = Math.min(28f, (b - tp) * 0.24f);
-        ring(c, cx - measure("一键启动", 30f, true, true) / 2f - rad - 22f, cy, rad, C.HOT, 3f);
-        line(c, cx - measure("一键启动", 30f, true, true) / 2f - rad - 22f, cy - rad, cx - measure("一键启动", 30f, true, true) / 2f - rad - 22f, cy - rad * 0.2f, C.HOT, 3f);
-        textC(c, "一键启动", cx + 14f, cy + 10f, 30f, C.CREAM, Paint.Align.CENTER, true);
+        float ix = cx - measure("一键启动", 30f, true, true) / 2f - rad - 22f;
+        ring(c, ix, cy, rad, C.HOT, 3f);
+        line(c, ix, cy - rad, ix, cy - rad * 0.2f, C.HOT, 3f);
+        // StarBoxVM: the power glyph gets a rotating segmented halo (slow when idle, fast while
+        // booting) and the plate gets a periodic sheen sweep — reads as "armed and ready"
+        float spin = (float) (((t / (busy ? 2.4 : 26.0)) % 360.0));
+        arc(c, ix, cy, rad + 8f, spin, 76f, C.al(C.HOT, 230), 2.6f);
+        arc(c, ix, cy, rad + 8f, spin + 120f, 34f, C.al(C.HOT, 130), 2.6f);
+        arc(c, ix, cy, rad + 8f, spin + 200f, 16f, C.al(C.HOT, 70), 2.6f);
+        if (pulse > 0.2f) {
+            // expanding halo ring once per pulse cycle
+            float hp2 = Fx.frac(t / 1000.0);
+            ring(c, ix, cy, rad + 8f + 14f * hp2, C.al(C.HOT, (int) (120 * (1f - hp2))), 2f);
+        }
+        float phS = Fx.frac((double) t / 3000.0);
+        if (phS < 0.26f) {
+            float pSh = phS / 0.26f;
+            float x = l - 40f + (r - l + 80f) * Fx.smooth(pSh);
+            float tw = 30f + 0.14f * (b - tp);
+            bevelPath(l, tp, r, b, 22f);
+            c.save(); c.clipPath(path); c.translate(x, (tp + b) / 2f); c.rotate(-24f, 0f, 0f);
+            rr(c, -tw * 0.5f, -(b - tp) * 0.9f, tw * 0.5f, (b - tp) * 0.9f, 0f, C.al(C.CREAM, 24));
+            c.restore();
+        }
+        textC(c, "一键启动", cx + 14f, cy + 10f, 30f, C.mix(C.CREAM, C.HOT, 0.35f * pulse), Paint.Align.CENTER, true);
         textM(c, busy ? "启动中" : "ONE-KEY START", cx + 14f, b - 16f, 12f, C.al(C.HOT, 235), Paint.Align.CENTER, true);
+        if (busy) {
+            float bp = clamp01((t - bootStart) / (float) BOOT_MS);
+            rr(c, l + 18f, b - 8f, r - 18f, b - 4f, 2f, C.al(C.PANEL2, 200));
+            rr(c, l + 18f, b - 8f, l + 18f + (r - l - 36f) * bp, b - 4f, 2f, C.al(C.HOT, 245));
+        }
     }
 
     private void drawSpeedo(Canvas c, Snapshot s, long t) {
@@ -4010,13 +7649,18 @@ public class CockpitView extends View {
         line(c, l + 24f, tp + 1.2f, l + 70f, tp + 1.2f, C.al(boost ? C.HOT : C.MINT, 225), 2.8f);
 
         String sp = s.hasSpeed ? num(s.speed, 0) : "—";
+        rollSpeed.update(sp, t);
         float numSize = Math.min((b - tp) * 0.58f, 86f);
         float nw = measure(sp, numSize, true, true);
         float maxNumW = Math.max(120f, (r - l) * 0.42f);
         if (nw > maxNumW) { numSize *= maxNumW / nw; nw = measure(sp, numSize, true, true); }
         textM(c, "速度 SPEED", l + 24f, tp + 26f, 12f, C.al(C.DIM, 215), Paint.Align.LEFT, false);
-        textC(c, sp, l + 24f, tp + (b - tp) * 0.70f, numSize, boost ? C.HOT : C.CREAM, Paint.Align.LEFT, true);
-        textM(c, "m/s", l + 30f + nw, tp + (b - tp) * 0.70f, 20f, C.al(boost ? C.HOT : C.MINT, 235), Paint.Align.LEFT, true);
+        // StarBoxVM: the speed readout rolls like an odometer instead of snapping
+        float spY = tp + (b - tp) * 0.70f;
+        int spCol = boost ? C.mix(C.HOT, C.CREAM, 0.25f * Fx.wave(t, 420f, 0f)) : C.CREAM;
+        if (rollSpeed.rolling(t)) textRollC(c, rollSpeed, l + 24f, spY, numSize, spCol, Paint.Align.LEFT);
+        else textC(c, sp, l + 24f, spY, numSize, spCol, Paint.Align.LEFT, true);
+        textM(c, "m/s", l + 30f + nw, spY, 20f, C.al(boost ? C.HOT : C.MINT, 235), Paint.Align.LEFT, true);
 
         // segmented bar
         float bx0 = l + 24f + Math.max(nw + 54f, (r - l) * 0.32f);
@@ -4025,12 +7669,32 @@ public class CockpitView extends View {
         float cells = 34f;
         float cw = (bx1 - bx0) / cells;
         float max = Math.max(400f, s.speed * 1.25f);
-        int lit = s.hasSpeed ? (int) Math.round(clamp01(s.speed / max) * cells) : 0;
+        // StarBoxVM: cells ease toward the new level; the leading cell fills partially and carries a spark
+        float litF = s.hasSpeed ? clamp01(s.speed / max) * cells : 0f;
+        speedBarTw.set(litF, t, 260);
+        float lf = speedBarTw.sample(t);
+        int barCol = boost ? C.HOT : C.MINT;
         for (int i = 0; i < cells; i++) {
             float x = bx0 + i * cw;
-            boolean on = i < lit;
-            rr(c, x + 1.5f, by - 13f, x + cw - 1.5f, by + 13f, 2f,
-                    on ? C.al(boost ? C.HOT : C.MINT, 235) : C.al(C.PANEL2, 210));
+            float f = Fx.clamp01(lf - i);
+            rr(c, x + 1.5f, by - 13f, x + cw - 1.5f, by + 13f, 2f, C.al(C.PANEL2, 210));
+            if (f > 0f) {
+                float x1 = x + 1.5f + (cw - 3f) * f;
+                rr(c, x + 1.5f, by - 13f, x1, by + 13f, 2f, C.al(barCol, 235));
+                if (f < 0.999f) {
+                    // spark at the filling head
+                    dot(c, x1, by, 4.2f, C.al(C.lighten(barCol, 0.65f), 235));
+                    dot(c, x1, by, 8f, C.al(barCol, 60));
+                }
+            }
+        }
+        // slow highlight sweeping along the lit part of the bar (reads as live current)
+        if (lf > 1f) {
+            float sweepX = bx0 + (cw * lf) * Fx.frac(t / 1900.0 + 0.15);
+            for (int k = -2; k <= 2; k++) {
+                float xx = sweepX + k * 3f;
+                if (xx > bx0 && xx < bx0 + cw * lf) line(c, xx, by - 11f, xx, by + 11f, C.al(C.lighten(barCol, 0.7f), 70 - Math.abs(k) * 18), 2f);
+            }
         }
         textM(c, boost ? "加力 BOOST" : (s.hasBoost ? Lang.f("推力 {0}", pct(s.boostOutput)) : "推力 —"), bx0, b - 18f, 12.5f,
                 boost ? C.HOT : C.al(C.DIM, 225), Paint.Align.LEFT, true);
@@ -4038,20 +7702,23 @@ public class CockpitView extends View {
                 s.hasBoost && s.boostCritical ? C.RED : C.al(C.DIM, 225), Paint.Align.RIGHT, true);
 
         if (boost) {
-            // speed streaks: fast lines sweeping across the cluster
+            // speed streaks: fast lines sweeping across the cluster (StarBoxVM: 22 streaks with
+            // tapered tails + faster flow toward the rear, so boosting visibly "pours" backwards)
             float w = r - l;
-            for (int i = 0; i < 16; i++) {
-                float y = tp + 12f + i * ((b - tp - 24f) / 15f);
-                float len = 46f + (i % 4) * 34f;
-                float ph = ((t * (1.5f + (i % 3) * 0.5f) + i * 131f) % (w + len));
+            for (int i = 0; i < 22; i++) {
+                float y = tp + 10f + i * ((b - tp - 20f) / 21f);
+                float len = 36f + (i % 5) * 26f;
+                float spd = 1.9f + (i % 4) * 0.55f;
+                float ph = ((t * spd + i * 131f) % (w + len));
                 float x = r - ph;
-                int a = (int) (150 - (i % 5) * 18);
+                int a = (int) (40 + 150 * Fx.hash(i * 7 + 3));
                 line(c, x, y, x + len, y, C.al(C.HOT, a), 2f);
-                line(c, x - len * 0.8f, y, x - 4f, y, C.al(C.HOT, a / 4), 2f);
+                line(c, x - len * 0.9f, y, x - 4f, y, C.al(C.HOT, a / 4), 2f);
+                line(c, x - len * 1.8f, y, x - len, y, C.al(C.HOT, a / 10), 2f);
             }
             float gx = l + ((t / 2.2f) % (w + 120f)) - 60f;
             line(c, gx, tp + 6f, gx, b - 6f, C.al(C.CREAM, 90), 3f);
-            chevrons(c, bx1 - 26f, tp + 26f, 1, 3, 8f, C.al(C.HOT, 235), 3f);
+            chevronsFlow(c, bx1 - 26f, tp + 26f, 1, 3, 8f, C.HOT, 3f, t, 760f);
         }
     }
 
@@ -4069,17 +7736,9 @@ public class CockpitView extends View {
         drawPanel(c, panelRR, pr);
 
         float aT = aboveR[1], aB = aboveR[3], aCx = (aboveR[0] + aboveR[2]) / 2f;
-        String title = s.shipName == null ? "" : s.shipName.replace("\n", "  ·  ");
+        // StarBoxVM: the ship name block (title + maker · class + shield kind) is page-independent:
+        // it lives in drawShipTitle()/drawChrome() so page turns never slide it.
         float ty = aT + (aB - aT) * 0.46f;
-        textCShrink(c, title, aCx, ty, 27f, 17f, C.CREAM, Paint.Align.CENTER, true, logoSize + 60f);
-        String subT = (s.shipMaker == null ? "" : s.shipMaker)
-                + (s.shipClass == null || s.shipClass.isEmpty() ? "" : "  ·  " + s.shipClass);
-        textMShrink(c, subT, aCx, ty + 22f, 12f, 8.5f, C.al(C.DIM, 225), Paint.Align.CENTER, false, logoSize + 60f);
-        String shieldKind = s.shieldFaceCount() == 1 ? "泡泡盾" : (s.shieldFaceCount() == 2 ? "前后盾" : (s.shieldFaceCount() >= 4 ? "四面盾" : ""));
-        if (!shieldKind.isEmpty() && s.powerOn()) {
-            textMShrink(c, shieldKind, aCx, ty + 40f, 11.5f, 8.5f, C.al(C.SKY, 215), Paint.Align.CENTER, false, logoSize + 60f);
-        }
-
         float bT = belowR[1], bB = belowR[3], bCx = (belowR[0] + belowR[2]) / 2f;
         float cy = bT + (bB - bT) * 0.42f;
         float tw = measure(pageCn[pg], 28f, true, true);
@@ -4088,9 +7747,36 @@ public class CockpitView extends View {
         textC(c, pageCn[pg], x0, cy, 28f, C.CREAM, Paint.Align.LEFT, true);
         textM(c, pageEn[pg], x0 + tw + 14f, cy, 13f, C.al(C.DIM, 225), Paint.Align.LEFT, false);
         float dotGap = 26f, dx0 = bCx - dotGap * (PAGES - 1) / 2f;
+        float dotPulse = Fx.wave(t, 1300f, 0f);
         for (int i = 0; i < PAGES; i++) {
             boolean cur = i == pg;
-            dot(c, dx0 + i * dotGap, cy + 24f, cur ? 6f : 3.6f, cur ? C.MINT : C.al(C.DIM2, 230));
+            // StarBoxVM: the active page dot breathes and carries a halo ring
+            if (cur) {
+                float rr0 = 9f + 3f * dotPulse;
+                ring(c, dx0 + i * dotGap, cy + 24f, rr0, C.al(C.MINT, (int) (90 + 70 * dotPulse)), 1.6f);
+            }
+            dot(c, dx0 + i * dotGap, cy + 24f, cur ? 5.4f + 1.2f * dotPulse : 3.6f,
+                    cur ? C.mix(C.MINT, C.lighten(C.MINT, 0.6f), 0.5f * dotPulse) : C.al(C.DIM2, 230));
+        }
+    }
+
+    /** Ship name block above the emblem — page-independent so page turns never slide it. */
+    private void drawShipTitle(Canvas c, Snapshot s, long t) {
+        if (s == null) return;
+        float aT = aboveR[1], aB = aboveR[3], aCx = (aboveR[0] + aboveR[2]) / 2f;
+        String title = s.seatOnly ? "载具"
+                : (s.shipName == null ? "" : s.shipName.replace("\n", "  ·  "));
+        float ty = aT + (aB - aT) * 0.46f;
+        textCShrink(c, title, aCx, ty, 27f, 17f, C.CREAM, Paint.Align.CENTER, true, logoSize + 60f);
+        String subT = s.seatOnly ? "遥测接入中  ·  TELEMETRY PENDING"
+                : ((s.shipMaker == null ? "" : s.shipMaker)
+                + (s.shipClass == null || s.shipClass.isEmpty() ? "" : "  ·  " + s.shipClass));
+        textMShrink(c, subT, aCx, ty + 22f, 12f, 8.5f, C.al(C.DIM, 225), Paint.Align.CENTER, false, logoSize + 60f);
+        String shieldKind = s.shieldFaceCount() == 1 ? "泡泡盾" : (s.shieldFaceCount() == 2 ? "前后盾" : (s.shieldFaceCount() >= 4 ? "四面盾" : ""));
+        if (isGroundVehicle(s)) {
+            textMShrink(c, "地面载具  ·  GROUND VEHICLE", aCx, ty + 40f, 11.5f, 8.5f, C.al(C.MINT, 225), Paint.Align.CENTER, false, logoSize + 60f);
+        } else if (!shieldKind.isEmpty() && s.powerOn()) {
+            textMShrink(c, shieldKind, aCx, ty + 40f, 11.5f, 8.5f, C.al(C.SKY, 215), Paint.Align.CENTER, false, logoSize + 60f);
         }
     }
 
@@ -4101,7 +7787,14 @@ public class CockpitView extends View {
         float tw = measure(cn, 24f, true, true);
         textM(c, Lang.tEn(en), l + tw + 10f, tp + 22f, 13f, C.al(C.DIM, 205), Paint.Align.LEFT, false);
         line(c, l, tp + 36f, rt, tp + 36f, C.al(C.LINE2, 120), 1f);
-        line(c, l, tp + 36f, l + 44f, tp + 36f, C.al(C.MINT, 225), 2.4f);
+        // StarBoxVM: the mint lead-in grows out from the left when the page arrives (260 ms), with a
+        // tiny bright tip at its end while it is still drawing
+        float e = Fx.eased(now(), transAt, 260);
+        float lead = 44f * e;
+        if (lead > 0.5f) {
+            line(c, l, tp + 36f, l + lead, tp + 36f, C.al(C.MINT, 225), 2.4f);
+            if (e < 0.999f) dot(c, l + lead, tp + 36f, 2.4f, C.al(C.lighten(C.MINT, 0.6f), 240));
+        }
         return tp + 50f;
     }
 
@@ -4114,6 +7807,7 @@ public class CockpitView extends View {
         float rh = Math.min(avail / n, 68f * clamp(DH / BASE_H, 1f, 1.35f));
         float y0 = tp + Math.max(0f, (avail - rh * n) / 2f);
         float maxTxt = Math.max(40f, w - 8f);
+        long tn = now();
         for (int i = 0; i < n; i++) {
             Row row = rows.get(i);
             float mid = y0 + i * rh + rh / 2f;
@@ -4131,7 +7825,23 @@ public class CockpitView extends View {
                 ts = Math.max(5f, ts * maxTxt / (kw + vw) * 0.985f);
             }
             textC(c, kTxt, l, mid + ts * 0.36f, ts, C.al(C.CREAM, 232), Paint.Align.LEFT, true);
-            textC(c, vTxt, rt, mid + ts * 0.36f, ts, row.col, Paint.Align.RIGHT, true);
+            // StarBoxVM: a value that just changed flashes bright for ~0.5 s (ease-out) so the eye
+            // catches the new reading without any layout shift or extra dwell time
+            String rk = row.k + "|" + Math.round(l);
+            String pv = rowPrev.get(rk);
+            Long pa = rowFlashAt.get(rk);
+            long fa = pa == null ? 0L : pa;
+            if (pv != null && !pv.equals(vTxt)) { fa = tn; rowFlashAt.put(rk, fa); }
+            rowPrev.put(rk, vTxt);
+            float fp = Fx.burst(tn, fa, 520);
+            if (fp < 1f) {
+                float fe = 1f - Fx.outCubic(fp);
+                int fc = C.mix(row.col, C.lighten(row.col, 0.9f), 0.72f * fe);
+                textC(c, vTxt, rt, mid + ts * 0.36f, ts, fc, Paint.Align.RIGHT, true);
+                line(c, rt - Math.min(vw, 120f), mid + ts * 0.62f, rt, mid + ts * 0.62f, C.al(fc, (int) (190 * fe)), 1.8f);
+            } else {
+                textC(c, vTxt, rt, mid + ts * 0.36f, ts, row.col, Paint.Align.RIGHT, true);
+            }
             if (i < n - 1) line(c, l, y0 + (i + 1) * rh, rt, y0 + (i + 1) * rh, C.al(C.LINE, 150), 1f);
         }
     }
@@ -4174,8 +7884,9 @@ public class CockpitView extends View {
 
         // heart rate block: same ECG + alert behaviour as the former heart card, no card frame
         int alert = heartAlertCol(s);
-        float blink = alert != 0 ? heartBlink(t) : 0f;
-        int pc = alert != 0 ? C.lighten(alert, 0.24f) : C.lighten(C.PINK, 0.18f);
+        boolean stopped = heartStopped(s);
+        float blink = alert != 0 && !stopped ? heartBlink(t) : 0f;
+        int pc = stopped ? C.RED : (alert != 0 ? C.lighten(alert, 0.24f) : C.lighten(C.PINK, 0.18f));
         if (alert != 0) {
             rr(c, l - 6f, tp - 2f, rt + 6f, hb, 10f, C.al(alert, (int) (24 + 36 * blink)));
             rrS(c, l - 6f, tp - 2f, rt + 6f, hb, 10f, C.al(C.lighten(alert, 0.2f), (int) (140 + 95 * blink)), 2f);
@@ -4191,11 +7902,11 @@ public class CockpitView extends View {
                 Paint.Align.RIGHT, false);
         float bigV = clamp(heartH * 0.34f, 44f, 76f);
         float baseY = tp + heartH * 0.47f;
-        String num = hasH ? String.valueOf(Math.round(s.pHeart)) : "—";
-        int numCol = alert != 0 ? C.al(C.lighten(alert, 0.30f), 220 + (int) (35f * blink))
-                : (hasH ? pc : C.lighten(C.DIM, 0.1f));
+        String num = stopped ? "0" : (hasH ? String.valueOf(Math.round(s.pHeart)) : "—");
+        int numCol = stopped ? C.RED : (alert != 0 ? C.al(C.lighten(alert, 0.30f), 220 + (int) (35f * blink))
+                : (hasH ? pc : C.lighten(C.DIM, 0.1f)));
         textC(c, num, l + 2f, baseY, bigV, numCol, Paint.Align.LEFT, true);
-        if (hasH) {
+        if (hasH || stopped) {
             float nw = measureRaw(num, bigV, true, true);
             textM(c, "BPM", l + 2f + nw + 8f, baseY - 6f, clamp(bigV * 0.26f, 14f, 21f),
                     C.al(alert != 0 ? C.lighten(alert, 0.26f) : pc, 240), Paint.Align.LEFT, true);
@@ -4444,7 +8155,6 @@ public class CockpitView extends View {
         line(c, l + cut + 6f, tp + 7f, l + cut + 24f, tp + 7f, C.al(stroke, 150), 1.5f);
         line(c, r - cut - 6f, bt - 7f, r - cut - 24f, bt - 7f, C.al(stroke, 150), 1.5f);
         if (fav) line(c, l + cut + 6f, tp + 1.3f, l + cut + 38f, tp + 1.3f, C.al(dragged ? C.LINE2 : C.MINT, 235), 2.6f);
-        if (pressed) rrS(c, l + 4f, tp + 4f, r - 4f, bt - 4f, cut * 0.6f, C.al(C.CREAM, 190), 2f);
 
         float cx = (l + r) / 2f, w = r - l, h = bt - tp;
         float ls = Math.min(w * 0.115f, Math.min(h * 0.30f, 40f));
@@ -4508,12 +8218,17 @@ public class CockpitView extends View {
                 alert != 0 ? 3.4f + 0.8f * blink : 2.8f);
         line(c, l + cut + 6f, tp + 8f, l + cut + 24f, tp + 8f, C.al(stroke, 150), 1.5f);
         line(c, rt - cut - 6f, b - 8f, rt - cut - 24f, b - 8f, C.al(stroke, 150), 1.5f);
-        if (pressed && alert == 0) rrS(c, l + 4f, tp + 4f, rt - 4f, b - 4f, cut * 0.6f, C.al(C.CREAM, 190), 2f);
         if (hover) dropFrame(c, l, tp, rt, b, cut);
+    }
+
+    /** Health at zero: heartbeat is shown as a static red 0 with a flat red ECG trace. */
+    private static boolean heartStopped(Snapshot s) {
+        return s != null && s.hasPHealth && s.pHealth <= 0.0001f;
     }
 
     /** Heart-rate alert colour: red at 170+, yellow at 95+, 0 = normal. */
     private static int heartAlertCol(Snapshot s) {
+        if (heartStopped(s)) return C.RED;
         if (s == null || !s.hasHeart) return 0;
         if (s.pHeart >= 170f) return C.RED;
         if (s.pHeart >= 95f) return C.YELLOW;
@@ -4565,7 +8280,7 @@ public class CockpitView extends View {
     private void drawHeartCard(Canvas c, float[] r, Snapshot s, long t,
                                boolean pressed, boolean lifted, boolean hover) {
         int alert = heartAlertCol(s);
-        float blink = alert != 0 ? heartBlink(t) : 0f;
+        float blink = alert != 0 && !heartStopped(s) ? heartBlink(t) : 0f;
         cardFrame(c, r[0], r[1], r[2], r[3], alert != 0 ? alert : C.PINK,
                 pressed, lifted, hover, alert, blink);
         drawHeartTile(c, r[0], r[1], r[2], r[3], s, t, alert, blink);
@@ -4612,7 +8327,9 @@ public class CockpitView extends View {
                 v.col = f < 0.25f ? C.RED : C.HOT;
             }
         } else if ("heart".equals(id)) {
-            if (live && s.hasHeart) {
+            if (heartStopped(s)) {
+                v.has = true; v.value = "0"; v.unit = "BPM"; v.full = "0 BPM"; v.col = C.RED;
+            } else if (live && s.hasHeart) {
                 v.has = true;
                 v.value = String.valueOf(Math.round(s.pHeart));
                 v.unit = "BPM";
@@ -4702,6 +8419,10 @@ public class CockpitView extends View {
     private void drawVitalsPanel(Canvas c, Snapshot s, long t) {
         float a = clamp01((t - vitalsAt) / 150f);
         boolean lay = layer(c, a);
+        // StarBoxVM: the board rises the last 36 dp while it fades in (out-cubic, 150 ms)
+        float slide = (1f - Fx.outCubic(a)) * 36f;
+        c.save();
+        c.translate(0f, slide);
         float l = vitalsPanelR[0], tp = vitalsPanelR[1], r = vitalsPanelR[2], b = vitalsPanelR[3];
         int cream = C.lighten(C.CREAM, 0.35f);
 
@@ -4751,6 +8472,7 @@ public class CockpitView extends View {
             float ls = squeeze(Lang.t(lab), fitSize(lab, 28f, 17f, true, true, gw - 24f), true, true, gw - 24f);
             textC(c, lab, x + gw / 2f, y + gh * 0.62f, ls, cream, Paint.Align.CENTER, true);
         }
+        c.restore();
         if (lay) c.restore();
     }
 
@@ -4800,7 +8522,8 @@ public class CockpitView extends View {
                                int alert, float blink) {
         float h = b - tp, w = rt - l;
         boolean has = s != null && s.hasHeart;
-        int pc = alert != 0 ? C.lighten(alert, 0.24f) : C.lighten(C.PINK, 0.18f);
+        boolean stopped = heartStopped(s);
+        int pc = stopped ? C.RED : (alert != 0 ? C.lighten(alert, 0.24f) : C.lighten(C.PINK, 0.18f));
         boolean big = h >= 200f;
         float ls = big ? clamp(h * 0.10f, 22f, 29f) : clamp(h * 0.145f, 18f, 25f);
         float labelY = tp + Math.max(27f, ls + 8f);
@@ -4816,14 +8539,23 @@ public class CockpitView extends View {
         float bigV = big ? clamp(h * 0.34f, 62f, 96f) : clamp(h * 0.30f, 26f, 42f);
         float baseY = big ? tp + clamp(h * 0.56f, 124f, 168f)
                 : Math.min(b - 24f, labelY + bigV * 0.78f + 4f);
-        String num = has ? String.valueOf(Math.round(s.pHeart)) : "—";
-        int numCol = alert != 0 ? C.al(C.lighten(alert, 0.30f), 220 + (int) (35f * blink))
-                : (has ? pc : C.lighten(C.DIM, 0.1f));
-        textC(c, num, l + 16f, baseY, bigV, numCol, Paint.Align.LEFT, true);
-        if (has) {
-            float nw = measureRaw(num, bigV, true, true);
-            int bpmCol = alert != 0 ? C.lighten(alert, 0.26f) : pc;
-            textM(c, "BPM", l + 16f + nw + (big ? 10f : 8f), baseY - (big ? 7f : 3f),
+        String num = stopped ? "0" : (has ? String.valueOf(Math.round(s.pHeart)) : "—");
+        int numCol = stopped ? C.RED : (alert != 0 ? C.al(C.lighten(alert, 0.30f), 220 + (int) (35f * blink))
+                : (has ? pc : C.lighten(C.DIM, 0.1f)));
+        // StarBoxVM: BPM rolls on change and swells a little on every heartbeat (R-wave), so the
+        // card visibly beats in sync with the ECG below it
+        rollHeart.update(num, t);
+        float hb = 0f;
+        if (has && s.pHeart > 0f && !stopped) hb = Fx.bump(Fx.frac((t % 600000L) / 60000.0 * s.pHeart), 0.335f, 0.055f);
+        float hv2 = bigV * (1f + 0.05f * hb);
+        float baseY2 = baseY - (hv2 - bigV) * 0.62f;
+        int numCol2 = has ? C.mix(numCol, C.lighten(pc, 0.5f), 0.45f * hb) : numCol;
+        if (rollHeart.rolling(t)) textRollC(c, rollHeart, l + 16f, baseY2, hv2, numCol2, Paint.Align.LEFT);
+        else textC(c, num, l + 16f, baseY2, hv2, numCol2, Paint.Align.LEFT, true);
+        if (has || stopped) {
+            float nw = measureRaw(num, hv2, true, true);
+            int bpmCol = stopped ? C.RED : (alert != 0 ? C.lighten(alert, 0.26f) : pc);
+            textM(c, "BPM", l + 16f + nw + (big ? 10f : 8f), baseY2 - (big ? 7f : 3f),
                     big ? clamp(bigV * 0.24f, 15f, 23f) : 12f, C.al(bpmCol, 240), Paint.Align.LEFT, true);
         }
         float gy0 = baseY + (big ? 12f : 7f), gy1 = b - (big ? 18f : 12f);
@@ -4834,6 +8566,23 @@ public class CockpitView extends View {
     /** Scrolling ECG trace: beat rate follows heartRate, waveform drawn as a polyline. */
     private void drawEcg(Canvas c, float l, float tp, float r, float b, Snapshot s, boolean has,
                          long now, int col, boolean big, int alert, float blink) {
+        if (heartStopped(s)) {
+            // Asystole: flat red trace, no scroll, no probe / glow animation.
+            float midY = (tp + b) / 2f;
+            if (big) {
+                for (int i = 1; i <= 2; i++) {
+                    float y = tp + (b - tp) * i / 3f;
+                    line(c, l, y, r, y, C.al(C.RED, 44), 1.3f);
+                }
+                for (int i = 1; i <= 4; i++) {
+                    float x = l + (r - l) * i / 5f;
+                    line(c, x, tp, x, b, C.al(C.RED, 36), 1.3f);
+                }
+            }
+            line(c, l, midY, r, midY, C.al(C.RED, 90), big ? 5f : 4f);
+            line(c, l, midY, r, midY, C.RED, big ? 2.6f : 2.2f);
+            return;
+        }
         int gridCol = alert != 0 ? C.al(alert, 55 + (int) (55f * blink)) : C.al(C.lighten(C.LINE2, 0.15f), 105);
         if (big) {
             for (int i = 1; i <= 2; i++) {
@@ -4878,6 +8627,16 @@ public class CockpitView extends View {
         sp.setColor(col);
         sp.setStrokeWidth((big ? 2.6f : 2.2f) + (alert != 0 ? 0.7f * blink : 0f));
         c.drawPath(p, sp);
+        // StarBoxVM: a glowing probe rides the newest end of the trace — the monitor "pen"
+        double phEnd = cycles - shift;
+        float fEnd = (float) (phEnd - Math.floor(phEnd));
+        float yEnd = mid - amp * ecgShape(fEnd);
+        dot(c, r, yEnd, big ? 4.4f : 3.4f, C.al(C.lighten(col, 0.55f), 250));
+        ring(c, r, yEnd, (big ? 10f : 8f) + 3f * Fx.wave(now, 720f, 0f), C.al(col, 120), 1.8f);
+        // soft vertical glow right behind the pen
+        for (int k = 1; k <= 4; k++) {
+            line(c, r - k * 5f, tp, r - k * 5f, b, C.al(col, 34 - k * 7), 2f);
+        }
     }
 
     private static float bump(float x, float c, float w) {
@@ -4922,9 +8681,19 @@ public class CockpitView extends View {
         cardFrame(c, l, tp, r, b, col, K_HEALTH.equals(pressedKey), false, false);
         textM(c, "生命 HEALTH", l + 22f, tp + 27f, 12.5f, C.al(C.DIM, 220), Paint.Align.LEFT, false);
         String hv = has ? String.valueOf(Math.round(f * 100f)) : "—";
-        float ts = Math.min(h * 0.56f, 78f);
+        // StarBoxVM: health card value rolls on change and flashes red for a moment after a drop
+        if (has) {
+            if (lastHealthCardV >= 0f && f < lastHealthCardV - 0.004f) lifeHitAt = t;
+            lastHealthCardV = f;
+        } else lastHealthCardV = -1f;
+        rollHealthCard.update(hv, t);
+        float hp = Fx.burst(t, lifeHitAt, 460);
+        float pop = hp < 1f ? (1f - Fx.outCubic(hp)) : 0f;
+        float ts = Math.min(h * 0.56f, 78f) * (1f + 0.06f * pop);
         float by = tp + h * 0.72f;
-        textC(c, hv, l + 22f, by, ts, has ? C.CREAM : C.DIM, Paint.Align.LEFT, true);
+        int hvCol = has ? C.mix(C.CREAM, C.RED, 0.7f * pop) : C.DIM;
+        if (rollHealthCard.rolling(t)) textRollC(c, rollHealthCard, l + 22f, by, ts, hvCol, Paint.Align.LEFT);
+        else textC(c, hv, l + 22f, by, ts, hvCol, Paint.Align.LEFT, true);
         float nw = measure(hv, ts, true, true);
         textM(c, "%", l + 28f + nw, by, 22f, C.al(col, 240), Paint.Align.LEFT, true);
         float bx0 = l + 22f + nw + 74f, bx1 = r - 22f, barY = by - ts * 0.44f;
@@ -5010,6 +8779,7 @@ public class CockpitView extends View {
             return;
         }
         boolean pressed = b.id.equals(pressedKey);
+        boolean holding = b.hold && holdBtn == b;
         float cut = Math.min(18f, Math.min(r - l, bt - tp) * 0.12f);
         int fill, stroke, textCol, valCol;
         float sw;
@@ -5028,7 +8798,16 @@ public class CockpitView extends View {
             stroke = pressed ? C.lighten(C.MINT, 0.2f) : C.al(C.LINE2, 230);
             textCol = C.CREAM; valCol = C.DIM; sw = pressed ? 2.6f : 1.8f;
         }
-        if (lit && b.available) bevel(c, l - 3f, tp - 3f, r + 3f, bt + 3f, cut + 2f, 0, C.al(hot, 42), 5f);
+        if (lit && b.available) {
+            // StarBoxVM: lit buttons get a slow breathing halo instead of a static glow
+            float breath = Fx.wave(t, 2800f, 0.12f);
+            bevel(c, l - 3f, tp - 3f, r + 3f, bt + 3f, cut + 2f, 0, C.al(hot, (int) (28 + 34 * breath)), 5f + 1.6f * breath);
+        }
+        if (holding && b.available) {
+            boolean hb = ((int) (t / 140)) % 2 == 0;
+            fill = C.al(C.RED, hb ? 92 : 34); stroke = C.lighten(C.RED, hb ? 0.30f : 0.05f);
+            textCol = hb ? ink() : C.CREAM; valCol = hb ? C.al(ink(), 220) : C.lighten(C.RED, 0.35f); sw = 2.8f;
+        }
         if (b.primary && b.available && !lit) {
             fill = pressed || open ? C.al(C.HOT, 70) : C.al(C.HOT, 28);
             stroke = C.HOT; valCol = C.HOT; sw = 2.6f;
@@ -5051,10 +8830,42 @@ public class CockpitView extends View {
             }
             valCol = C.mix(valCol, ac, k * 0.45f);
         }
+        if (holding && b.available) {
+            boolean hb2 = ((int) (t / 140)) % 2 == 0;
+            bevel(c, l - 4f, tp - 4f, r + 4f, bt + 4f, cut + 3f, 0, C.al(C.RED, hb2 ? 235 : 80), hb2 ? 6f : 4f);
+        }
         bevel(c, l, tp, r, bt, cut, fill, stroke, sw);
         line(c, l + cut + 6f, tp + 7f, l + cut + 24f, tp + 7f, C.al(stroke, 150), 1.5f);
         line(c, r - cut - 6f, bt - 7f, r - cut - 24f, bt - 7f, C.al(stroke, 150), 1.5f);
-        if (pressed) rrS(c, l + 4f, tp + 4f, r - 4f, bt - 4f, cut * 0.6f, C.al(C.CREAM, 190), 2f);
+        // StarBoxVM: a soft sheen wipes across every usable button once in a while (staggered per
+        // button via its id hash, ~250 ms crossing, clipped to the bevel) — glass, not noise
+        if (b.available && r - l > 56f && bt - tp > 34f) {
+            float seed = Fx.hash(b.id.hashCode() & 0x7FFF);
+            float ph = Fx.frac((double) t / 4200.0 + seed);
+            float pSh = (ph - 0.78f) / 0.10f;                  // visible during a short window per cycle
+            if (pSh > 0f && pSh < 1f) {
+                float tw = 22f + 0.14f * (bt - tp);
+                float x = l - 30f + (r - l + 60f) * Fx.smooth(pSh);
+                float midY = (tp + bt) / 2f;
+                bevelPath(l, tp, r, bt, cut);
+                c.save();
+                c.clipPath(path);
+                c.translate(x, midY);
+                c.rotate(-24f, 0f, 0f);
+                int shA = lit ? 58 : 26;
+                rr(c, -tw * 0.5f, -(bt - tp) * 0.85f, tw * 0.5f, (bt - tp) * 0.85f, 0f, C.al(C.mix(stroke, C.CREAM, 0.7f), shA));
+                c.restore();
+            }
+        }
+        // 17.0.0 final: the pressed state is conveyed by the fill/border colour only — no white
+        // inner frame and no expanding cream outline (users read the old outline as a flash box).
+        if (pressed) {
+            float prp = Fx.burst(t, pressAt, 340);
+            if (prp < 1f) {
+                float edge = Math.min(18f, Math.min(r - l, bt - tp) * 0.12f);
+                bevel(c, l + 1.5f, tp + 1.5f, r - 1.5f, bt - 1.5f, edge, C.al(C.CREAM, (int) (24 * (1f - prp))), 0, 0f);
+            }
+        }
 
         float cx = (l + r) / 2f, w = r - l, h = bt - tp;
         String val = b.available ? b.value : "不可用";
@@ -5070,7 +8881,17 @@ public class CockpitView extends View {
         if (hasVal) {
             textCShrink(c, val, cx, tp + h * 0.70f, vs, vs * 0.68f, valCol, Paint.Align.CENTER, true, w - 20f);
         } else if (b.oneShot && !b.hold) {
-            chevrons(c, cx, tp + h * 0.68f, 1, 3, vs * 0.32f, C.al(valCol, 185), Math.max(2f, vs * 0.13f));
+            // StarBoxVM: the action chevrons keep marching while the button is idle
+            chevronsFlow(c, cx, tp + h * 0.68f, 1, 3, vs * 0.32f, C.al(valCol, 255), Math.max(2f, vs * 0.13f), t, 1500f);
+        }
+        // StarBoxVM: busy buttons get a rotating progress arc in the top-right corner instead of a
+        // bare blink (the blink stays, dimmer, so the state still reads on a still screenshot)
+        if (b.available && b.state == ST_BUSY) {
+            float spin = (float) ((t / 3.2) % 360.0);
+            float ox = r - 20f - cut * 0.4f, oy = tp + 20f + cut * 0.2f, rr0 = 8.5f;
+            arc(c, ox, oy, rr0, 0f, 360f, C.al(C.HOT, 70), 2.2f);
+            arc(c, ox, oy, rr0, spin, 100f, C.HOT, 2.8f);
+            arc(c, ox, oy, rr0, spin + 100f, 150f, C.al(C.HOT, 130), 2.8f);
         }
         int enCol = lit ? C.al(ink(), 170) : (b.primary && b.available ? C.al(C.HOT, 235) : C.al(C.DIM, 195));
         textMShrink(c, Lang.tEn(b.en), cx, bt - 12f, enS, enS * 0.74f, enCol, Paint.Align.CENTER, false, w - 18f);
@@ -5146,6 +8967,51 @@ public class CockpitView extends View {
             }
             if (listener != null) listener.onRefreshActions();
         }
+    }
+
+    /** Port-lock state: ground telemetry when available, otherwise the ship's own optimistic port
+     *  state — never the interior door lock (全部上锁 / 全部解锁). */
+    private String portStateOf(Snapshot s) {
+        if (s == null || !s.hasVehicle) return "";
+        if (isGroundVehicle(s)) return s.hasPortLock ? stripEnum(s.portLock) : "";
+        if (portOptLock != null && !portOptLock.isEmpty()) return stripEnum(portOptLock);
+        return s.hasPortLock ? stripEnum(s.portLock) : "";
+    }
+
+    private String doorActual(Snapshot s) {
+        String raw = s != null && s.hasDoors ? stripEnum(s.doorOpen) : "";
+        return ("OPENED".equals(raw) || "OPEN".equals(raw)) ? "OPENED" : "CLOSED";
+    }
+    private String doorShipKey(Snapshot s) {
+        return s == null ? "" : (s.shipName + "|" + s.shipClass + "|" + s.shipType);
+    }
+    /**
+     * 17.0.1 与桌面端同步：开/关舱门是 3 秒过程键（与起落架同款闪烁），期间不被遥测提前打断；
+     * 结束后保持本地目标状态并亮起；遥测缺失时默认关闭，遥测连续 6 秒与本地不一致才单向同步。
+     */
+    private String doorProc(Snapshot s) {
+        String sk = doorShipKey(s);
+        if (!sk.equals(doorLocalShipKey)) {
+            doorLocalShipKey = sk; doorLocalState = "CLOSED"; doorLocalAt = 0L;
+            doorAnimTarget = ""; doorAnimAt = 0L;
+        }
+        long tn = now();
+        boolean hasV = s != null && s.hasVehicle;
+        String raw = s != null && s.hasDoors ? stripEnum(s.doorOpen) : "";
+        boolean telKnown = hasV && !raw.isEmpty();
+        String telActual = (raw.contains("OPEN") && !raw.contains("CLOSED")) ? "OPENED" : "CLOSED";
+        if (hasV && !doorAnimTarget.isEmpty()) {
+            long el = tn - doorAnimAt;
+            if (el < 3000L) {
+                return "OPENED".equals(doorAnimTarget) ? "OPENING" : "CLOSING";
+            }
+            // 3 秒结束：目标键亮起并保持，直到另一个键被按下
+            doorLocalState = doorAnimTarget; doorLocalAt = tn;
+            doorAnimTarget = ""; doorAnimAt = 0L;
+        }
+        if (telKnown && !telActual.equals(doorLocalState) && tn - doorLocalAt > 6000L) doorLocalState = telActual;
+        else if (telKnown && telActual.equals(doorLocalState)) doorLocalAt = tn;
+        return doorLocalState;
     }
 
     private void updateStates(Snapshot s) {
@@ -5259,6 +9125,21 @@ public class CockpitView extends View {
                 }
                 case "v_power_toggle":
                     setPower(b, hasV && (s.hasPower || !s.annPwr.isEmpty()), hasV && s.powerOn()); break;
+                case "v_power_set_on":
+                case "v_flightready":
+                    if (isGroundVehicle(s) && hasP) {
+                        boolean on = s.powerOn();
+                        b.state = on ? ST_ON : ST_NONE;
+                        b.value = on ? "在线" : "离线";
+                    }
+                    break;
+                case "v_power_set_off":
+                    if (isGroundVehicle(s) && hasP) {
+                        boolean off = !s.powerOn();
+                        b.state = off ? ST_ON : ST_NONE;
+                        b.value = off ? "已关闭" : "在线";
+                    }
+                    break;
                 case "v_power_toggle_weapons": setPower(b, hasP, hasP && s.pwWpn); break;
                 case "v_power_toggle_thrusters": setPower(b, hasP, hasP && s.pwThr); break;
                 case "v_power_toggle_shields": setPower(b, hasP, hasP && s.pwShld); break;
@@ -5269,13 +9150,19 @@ public class CockpitView extends View {
                 case "v_power_set_coolers_on":
                 case "v_power_set_coolers_off": setPower(b, hasP, hasP && s.pwCool); break;
                 case "v_open_all_doors": {
-                    String o = hasV && s.hasDoors ? stripEnum(s.doorOpen) : "";
-                    if ("OPENED".equals(o)) { b.state = ST_ON; b.value = "已打开"; } else b.value = hasV ? "打开" : "—";
+                    if (!hasV) { b.value = "—"; break; }
+                    String d = doorProc(s);
+                    if ("OPENING".equals(d)) { b.state = 3; b.value = "开启中"; }
+                    else if ("OPENED".equals(d)) { b.state = ST_ON; b.value = "已打开"; }
+                    else { b.state = ST_NONE; b.value = "打开"; }
                     break;
                 }
                 case "v_close_all_doors": {
-                    String o = hasV && s.hasDoors ? stripEnum(s.doorOpen) : "";
-                    if ("CLOSED".equals(o)) { b.state = ST_ON; b.value = "已关闭"; } else b.value = hasV ? "关闭" : "—";
+                    if (!hasV) { b.value = "—"; break; }
+                    String d = doorProc(s);
+                    if ("CLOSING".equals(d)) { b.state = 3; b.value = "关闭中"; }
+                    else if ("CLOSED".equals(d)) { b.state = ST_ON; b.value = "已关闭"; }
+                    else { b.state = ST_NONE; b.value = "关闭"; }
                     break;
                 }
                 case "v_lock_all_doors": {
@@ -5286,6 +9173,21 @@ public class CockpitView extends View {
                 case "v_unlock_all_doors": {
                     String k = hasV && s.hasDoors ? stripEnum(s.doorLock) : "";
                     if ("UNLOCKED".equals(k)) { b.state = ST_ON; b.value = "已解锁"; } else b.value = hasV ? "解锁" : "—";
+                    break;
+                }
+                case "v_lock_all_ports": {
+                    String k = hasV ? portStateOf(s) : "";
+                    if ("LOCKED".equals(k)) { b.state = ST_ON; b.value = "已上锁"; } else { b.state = ST_NONE; b.value = hasV ? "端口全锁" : "—"; }
+                    break;
+                }
+                case "v_unlock_all_ports": {
+                    String k = hasV ? portStateOf(s) : "";
+                    if ("UNLOCKED".equals(k)) { b.state = ST_ON; b.value = "已解锁"; } else { b.state = ST_NONE; b.value = hasV ? "端口全解" : "—"; }
+                    break;
+                }
+                case "v_toggle_all_portlocks": {
+                    String k = hasV ? portStateOf(s) : "";
+                    if ("LOCKED".equals(k)) { b.state = ST_ON; b.value = "已上锁"; } else { b.state = ST_NONE; b.value = hasV ? "未上锁" : "—"; }
                     break;
                 }
                 case "v_lights":
@@ -5429,9 +9331,32 @@ public class CockpitView extends View {
         boolean hasP = hasV && s.hasPower;
         boolean hasS = hasV && s.hasSettings;
         boolean hasA = s != null && s.hasActor;
+        boolean ground = isGroundVehicle(s);
 
         switch (page) {
-            case 0: {   // flight
+            case 0: {   // flight / driving
+                if (ground) {
+                    panelL.title("行驶数据", "DRIVING DATA");
+                    panelL.hero("当前速度", hasV && s.hasSpeed ? num(s.speed, 0) + " m/s" : "—", "");
+                    boolean hasAlt = hasV && (s.hasRadarAlt || s.hasAltitude);
+                    panelL.row("离地高度", hasV && s.hasRadarAlt ? num(s.radarAlt, 0) + " m"
+                            : (hasV && s.hasAltitude ? num(s.altitude, 0) + " m" : "—"), hasAlt ? C.CREAM : C.DIM);
+                    panelL.row("垂直速度", hasV ? String.format(Locale.US, "%+.1f m/s", s.vsi) : "—", hasV ? C.CREAM : C.DIM);
+                    panelL.row("航向", hasV ? String.format(Locale.US, "%03.0f°", s.heading) : "—", hasV ? C.CREAM : C.DIM);
+                    panelL.row("大气密度", hasV ? num(s.atmDensity, 2) : "—", hasV ? C.CREAM : C.DIM);
+                    panelL.row("状态", hasV ? (s.isLanded ? "已停放" : "行驶中") : "—", hasV ? C.MINT : C.DIM);
+
+                    panelR.title("动力与燃料", "POWER & FUEL");
+                    panelR.row("G 当前", hasV && s.hasG ? num(s.gCurrent, 1) : "—", hasV ? C.CREAM : C.DIM);
+                    panelR.row("G 峰值", hasV && s.hasG ? num(s.gMax, 1) : "—", hasV && s.hasG && s.gMax > 8f ? C.HOT : (hasV ? C.CREAM : C.DIM));
+                    panelR.row("加力储备", hasV && s.hasBoost ? pct(s.boostReserves) : "—",
+                            hasV && s.hasBoost && s.boostCritical ? C.RED : (hasV ? C.CREAM : C.DIM));
+                    panelR.row("推力输出", hasV && s.hasBoost ? pct(s.boostOutput) : "—", hasV ? C.CREAM : C.DIM);
+                    panelR.row("氢燃料", hasV && s.hasHydrogen ? pct(s.hydrogenFuel) : "—", hasV ? C.CREAM : C.DIM);
+                    panelR.row("主模式", hasV ? Notif.masterCn(s.masterMode) : "—", hasV ? C.MINT : C.DIM);
+                    panelR.row("载具类型", "地面载具", C.MINT);
+                    break;
+                }
                 panelL.title("飞行数据", "FLIGHT DATA");
                 boolean hasCm = hasV && (s.hasDecoy || s.hasNoise);
                 String cm = hasCm
@@ -5477,11 +9402,12 @@ public class CockpitView extends View {
                 break;
             }
             case 2: {   // systems
-                panelL.title("舱门与灯光", "DOORS & LIGHTS");
+                panelL.title("系统与灯光", "SYSTEM & LIGHTS");
                 String open = hasV && s.hasDoors ? stripEnum(s.doorOpen) : "";
                 String lock = hasV && s.hasDoors ? stripEnum(s.doorLock) : "";
-                panelL.row("舱门开合", hasV && s.hasDoors ? ("OPENED".equals(open) ? "已打开" : "已关闭") : "—",
-                        hasV && s.hasDoors ? ("OPENED".equals(open) ? C.HOT : C.MINT) : C.DIM2);
+                String dp = hasV ? doorProc(s) : "";
+                panelL.row("舱门开合", !hasV ? "—" : ("OPENING".equals(dp) ? "开启中" : ("CLOSING".equals(dp) ? "关闭中" : ("OPENED".equals(dp) ? "已打开" : "已关闭"))),
+                        !hasV ? C.DIM2 : ("OPENED".equals(dp) ? C.MINT : ("OPENED".equals(doorAnimTarget) || "CLOSING".equals(dp) ? C.HOT : C.DIM2)));
                 panelL.row("舱门锁", hasV && s.hasDoors ? ("LOCKED".equals(lock) ? "已上锁" : "未上锁") : "—",
                         hasV && s.hasDoors ? ("LOCKED".equals(lock) ? C.MINT : C.HOT) : C.DIM2);
                 panelL.row("船灯", hasV && s.hasLights ? (s.lightsOn ? "开" : "关") : "—", hasV && s.hasLights && s.lightsOn ? C.MINT : C.DIM);
@@ -5490,6 +9416,17 @@ public class CockpitView extends View {
                 panelL.row("停火区", hasA ? (s.armistice ? "是" : "否") : "—", hasA && s.armistice ? C.LIME : C.DIM);
                 panelL.row("位置", hasA && s.locName != null && !s.locName.isEmpty() ? s.locName : "—", hasA ? C.CREAM : C.DIM2);
 
+                if (ground) {
+                    panelR.title("载具信息", "VEHICLE INFO");
+                    panelR.row("类型", "地面载具", C.MINT);
+                    panelR.row("制造商", hasV && s.shipMaker != null && !s.shipMaker.isEmpty() ? s.shipMaker : "—", hasV ? C.CREAM : C.DIM2);
+                    panelR.row("型号", hasV && s.shipClass != null && !s.shipClass.isEmpty() ? s.shipClass
+                            : (hasV && s.shipName != null ? s.shipName : "—"), hasV ? C.CREAM : C.DIM2);
+                    panelR.row("驾驶员", hasA && s.playerName != null && !s.playerName.isEmpty() ? s.playerName : "—", hasA ? C.CREAM : C.DIM2);
+                    panelR.row("位置", hasA && s.locName != null && !s.locName.isEmpty() ? s.locName : "—", hasA ? C.CREAM : C.DIM2);
+                    panelR.row("状态", hasV ? (s.isLanded ? "已停放" : "行驶中") : "—", hasV ? C.MINT : C.DIM2);
+                    break;
+                }
                 panelR.title("量子引擎", "QUANTUM");
                 boolean hasQ = hasV && s.hasQuantum;
                 panelR.row("状态", hasQ ? quantumCn(s.qState) : "—", hasQ ? C.MINT : C.DIM2);
@@ -5564,7 +9501,22 @@ public class CockpitView extends View {
             default: return stripEnum(st);
         }
     }
+    private static boolean inRect(float[] q, float x, float y) {
+        return q[2] > q[0] && x >= q[0] && x <= q[2] && y >= q[1] && y <= q[3];
+    }
+    private void setSliderFromX(int which, float px) {
+        float[] q = which == 1 ? volSliderR : hapticSliderR;
+        float pad = 16f;
+        int v = Math.round(clamp01((px - q[0] - pad) / Math.max(1f, q[2] - q[0] - 2f * pad)) * 100f);
+        if (which == 1) keyVolume = v;
+        else { keyHapticLevel = v; if (v > 0) keyHaptic = true; }
+    }
+    private void saveFeedback() {
+        rebuildHits(); invalidate();
+        if (listener != null) listener.onKeyFeedback(keySound, keyHaptic, keyHapticLevel, keyVolume);
+    }
     private void haptic(int ms) {
+        if (listener != null) { listener.onKeyFeedback(-1, keyHaptic, keyHapticLevel, keyVolume); return; }
         try {
             if (ms >= 20) performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
             else performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
@@ -5585,9 +9537,99 @@ public class CockpitView extends View {
         return null;
     }
 
+    private boolean onSettingsTouch(MotionEvent ev, float px, float py) {
+        switch (ev.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                settingsDownY = py; settingsScroll0 = settingsScroll; settingsScrolled = false;
+                if (settingsTab == 2) {
+                    if (inRect(volSliderR, px, py)) { sliderDrag = 1; pressedKey = null; setSliderFromX(1, px); invalidate(); return true; }
+                    if (inRect(hapticSliderR, px, py)) { sliderDrag = 2; pressedKey = null; setSliderFromX(2, px); invalidate(); return true; }
+                }
+                Hit h = findHit(px, py);
+                if (settingsTab == 1 && h != null && h.key != null && h.key.startsWith("theme:") && !K_THEME_FOLLOW.equals(h.key)) {
+                    // 配色页：长按色块 → 置暗并产生跟随指尖的幽灵色块；短按仍然直接选择船厂主题
+                    themePendingKey = h.key.substring(6);
+                    themePressAt = now(); themeDownX = px; themeDownY = py;
+                    themeDragging = false; themeDropHot = false;
+                    pressedKey = null;
+                    invalidate(); return true;
+                }
+                cancelThemeDrag(false);
+                pressedKey = h == null ? null : h.key;
+                invalidate(); return true;
+            case MotionEvent.ACTION_MOVE: {
+                if (sliderDrag > 0) { setSliderFromX(sliderDrag, px); invalidate(); return true; }
+                if (themePendingKey != null) {
+                    if (themeDragging) {
+                        themeGhostX = px; themeGhostY = py;
+                        themeDropHot = inRect(themePlayerR, px, py);
+                        invalidate(); return true;
+                    }
+                    float mdx = px - themeDownX, mdy = py - themeDownY;
+                    // 17.0.0 final: direct drag — moving the finger > 12 px starts carrying the colour
+                    // right away (no long-press prerequisite); a still tap still selects the theme.
+                    if (mdx * mdx + mdy * mdy > 12f * 12f) {
+                        themeDragging = true;
+                        themeGhostX = px; themeGhostY = py;
+                        themeDropHot = inRect(themePlayerR, px, py);
+                    }
+                    return true;
+                }
+                float dy = settingsDownY - py;
+                if (settingsTab == 3 && Math.abs(dy) > 8f) {
+                    settingsScrolled = true; pressedKey = null;
+                    float max = Math.max(0f, settingsContentH - (setContentR[3] - setContentR[1]));
+                    settingsScroll = clamp(settingsScroll0 + dy, 0f, max);
+                    invalidate();
+                }
+                return true;
+            }
+            case MotionEvent.ACTION_UP: {
+                if (sliderDrag > 0) {
+                    int which = sliderDrag; sliderDrag = 0;
+                    if (which == 1) saveFeedback();
+                    else if (listener != null) listener.onKeyFeedback(-1, keyHaptic, keyHapticLevel, keyVolume);
+                    else haptic(12);
+                    invalidate(); return true;
+                }
+                if (themePendingKey != null) {
+                    boolean wasDrag = themeDragging;
+                    String heldKey = themePendingKey;
+                    boolean dropped = wasDrag && (inRect(themePlayerR, px, py) || themeDropHot);
+                    themePendingKey = null; themeDragging = false; themeDropHot = false;
+                    themeGhostX = px; themeGhostY = py;
+                    if (dropped) {
+                        themeDropFlashAt = now();
+                        haptic(16);
+                        setPlayerTheme(heldKey, true);
+                    } else if (!wasDrag) {
+                        fire("theme:" + heldKey);
+                    }
+                    invalidate(); return true;
+                }
+                String k = pressedKey; pressedKey = null;
+                if (!settingsScrolled && k != null) fire(k);
+                invalidate(); return true;
+            }
+            case MotionEvent.ACTION_CANCEL:
+                sliderDrag = 0; pressedKey = null; cancelThemeDrag(true); return true;
+        }
+        return true;
+    }
+
     @Override
     public boolean onTouchEvent(MotionEvent ev) {
+        // StarBoxVM: boarding title card — taps are swallowed while it runs; it can no longer be
+        // skipped with a click (17.0.0 final) and never reach a button underneath.
+        if (boardActive(now())) {
+            if (ev.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                pressedKey = null; holdBtn = null; holdFired = false;
+                rebuildHits(); invalidate();
+            }
+            return true;
+        }
         float px = ev.getX() / scale, py = ev.getY() / scale;
+        if (settingsOpen) return onSettingsTouch(ev, px, py);
         if (custOpen) return onCustTouch(ev, px, py);
         switch (ev.getActionMasked()) {
             case MotionEvent.ACTION_DOWN: {
@@ -5731,6 +9773,40 @@ public class CockpitView extends View {
     }
 
     private void fire(String k) {
+        // 17.0.0 settings page navigation & actions
+        if ("__setopen".equals(k)) { haptic(12); settingsOpen = true; settingsAt = now(); settingsTabAt = now(); settingsScroll = 0f; rebuildHits(); invalidate(); return; }
+        if ("__setexit".equals(k)) { haptic(12); setSettingsOpen(false); return; }
+        if (k != null && k.startsWith("__settab:")) {
+            haptic(12);
+            try { setSettingsTab(Integer.parseInt(k.substring(9))); } catch (Exception ignored) {}
+            return;
+        }
+        if ("__setsnd:0".equals(k)) { keySound = 0; saveFeedback(); return; }
+        if (k != null && k.startsWith("__setsnd:")) {
+            try { keySound = Integer.parseInt(k.substring(9)); } catch (Exception ignored) {}
+            keySound = Math.max(0, Math.min(4, keySound));
+            if (listener != null) listener.onKeyFeedback(keySound, false, keyHapticLevel, keyVolume);
+            invalidate();
+            return;
+        }
+        if ("__sethap".equals(k)) {
+            keyHaptic = !keyHaptic; rebuildHits(); invalidate();
+            if (listener != null) listener.onKeyFeedback(-1, keyHaptic, keyHapticLevel, keyVolume);
+            else haptic(12);
+            return;
+        }
+        if (k != null && k.startsWith("__sethaplvl:")) {
+            try { keyHapticLevel = Integer.parseInt(k.substring(12)); } catch (Exception ignored) {}
+            keyHapticLevel = Math.max(0, Math.min(100, keyHapticLevel));
+            saveFeedback(); haptic(12); return;
+        }
+        if ("__setsysvib".equals(k)) { haptic(12); if (listener != null) listener.onOpenSystemHaptics(); return; }
+        if ("__setsupport".equals(k)) { haptic(12); if (listener != null) listener.onOpenSupport(); return; }
+        if ("__setkofi".equals(k)) { haptic(12); if (listener != null) listener.onOpenKofi(); return; }
+        if (listener != null && k != null && !k.startsWith("__set")) listener.onKeyFeedback(keySound, false, keyHapticLevel, keyVolume);
+        if (K_RING_CENTER.equals(k)) { haptic(14); toggleRing(); return; }
+        if (k != null && k.startsWith("__ring:")) { fireRing(k); return; }
+        if (ringOpen && !ringKeep && !aiOpen) { closeRing(true); rebuildHits(); }
         if (K_SETTINGS.equals(k)) {
             // preview mode: a tap on the mode capsule switches 飞船模式 ⇄ 玩家模式
             if (preview) { haptic(12); togglePreviewMode(); }
@@ -5759,7 +9835,8 @@ public class CockpitView extends View {
         if (K_UPDATE_YES.equals(k)) {
             haptic(20);
             String v = updateVer;
-            String u = updateApk == null || updateApk.isEmpty() ? updatePage : updateApk;
+            // Updates open in the browser / GitHub release page; StarBox never installs APKs itself.
+            String u = updatePage == null ? "" : updatePage;
             setUpdateOpen(false);
             if (listener != null) listener.onUpdateChoice(true, v, u);
             return;
@@ -5795,6 +9872,27 @@ public class CockpitView extends View {
             chooseTheme(k.substring(6));
             return;
         }
+        if (k.startsWith("aifield:")) {
+            haptic(12);
+            String f = k.substring(8);
+            commitInput();
+            inputField = f;
+            inputText = "ai_key".equals(f) ? aiDraftKey : ("ai_base".equals(f) ? aiDraftBase : aiDraftModel);
+            if (listener != null) listener.onInputRequested(f, inputText);
+            invalidate();
+            return;
+        }
+        if ("ai:close".equals(k) || "ai:cancel".equals(k)) {
+            haptic(12);
+            if (inputField != null && inputField.startsWith("ai_")) inputField = null;
+            aiOpen = false;
+            rebuildHits();
+            invalidate();
+            return;
+        }
+        if ("ai:clear".equals(k)) { haptic(16); clearAiBrain(); return; }
+        if ("ai:save".equals(k)) { haptic(18); commitInput(); commitAiModal(false); return; }
+        if ("ai:save_test".equals(k)) { haptic(18); commitInput(); commitAiModal(true); return; }
         if (K_LINK.equals(k)) { haptic(12); setOverlay(!overlay); return; }
         if (K_CLOSE.equals(k)) { haptic(12); setOverlay(false); return; }
         if (K_APPLY.equals(k)) {
@@ -5814,12 +9912,7 @@ public class CockpitView extends View {
             return;
         }
         if (K_NOTIF.equals(k)) {
-            // tap the bar / the expanded stack: expand everything, tap again to fold it back
-            haptic(12);
-            if (notifs.isEmpty()) return;
-            notifExpand = !notifExpand;
-            notifAnimAt = now();
-            rebuildHits(); invalidate();
+            // StarBoxVM: pure display 星动栏 — taps do nothing (no expandable notification stack)
             return;
         }
         if (k.startsWith("ndel:")) {
@@ -5841,11 +9934,12 @@ public class CockpitView extends View {
         }
         if (K_PREV.equals(k)) {
             haptic(12);
+            // StarBoxVM: explicit travel direction so a wrap-around keeps sliding the same way
             if (shownMode == MODE_PLAYER) {
                 int pages = Math.max(1, playerPages());
-                setPlayerPage(ppage <= 0 ? pages - 1 : ppage - 1);
+                setPlayerPage(ppage <= 0 ? pages - 1 : ppage - 1, -1);
             } else {
-                setPage(page <= 0 ? PAGES - 1 : page - 1);
+                setPage(page <= 0 ? PAGES - 1 : page - 1, -1);
             }
             return;
         }
@@ -5853,22 +9947,34 @@ public class CockpitView extends View {
             haptic(12);
             if (shownMode == MODE_PLAYER) {
                 int pages = Math.max(1, playerPages());
-                setPlayerPage(ppage >= pages - 1 ? 0 : ppage + 1);
+                setPlayerPage(ppage >= pages - 1 ? 0 : ppage + 1, 1);
             } else {
-                setPage(page >= PAGES - 1 ? 0 : page + 1);
+                setPage(page >= PAGES - 1 ? 0 : page + 1, 1);
             }
             return;
         }
         if (K_START.equals(k)) {
             haptic(20);
             bootStart = now();
-            // main power is off here: a cold ship needs the power command first, v_flightready
-            // only arms flight systems and can be rejected while the main switch is still off
-            String act;
-            if (avail == null || avail.contains("v_power_set_on")) act = "v_power_set_on";
-            else if (avail.contains("v_power_toggle")) act = "v_power_toggle";
-            else act = "v_flightready";
+            if (groundSimAction(K_START)) { updateStates(snap); fillPanels(snap); }
+            // One-key start must bring up main power AND ignite the engines through official actions.
+            // v_flightready is the game's Flight Ready command (power + engine startup); if it is
+            // unavailable, fall back to the power-set-on + thruster-set-on pair in that order.
+            String act = null, follow = null;
+            if (avail == null || avail.contains("v_flightready")) act = "v_flightready";
+            else if (avail.contains("v_power_set_on")) {
+                act = "v_power_set_on";
+                if (avail.contains("v_power_set_thrusters_on")) follow = "v_power_set_thrusters_on";
+                else if (avail.contains("v_power_toggle_thrusters")) follow = "v_power_toggle_thrusters";
+            } else if (avail.contains("v_power_toggle")) {
+                act = "v_power_toggle";
+                if (avail.contains("v_power_toggle_thrusters")) follow = "v_power_toggle_thrusters";
+            } else act = "v_flightready";
             sendAction(act);
+            if (follow != null) {
+                final String f = follow;
+                new Handler(Looper.getMainLooper()).postDelayed(() -> sendAction(f), 180L);
+            }
             rebuildHits();
             invalidate();
             return;
@@ -5953,7 +10059,63 @@ public class CockpitView extends View {
             updateStates(snap);
             invalidate();
         }
-        sendAction(b.id);
+        String origId = b.id;
+        String actOut = resolveGroundAction(origId);
+        if ("v_open_all_doors".equals(actOut) || "v_close_all_doors".equals(actOut)
+                || "v_toggle_all_doors".equals(origId)) {
+            String curDoor = doorProc(snap);
+            doorAnimTarget = "v_close_all_doors".equals(actOut) ? "CLOSED"
+                    : ("v_open_all_doors".equals(actOut) ? "OPENED" : (("OPENED".equals(curDoor) || "OPENING".equals(curDoor)) ? "CLOSED" : "OPENED"));
+            doorAnimAt = now();
+            // 互斥：中途点另一个键时，前一个键立刻按新目标回到默认未激活状态
+            doorOptOpen = ""; doorOptActive = false;
+            updateStates(snap); fillPanels(snap); rebuildHits(); invalidate();
+            sendAction(actOut);
+            return;
+        }
+        boolean groundNow = snap != null && isGroundVehicle(snap);
+        boolean portAction = origId.contains("_ports") || origId.contains("portlocks");
+        // Optimistic light-state mirror: light up immediately on tap and follow the game telemetry
+        // once it confirms the change (reverts after 2.5 s if the game did not switch lights on).
+        if ("v_lights".equals(actOut) || "v_lights_on".equals(actOut) || "v_lights_off".equals(actOut)) {
+            boolean cur = snap != null && snap.hasLights && snap.lightsOn;
+            lightsOptVal = "v_lights_on".equals(actOut) ? true : ("v_lights_off".equals(actOut) ? false : !cur);
+            lightsOptActive = true; lightsOptAt = now();
+            if (snap != null) { snap.hasLights = true; snap.lightsOn = lightsOptVal; }
+        }
+        boolean doorMirror = !portAction
+                && (actOut.startsWith("v_unlock_all_") || actOut.startsWith("v_lock_all_")
+                || actOut.startsWith("v_toggle_all_door"));
+        if (doorMirror) {
+            String cl0 = snap != null && snap.hasDoors ? stripEnum(snap.doorLock) : "";
+            String co0 = snap != null && snap.hasDoors ? stripEnum(snap.doorOpen) : "";
+            if (actOut.contains("unlock")) doorOptLock = "UNLOCKED";
+            else if (actOut.contains("lock") && actOut.contains("all_") && !actOut.contains("toggle")) doorOptLock = "LOCKED";
+            else if (actOut.contains("toggle_all_doorlocks"))
+                doorOptLock = "LOCKED".equals(cl0) ? "UNLOCKED" : "LOCKED";
+            doorOptActive = true; doorOptAt = now();
+            if (snap != null) {
+                snap.hasDoors = true;
+                if (!doorOptLock.isEmpty()) snap.doorLock = doorOptLock;
+                if (!doorOptOpen.isEmpty()) snap.doorOpen = doorOptOpen;
+            }
+        }
+        // Hull port locks on ships: keep an independent optimistic state (never touches doorLock).
+        boolean portMirror = false;
+        if (portAction && !groundNow && snap != null) {
+            String cp = portOptLock == null ? "" : portOptLock;
+            if (cp.isEmpty() && snap.hasPortLock) cp = stripEnum(snap.portLock);
+            if (actOut.contains("unlock")) portOptLock = "UNLOCKED";
+            else if (actOut.contains("toggle")) portOptLock = "LOCKED".equals(cp) ? "UNLOCKED" : "LOCKED";
+            else if (actOut.contains("lock")) portOptLock = "LOCKED";
+            portOptShipKey = (snap.shipClass == null ? "" : snap.shipClass) + "|" + (snap.shipName == null ? "" : snap.shipName);
+            snap.hasPortLock = true; snap.portLock = portOptLock;
+            portMirror = true;
+        }
+        // Local port mirror and wire action both use the original action id, so assembly ports
+        // are controlled directly and never piggyback on the door lock actions.
+        if (groundSimAction(origId) || doorMirror || portMirror) { updateStates(snap); fillPanels(snap); rebuildHits(); invalidate(); }
+        sendAction(actOut);
     }
 
     /**

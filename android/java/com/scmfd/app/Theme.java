@@ -1,4 +1,4 @@
-package com.scmfd.app;
+package com.fuyoo.starbox;
 
 import java.util.Locale;
 
@@ -304,4 +304,18 @@ public final class Theme {
     public static String brandCn() { return brand(current).cn; }
 
     public static String brandEn() { return brand(current).en; }
+
+    // ---- StarBoxVM: read a brand's colours without switching the app theme (used by the boarding title card,
+    // so its animation can play in the detected manufacturer's colours even while the palette cross-fades)
+    public static int accentOf(String key) { return brand(key).accent; }
+    public static int hotOf(String key) { return brand(key).hot; }
+    public static int bgOf(String key) { Brand b = brand(key); return neutral(b) ? b.bg : lift(b.bg, 52); }
+    public static int panelOf(String key) { return brand(key).panel; }
+    public static int panel2Of(String key) { return brand(key).panel2; }
+    public static int line2Of(String key) { return brand(key).line2; }
+    public static int textOf(String key) { return brand(key).text; }
+    public static int dimOf(String key) { return brand(key).dim; }
+    public static int dim2Of(String key) { return brand(key).dim2; }
+    public static String enOf(String key) { return brand(key).en; }
+    public static String cnOf(String key) { return brand(key).cn; }
 }

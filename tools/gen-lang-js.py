@@ -1,8 +1,9 @@
 import re, json, io
 src = open('android/java/com/scmfd/app/Lang.java', encoding='utf-8').read()
 rows = []
-for name in ['ROWS0','ROWS1','ROWS2','ROWS3','ROWS4']:
-    m = re.search(r'private static final String\[\]\[\] '+name+r' = \{(.*?)\n    \};', src, re.S)
+names = sorted(set(re.findall(r'private static String\[\]\[\] rows(\d+)\(\)', src)), key=lambda x: int(x))
+for idx in names:
+    m = re.search(r'private static String\[\]\[\] rows'+idx+r'\(\) \{\s*return new String\[\]\[\]\{(.*?)\n        \};', src, re.S)
     body = m.group(1)
     for line in body.splitlines():
         line = line.strip()

@@ -1,62 +1,31 @@
-星盒 StarBox · 鸿蒙 HarmonyOS NEXT 使用指南
-=============================================
-鸿蒙 NEXT 不兼容 Android APK，星盒提供 ArkTS 原生 HAP 工程（工程目录：harmony/）。
-应用内离线内置与 Android v16.9.6 完全一致的驾驶舱引擎，功能 100% 对齐：
-飞船 / 玩家双模式、4 页轮转、自定义按键、表情收藏拖拽、主题色、整体告警、
-预览模式、16 种语言、通知中心、更新检测。
+星盒 StarBox 17.0.0 · 鸿蒙 HarmonyOS 使用指南
+==============================================
 
-【地址】
-  工程目录：https://github.com/Fuyoo-SC/StarBox/tree/main/harmony
-  发布页面：https://github.com/Fuyoo-SC/StarBox/releases/latest
-  桥接地址：http://电脑IP:8787（电脑启动星盒桥接后窗口中显示的局域网地址）
+【一、先启动电脑桥接】
+  1. 电脑双击 StarBoxBridge.exe，等窗口显示 6 位配对码和绿色「已就绪 · 引擎在线」。
+  2. 鸿蒙设备与电脑连接同一个 Wi-Fi；记下电脑的局域网地址，例如 192.168.1.20:8787。
 
-【一、获取 / 构建 HAP】
-  方式 A（自行构建，推荐开发者）：
-    1. 安装 DevEco Studio 5.0 及以上（API 12）。
-    2. File → Open 打开本仓库的 harmony 文件夹，等待 Sync 完成
-       （如提示 hvigor 版本不匹配，按提示一键 Sync 即可）。
-    3. File → Project Structure → Signing Configs，勾选
-       「Automatically generate signature」（需登录华为账号，自动调试签名）。
-    4. Build → Build Hap(s)/APP(s) → Build Hap(s)。
-       产物：harmony/entry/build/default/outputs/default/entry-default-signed.hap
-  方式 B（下载 / 分发说明）：
-    GitHub Release 可以放签名后的 StarBox.hap 供下载，但请注意：
-    鸿蒙 NEXT 普通用户只能从华为应用市场安装应用，手机浏览器下载的 HAP 点开不会安装；
-    调试签名 HAP 绑定设备 UDID，也只能在开发者模式下用电脑 hdc 安装。详见下方【二】。
+【二、按系统选择安装方式】
+  A. HarmonyOS 4 / EMUI（兼容安卓应用）
+     1. 安装 StarBox.apk。
+     2. 打开星盒，地址填「电脑IP:8787」，配对码填桥接窗口里的 6 位数字，点「连接并保存」。
+     3. 应用自动横屏、全屏、保持亮屏；支持手机和平板自适应。
 
-【二、安装到手机】
-  1. 手机开启开发者模式：设置 → 关于手机 → 连续点击版本号（HarmonyOS 版本）7 次；
-     再到 设置 → 系统 → 开发者选项，打开「USB 调试」或「无线调试」。
-  2. USB 连接电脑（或无线调试配对），在电脑执行：
-       hdc install entry-default-signed.hap
-     也可以在 DevEco Studio 中选中设备后直接点击 Run。
-  3. 重要提示：HarmonyOS NEXT 对 HAP 安装有严格限制，没有“手机点一下 HAP 就安装”的
-     通用方式。可行方式：
-       · 个人自用 / 小范围测试：开发者模式 + DevEco 自动调试签名（绑定设备 UDID），
-         用电脑 hdc install 或 DevEco Run；换手机需把新设备 UDID 加入 Profile 重新打包。
-       · 公开发布 / 多人一键安装更新：上架华为应用市场（或 AppGallery Connect
-         邀请测试 / 内部测试），用户从应用市场安装与更新；这是普通用户唯一的安装通道。
-       · 企业批量：申请 In-house 企业账号走专用 Deeplink，或 MDM 离线安装（均面向企业）。
-       · 华为开发者文档中的「本地安装」目前仅支持 PC/2in1（API 26.0.1+），不适用于手机。
-     Release 里的 HAP 适合备份、开发者自用或配合电脑 hdc 安装，不能当作手机端一键安装包。
-  4. 更新时，同包名（com.scmfd.starbox）、同签名的 HAP 覆盖安装即可，本地保存的
-     键位、收藏、主题与语言不会丢失；但普通用户仍受上面的安装通道限制。
+  B. HarmonyOS NEXT（不兼容 APK，推荐直接用网页版）
+     1. 打开华为浏览器，访问 http://电脑IP:8787/ （桥接窗口左上角可复制网络地址）。
+     2. 用浏览器菜单「添加到桌面 / 添加快捷方式」，之后可全屏使用。
+     3. 首次进入在「游戏连接」填写电脑地址和 6 位配对码；下次自动连接。
 
-【三、连接与使用】
-  1. 电脑启动星盒桥接并保持运行，手机与电脑连接同一个 Wi-Fi。
-     注意：鸿蒙版通过内置网页引擎访问桥接，需要电脑桥接支持跨域（仓库最新 app/server.js，
-     已在 /api/*、/events 与静态资源加入 Access-Control-Allow-Origin）。旧版桥接请更新
-     app\server.js 后重新启动，否则可能提示连接失败。
-  2. 打开「星盒 StarBox」，首次启动会弹出「游戏连接」：
-     地址填 电脑IP:8787（例 192.168.1.20:8787），配对码填桥接窗口里的 6 位数字，
-     点「连接并保存」。下次打开自动连接。
-  3. 应用自动横屏全屏、保持亮屏；操作与 Android 版完全一致。
-  4. 断线时点「预览模式」可离线熟悉界面和自定义键位，不会向游戏发送任何输入。
+  C. 开发者在 HarmonyOS NEXT 上使用原生工程（可选）
+     1. 用 DevEco Studio 5.0+（API 12）打开仓库 https://github.com/Fuyoo-SC/StarBox 的 harmony 文件夹。
+     2. File → Project Structure → Signing Configs，勾选自动生成调试签名（需登录华为账号）。
+     3. Build → Build Hap(s)，用 hdc install 安装到开启开发者模式的设备。
+     4. 注意：HAP 受鸿蒙安装通道限制，普通用户无法直接点开安装；公开发布需上架华为应用市场。
 
-【四、应用内更新说明】
-  · 顶部 L 语言面板 →「检测新版本」，或启动后自动检测；发现新版本会弹窗并打开
-    Release / StarBox.hap 下载。
-  · 受鸿蒙 NEXT 限制，下载的 HAP 不能由应用直接拉起安装，也无法在应用内一键覆盖升级。
-  · 若上架华为应用市场，可在应用内接入 AppGallery Kit（checkAppUpdate /
-    showUpdateDialog）实现真正的系统级一键更新；HAP 直接覆盖安装仅适用于开发者模式
-    + hdc / DevEco 的自用与测试场景。
+【三、使用提示】
+  · 手机和平板均横屏使用，竖屏会显示「请横屏使用」。
+  · 没开游戏时可点「预览模式」离线体验；连接游戏前请确认游戏内已开启 Telemetry 遥测。
+  · 若网页打不开：确认设备与电脑在同一 Wi-Fi，电脑防火墙允许 StarBoxBridge.exe 与 Node.js。
+
+项目地址：https://github.com/Fuyoo-SC/StarBox
+作者游戏内 ID：Fuyoo

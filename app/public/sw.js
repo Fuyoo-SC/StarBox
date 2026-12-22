@@ -1,6 +1,6 @@
 /* 星盒 StarBox PWA: caches the app shell so the cockpit opens instantly
  * (and offline) like a native app. Live endpoints (/events, /api/*) always go to the network. */
-const CACHE = 'starbox-web-v16.9.6-r1';
+const CACHE = 'starbox-web-v17.0.0-r12';
 const SHELL = [
   './',
   './index.html',
@@ -51,3 +51,5 @@ self.addEventListener('fetch', (event) => {
     })
   );
 });
+
+

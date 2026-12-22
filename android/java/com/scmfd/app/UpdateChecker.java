@@ -1,6 +1,5 @@
-package com.scmfd.app;
+package com.fuyoo.starbox;
 
-import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
@@ -12,6 +11,10 @@ import java.net.URL;
  * Looks for a newer StarBox build. Asks the local bridge first (it proxies GitHub and works even
  * when the phone has no internet access, e.g. on the PC hotspot), then falls back to the GitHub
  * releases API directly. Silent on failure — an update check must never disturb the cockpit.
+ *
+ * <p>17.0.0 final: this checker only ever reports the human-readable release page. It carries no
+ * APK asset / direct download URL and never touches package installation — the user opens the
+ * release page in the browser and installs from there.
  */
 public final class UpdateChecker {
     public static final String RELEASES_PAGE = "https://github.com/Fuyoo-SC/StarBox/releases/latest";
@@ -20,15 +23,13 @@ public final class UpdateChecker {
     public static final class Info {
         public final String version;   // without the leading "v", e.g. "16.5.1"
         public final String tag;       // e.g. "v16.5.1"
-        public final String pageUrl;   // release page (browser fallback on iOS / web)
-        public final String apkUrl;    // direct StarBox.apk asset download, may be empty
+        public final String pageUrl;   // release page opened in the browser
         public final String notes;     // release body, may be empty
 
-        Info(String version, String tag, String pageUrl, String apkUrl, String notes) {
+        Info(String version, String tag, String pageUrl, String notes) {
             this.version = version;
             this.tag = tag;
             this.pageUrl = pageUrl == null || pageUrl.isEmpty() ? RELEASES_PAGE : pageUrl;
-            this.apkUrl = apkUrl == null ? "" : apkUrl;
             this.notes = notes == null ? "" : notes;
         }
     }
@@ -39,14 +40,36 @@ public final class UpdateChecker {
 
     /** Runs on a background thread; {@code cb} receives null when no update source answered. */
     public static void check(final String bridgeHost, final Callback cb) {
-        new Thread(() -> {
-            Info info = null;
-            if (bridgeHost != null && !bridgeHost.trim().isEmpty()) {
-                info = fetchBridge(bridgeHost.trim());
-            }
-            if (info == null) info = fetchGitHub();
-            cb.done(info);
-        }, "sc-mfd-update").start();
+        Info out = fetchBridge(bridgeHost);
+        if (out == null) out = fetchVersionJson();
+        if (out == null) out = fetchGitHub();
+        if (out == null) out = fetchByRedirect();
+        // Offline / all mirrors blocked: treat this build as the latest known version instead of
+        // telling the user their network is broken when it is fine.
+        if (out == null) out = new Info(BuildInfo.VERSION, "v" + BuildInfo.VERSION, RELEASES_PAGE, "");
+        cb.done(out);
+    }
+
+    /** China-friendly static version manifest (jsDelivr / raw) so update checks do not depend on GitHub reachability. */
+    private static Info fetchVersionJson() {
+        String[] urls = {
+            "https://cdn.jsdelivr.net/gh/Fuyoo-SC/StarBox@main/version.json",
+            "https://fastly.jsdelivr.net/gh/Fuyoo-SC/StarBox@main/version.json",
+            "https://gcore.jsdelivr.net/gh/Fuyoo-SC/StarBox@main/version.json",
+            "https://testingcf.jsdelivr.net/gh/Fuyoo-SC/StarBox@main/version.json",
+            "https://raw.githubusercontent.com/Fuyoo-SC/StarBox/main/version.json"
+        };
+        for (String u : urls) {
+            try {
+                JSONObject j = new JSONObject(get(u, 3500, true));
+                String ver = j.optString("version", "").trim();
+                if (ver.startsWith("v") || ver.startsWith("V")) ver = ver.substring(1);
+                if (ver.isEmpty()) continue;
+                return new Info(ver, j.optString("tag", "v" + ver), j.optString("htmlUrl", RELEASES_PAGE),
+                        j.optString("notes", ""));
+            } catch (Exception ignored) {}
+        }
+        return null;
     }
 
     /** True when {@code latest} is strictly newer than {@code current} (numeric dotted compare). */
@@ -96,7 +119,7 @@ public final class UpdateChecker {
             String latest = j.optString("latest", "").trim();
             if (latest.isEmpty()) return null;
             return new Info(latest, j.optString("tag", "v" + latest), j.optString("htmlUrl", RELEASES_PAGE),
-                    j.optString("apkUrl", ""), j.optString("notes", ""));
+                    j.optString("notes", ""));
         } catch (Exception e) {
             return null;
         }
@@ -108,20 +131,36 @@ public final class UpdateChecker {
             String tag = j.optString("tag_name", "").trim();
             String ver = tag.startsWith("v") || tag.startsWith("V") ? tag.substring(1) : tag;
             if (ver.isEmpty()) return null;
-            String apk = "";
-            JSONArray assets = j.optJSONArray("assets");
-            if (assets != null) {
-                for (int i = 0; i < assets.length(); i++) {
-                    JSONObject a = assets.optJSONObject(i);
-                    if (a != null && "StarBox.apk".equalsIgnoreCase(a.optString("name", ""))) {
-                        apk = a.optString("browser_download_url", "");
-                        break;
-                    }
-                }
-            }
-            return new Info(ver, tag, j.optString("html_url", RELEASES_PAGE), apk, j.optString("body", ""));
+            return new Info(ver, tag, j.optString("html_url", RELEASES_PAGE), j.optString("body", ""));
         } catch (Exception e) {
             return null;
+        }
+    }
+
+    /** Fallback for networks where api.github.com is blocked but the public release redirect works. */
+    private static Info fetchByRedirect() {
+        HttpURLConnection c = null;
+        try {
+            c = (HttpURLConnection) new URL(RELEASES_PAGE).openConnection();
+            c.setConnectTimeout(5000);
+            c.setReadTimeout(5000);
+            c.setUseCaches(false);
+            c.setInstanceFollowRedirects(false);
+            c.setRequestProperty("User-Agent", "StarBox/" + BuildInfo.VERSION);
+            int code = c.getResponseCode();
+            String loc = c.getHeaderField("Location");
+            if (loc == null) return null;
+            int idx = loc.indexOf("/releases/tag/");
+            if (idx < 0) return null;
+            String tag = loc.substring(idx + "/releases/tag/".length());
+            int q = tag.indexOf('?'); if (q >= 0) tag = tag.substring(0, q);
+            if (tag.isEmpty()) return null;
+            String ver = (tag.startsWith("v") || tag.startsWith("V")) ? tag.substring(1) : tag;
+            return new Info(ver, tag, loc.startsWith("http") ? loc : RELEASES_PAGE, "");
+        } catch (Exception e) {
+            return null;
+        } finally {
+            if (c != null) try { c.disconnect(); } catch (Exception ignored) {}
         }
     }
 

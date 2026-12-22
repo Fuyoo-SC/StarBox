@@ -26,8 +26,8 @@ if (-not $SDK) { throw 'Android SDK (platform-34 + build-tools 34) not found. In
 
 $BUILD = Join-Path $PROJ 'build'
 $OUT = Join-Path $PROJ 'out'
-$localKs = Join-Path $PROJ 'scmfd-release.keystore'
-$KS = if ($env:SC_KEYSTORE) { $env:SC_KEYSTORE } elseif (Test-Path 'D:\AndroidDev\scmfd-release.keystore') { 'D:\AndroidDev\scmfd-release.keystore' } else { $localKs }
+$localKs = Join-Path $PROJ 'starbox17-release.keystore'
+$KS = if ($env:SC_KEYSTORE) { $env:SC_KEYSTORE } else { 'D:\AndroidDev\starbox17-release.keystore' }
 
 if (Test-Path $BUILD) { Remove-Item $BUILD -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $BUILD, $OUT | Out-Null
@@ -80,10 +80,10 @@ Write-Host '[7/7] sign'
 # v1 + v2 + v3 signatures keep older and newer Android installers happy.
 $KS_PASS = 'android'
 if (-not (Test-Path $KS)) {
-    & "$JDK\bin\keytool.exe" -genkeypair -v -keystore $KS -alias scmfd -keyalg RSA -keysize 2048 -validity 10000 -storepass android -keypass android -dname 'CN=SC-MFD,O=StarCitizen Deck,C=CN'
+    & "$JDK\bin\keytool.exe" -genkeypair -v -keystore $KS -alias starbox -keyalg RSA -keysize 2048 -validity 10000 -storepass android -keypass android -dname 'CN=FUYOO StarBox,O=StarBox,C=CN'
     if ($LASTEXITCODE -ne 0) { throw 'keytool failed' }
 }
-& "$BT\apksigner.bat" sign --ks $KS --ks-key-alias scmfd --ks-pass "pass:$KS_PASS" --key-pass "pass:$KS_PASS" --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true --min-sdk-version 24 --out "$OUT\StarBox.apk" "$BUILD\aligned.apk"
+& "$BT\apksigner.bat" sign --ks $KS --ks-key-alias starbox --ks-pass "pass:$KS_PASS" --key-pass "pass:$KS_PASS" --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true --min-sdk-version 24 --out "$OUT\StarBox.apk" "$BUILD\aligned.apk"
 if ($LASTEXITCODE -ne 0) { throw 'apksigner sign failed' }
 & "$BT\apksigner.bat" verify --verbose --print-certs "$OUT\StarBox.apk" | Select-Object -First 8
 
