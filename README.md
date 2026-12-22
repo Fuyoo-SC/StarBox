@@ -6,6 +6,21 @@
 
 17.0.2 正式版（第 47 版）重点升级：**语音播报与语音环形菜单、星动栏状态联动、每艘飞船专属登机动画、全面视效与震感音效、Windows 电脑端、桥接程序**；同时修复旧版测试中的震动设置保存、离线预览闪退与设置落盘问题。
 
+## 遥测接口与封号风险说明
+
+**星盒内所有游戏内操作，均为通过《星际公民》Alpha 5.0 官方 Telemetry 遥测接口输入游戏。** 星盒不是外挂、修改器或键鼠模拟器：
+
+- **官方接口**　数据读取使用官方 SDK 5.0.0 的 `TelemetryStream`；界面与语音触发的所有游戏内操作使用官方 `ListTriggerableActions` / `TriggerGameAction`（本地 gRPC `127.0.0.1:2942`），与玩家按键等价。官方接口不开放战斗动作，并由游戏端限频。
+- **不碰游戏本体**　不读取游戏内存、不注入 DLL、不修改游戏文件、不模拟键鼠、不截获或篡改游戏网络通信，也不需要 RSI 账号或密码。
+- **玩家主动开启**　需在游戏「选项 → COMMS / FOIP / Etc.」中手动开启 `Game Telemetry`、`Game Telemetry Actions`；关闭遥测后星盒只能进入离线预览。
+
+**真实封号风险评估：正常手动使用风险很低，但不存在官方承诺的绝对零风险。**
+
+- 官方推出 Telemetry API 与开源 StarDeck 正是用于外设、仪表盘和伴随应用；星盒只调用该公开接口，动作全部来自官方可触发列表。正常手动使用前提下，目前没有公开证据表明使用官方 Telemetry 伴随应用会被封号。
+- 但 CIG / RSI 服务条款与 EAC 仍保留针对作弊、宏、自动化和未授权第三方工具的宽泛条款；CIG 未提供“第三方遥测应用永不被处理”的保证，并明确保留移除被滥用接口功能的权利。[官方 Telemetry 文档](https://developers.robertsspaceindustries.com/sc/sdk/5.0.0/telemetry/) 的 Acceptable Use 禁止利用接口自动化游戏操作、获取不公平优势、滥用游戏或其玩家、破解游戏，并要求动作由玩家操作触发、不要循环或定时触发。
+- **本项目需注意的边界**　「辅助降落」在玩家手动启动后，会在达到高度 / 预警条件时自动发送放下起落架和着陆后关闭引擎的动作；这些动作仍走官方 `TriggerGameAction`，但属于自动执行游戏操作，是星盒中最接近官方禁止的 gameplay automation 的功能。追求最低风险请勿启用辅助降落，所有操作保持手动逐次点按。
+- **结论**　使用原版星盒、仅做遥测显示与手动点按官方非战斗动作时，真实封号风险很低；若启用辅助降落，或自行改造成循环 / 定时触发、自动战斗、按键模拟、读取内存等用法，风险显著上升并需自行承担。请遵守 RSI 服务条款与官方 Telemetry 可接受使用规范。
+
 ## 语音播报与语音环形菜单
 
 星盒的语音播报能力来自开源项目 **VerseCopilot**，感谢原作者开源与持续维护。原项目地址：[https://github.com/fuchunqing/VerseCopilot](https://github.com/fuchunqing/VerseCopilot)　·　作者 B 站：**是小黑咯**
@@ -136,3 +151,5 @@
 ## English Overview
 
 StarBox 17.0.2 is the official release (build 47, Android versionCode 47, HarmonyOS 170002) of an open-source, free Star Citizen telemetry dashboard for Windows, Android, iOS and HarmonyOS. Its voice broadcast system is built on the open-source **VerseCopilot** project by **是小黑咯** on Bilibili (original project: https://github.com/fuchunqing/VerseCopilot), integrated into a voice ring menu for speech rate, volume, alert frequency, cooldown and fuel/shield/hydration/hunger/countermeasure thresholds, with strict rate limiting and duplicate suppression. The top Star Bar now visualizes landing, quantum travel, missile warnings, incoming-hit reactions and afterburner status. Every ship has its own dedicated boarding animation. The release also brings a comprehensive visual upgrade, configurable haptic feedback and key sound effects, the Windows desktop cockpit (StarBox.exe), and an upgraded single-file bridge console (StarBoxBridge.exe) with an embedded runtime. Android, Web/iOS and HarmonyOS share the same cockpit, persistence and voice settings; 17.0.2 fixes vibration-setting persistence and an offline preview crash found in earlier test builds. Known issues: minor ground-vehicle telemetry gaps remain because official telemetry is incomplete; iOS and HarmonyOS have not been tested on real devices and should be tried using the included instructions.
+
+**Telemetry & Fair-Play Notice:** All in-game inputs from StarBox are sent exclusively through Star Citizen Alpha 5.0's official local Telemetry API (gRPC, `127.0.0.1:2942`, `ListTriggerableActions` / `TriggerGameAction`). StarBox does not read game memory, inject code, modify game files, simulate keyboard/mouse input, or tamper with network traffic. Manual use carries a very low practical ban risk, but there is no absolute zero-risk guarantee: CIG/RSI terms and EAC include broad anti-cheat and anti-automation rules, and the official Telemetry acceptable-use policy prohibits gameplay automation and loop/timer triggers. The optional auto-landing assist can automatically trigger landing gear deployment and engine shutdown after manual activation; disable it for the lowest-risk manual-only setup.
