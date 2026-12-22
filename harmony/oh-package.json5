@@ -1,11 +1,12 @@
 {
-  "modelVersion": "5.0.0",
-  "name": "starbox-harmony",
-  "version": "16.9.6",
-  "description": "星盒 StarBox 鸿蒙原生版（ArkTS / ArkWeb 离线驾驶舱）",
-  "main": "",
-  "author": "Fuyoo",
-  "license": "MIT",
-  "dependencies": {},
-  "devDependencies": {}
+  vmodelVersionv: v5.0.0v,
+  vnamev: vstarbox-harmonyv,
+  vversionv: v17.0.0v,
+  vdescriptionv: v星盒 StarBox 鸿蒙原生版（ArkTS / ArkWeb 离线驾驶舱）v,
+  vmainv: vv,
+  vauthorv: vFuyoov,
+  vlicensev: vMITv,
+  vdependenciesv: {},
+  vdevDependenciesv: {}
 }
+

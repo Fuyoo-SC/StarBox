@@ -735,7 +735,7 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
         new Thread(() -> {
             String err = "";
             try {
-                if (p.muteSet || p.volumeSet || p.rateSet || !p.voiceId.isEmpty() || !p.voiceFx.isEmpty() || !p.language.isEmpty() || p.sfxSet) {
+                if (p.muteSet || p.volumeSet || p.rateSet || !p.voiceId.isEmpty() || !p.voiceFx.isEmpty() || !p.language.isEmpty() || p.sfxSet || !p.tune.isEmpty()) {
                     JSONObject b = new JSONObject();
                     if (p.muteSet) b.put("mute", p.mute);
                     if (p.volumeSet) b.put("volume", p.volume);
@@ -744,6 +744,9 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
                     if (!p.voiceId.isEmpty()) b.put("voice_id", p.voiceId);
                     if (!p.voiceFx.isEmpty()) b.put("voice_fx", p.voiceFx);
                     if (p.sfxSet) b.put("sfx_enabled", p.sfx);
+                    for (java.util.Map.Entry<String, String> e : p.tune.entrySet()) {
+                        try { b.put(e.getKey(), Integer.parseInt(e.getValue())); } catch (Exception ignore) {}
+                    }
                     VoiceClient.Result r = VoiceClient.postSync(host, token, "/api/voice/settings", b, 9000);
                     if (!r.ok) err = r.error.isEmpty() ? "音色或声音设置未被接受" : r.error;
                 }
@@ -822,7 +825,9 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
         try {
             JSONObject b = new JSONObject();
             if ("mute".equals(field) || "sfx_enabled".equals(field)) b.put(field, "1".equals(value) || "true".equalsIgnoreCase(value));
-            else if ("volume".equals(field) || "voice_rate".equals(field)) b.put(field, Integer.parseInt(value));
+            else if ("volume".equals(field) || "voice_rate".equals(field) || "alert_frequency".equals(field) || "cooldown_seconds".equals(field)
+                    || "shield_critical_pct".equals(field) || "hydrogen_fuel_low_pct".equals(field) || "quantum_fuel_low_pct".equals(field)
+                    || "thirst_low_pct".equals(field) || "hunger_low_pct".equals(field) || "countermeasure_low_count".equals(field)) b.put(field, Integer.parseInt(value));
             else b.put(field, value);
             runVoicePost("/api/voice/settings", b, 9000, "语音设置已生效", false, false);
         } catch (Exception e) { refreshVoice(); }

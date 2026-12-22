@@ -36,6 +36,8 @@ class FastAlerts:
         heights = self.cfg.get("landing_callouts_m", [100, 50, 40, 30, 20, 10, 5, 2])
         self.heights = sorted({_float(h, 0) for h in heights if _float(h, 0) > 0})
         self._last = {}
+        self._spoke_once = set()
+        self._text_last_at = {}
         self._altitude = None
         self._shield_charging = False
         self._prev_weakest_shield = None
@@ -142,6 +144,14 @@ class FastAlerts:
         cfg = self.cfg
         self.warnings = list(dict.fromkeys(snapshot.get("warnings", [])))
         messages = []
+        try:
+            freq_raw = int(float(cfg.get("alert_frequency_s", 0) or 0))
+        except Exception:
+            freq_raw = 0
+        # 0 follows the normal cooldown; 10/20/30/60 = minimum repeat interval; -1 = once until cleared.
+        freq_s = -1 if freq_raw < 0 else (freq_raw if freq_raw in (10, 20, 30, 60) else 0)
+        same_gap = max(8.0, _float(cfg.get("same_alert_min_interval_s"), 12.0))
+        urgent_codes = ("PROX", "PROX_CRITICAL", "HIT", "HIT_CRITICAL", "MISL", "MISL_CRITICAL")
 
         def _code_enabled(code: str) -> bool:
             if code == "APPROACH_DECEL":
@@ -169,9 +179,25 @@ class FastAlerts:
                 return
             if indicator and code not in self.warnings:
                 self.warnings.append(code)
-            if now - self._last.get(code, -math.inf) >= self.cooldown:
-                self._last[code] = now
-                messages.append(message)
+            urgent = code in urgent_codes
+            if freq_s < 0 and not urgent and code in self._spoke_once:
+                return
+            gap = freq_s if freq_s > 0 else self.cooldown
+            if not urgent:
+                gap = max(gap, 1.0)
+            if now - self._last.get(code, -math.inf) < gap:
+                return
+            # Strict same-phrase anti-repeat: identical wording is never spoken again inside the guard window.
+            txt_gap = 2.0 if urgent else same_gap
+            if now - self._text_last_at.get(message, -math.inf) < txt_gap:
+                return
+            self._last[code] = now
+            self._spoke_once.add(code)
+            self._text_last_at[message] = now
+            if len(self._text_last_at) > 160:
+                cutoff = now - 300.0
+                self._text_last_at = {k: v for k, v in self._text_last_at.items() if v >= cutoff}
+            messages.append(message)
 
         def low(value, key, default):
             return value is not None and value <= _float(cfg.get(key), default)
@@ -179,9 +205,13 @@ class FastAlerts:
         def sustained(code, message, *, interval_key, default_interval, indicator=True):
             """Sustained-condition alert: announce on entry, then at most once per interval."""
             interval = max(1.0, _float(cfg.get(interval_key), default_interval))
+            if freq_s > 0:
+                interval = max(interval, float(freq_s))
             st = self._sustained.setdefault(code, [False, None])
             just_entered = not st[0]
             st[0] = True
+            if freq_s < 0 and st[1] is not None:
+                return
             if just_entered or st[1] is None or (now - st[1]) >= interval:
                 before_len = len(messages)
                 self._last[code] = -math.inf
@@ -191,6 +221,7 @@ class FastAlerts:
 
         def clear_sustained(code):
             self._sustained.pop(code, None)
+            self._spoke_once.discard(code)
 
         def _env_parts(snap: dict, *, include_ship: bool = False) -> list[str]:
             parts: list[str] = []
@@ -697,10 +728,11 @@ class FastAlerts:
                 return f"约{mins}分钟"
 
             hunger = vitals.get("hunger_pct")
+            hunger_th = _float(cfg.get("hunger_low_pct"), 25)
             h_eta = _vital_eta(self._hunger_window, hunger)
             if h_eta is not None:
                 vitals["hunger_eta_s"] = h_eta
-            if hunger is not None and hunger <= 25:
+            if hunger is not None and hunger <= hunger_th:
                 eta_txt = f"，预计还能坚持{_fmt_mins(h_eta)}" if h_eta is not None else ""
                 sustained("HUNGER_LOW", f"驾驶员饥饿度偏低，剩余{int(round(hunger))}%{eta_txt}，请注意进食。",
                           interval_key="hunger_alert_interval_s", default_interval=300.0, indicator=False)
@@ -708,31 +740,37 @@ class FastAlerts:
             elif h_eta is not None and h_eta <= 900.0:
                 sustained("HUNGER_ETA_LOW", f"按当前消耗，饱食度预计还能坚持{_fmt_mins(h_eta)}，请注意补充食物。",
                           interval_key="hunger_eta_interval_s", default_interval=300.0, indicator=False)
-            elif hunger is not None and hunger > 30:
+            elif hunger is not None and hunger > hunger_th + 5:
                 clear_sustained("HUNGER_LOW")
                 clear_sustained("HUNGER_ETA_LOW")
 
             thirst = vitals.get("thirst_pct")
+            thirst_th = _float(cfg.get("thirst_low_pct"), 25)
             t_eta = _vital_eta(self._thirst_window, thirst)
             if t_eta is not None:
                 vitals["thirst_eta_s"] = t_eta
-            if thirst is not None and thirst <= 25:
-                # First drop below the warning line announces immediately, then repeats once every 5 minutes.
+            if thirst is not None and thirst <= thirst_th:
+                # First drop below the warning line announces immediately, then at most once per interval.
                 thirst_interval = max(1.0, _float(cfg.get("thirst_alert_interval_s"), 300.0))
+                if freq_s > 0:
+                    thirst_interval = max(thirst_interval, float(freq_s))
                 thirst_just_entered = not self._thirst_low_latched
                 self._thirst_low_latched = True
                 clear_sustained("THIRST_ETA_LOW")
                 last_thirst_at = self._last_thirst_alert_at
-                if thirst_just_entered or last_thirst_at is None or (now - last_thirst_at) >= thirst_interval:
+                if (freq_s < 0 and last_thirst_at is not None):
+                    pass  # once-only mode: remain silent until hydration recovers
+                elif thirst_just_entered or last_thirst_at is None or (now - last_thirst_at) >= thirst_interval:
                     eta_txt = f"，预计还能坚持{_fmt_mins(t_eta)}" if t_eta is not None else ""
                     before_len = len(messages)
                     self._last["THIRST_LOW"] = -math.inf
                     emit("THIRST_LOW", f"驾驶员水分偏低，剩余{int(round(thirst))}%{eta_txt}，请注意补水。", indicator=False)
                     if len(messages) > before_len:
                         self._last_thirst_alert_at = now
-            elif thirst is not None and thirst > 30:
+            elif thirst is not None and thirst > thirst_th + 5:
                 self._last_thirst_alert_at = None
                 self._thirst_low_latched = False
+                clear_sustained("THIRST_LOW")
                 clear_sustained("THIRST_ETA_LOW")
             elif t_eta is not None and t_eta <= 900.0:
                 sustained("THIRST_ETA_LOW", f"按当前消耗，水分预计还能坚持{_fmt_mins(t_eta)}，请注意补充饮水。",
@@ -1977,6 +2015,7 @@ class SpeechQueue:
         self._alert_gap = 5.0
         self._last_alert_enqueue = -math.inf
         self._last_alert_play = -math.inf
+        self._recent_alert_text = {}
         self._closed = threading.Event()
         self._interrupt = threading.Event()
         self._lock = threading.Lock()
@@ -2042,9 +2081,14 @@ class SpeechQueue:
                 self._thread.start()
             now = time.monotonic()
             if alert:
+                if self._recent_alert_text.get(clean_text, -math.inf) > now - 10.0:
+                    return False
                 if now - self._last_alert_enqueue < self._alert_gap:
                     return False
                 self._last_alert_enqueue = now
+                self._recent_alert_text[clean_text] = now
+                if len(self._recent_alert_text) > 64:
+                    self._recent_alert_text = {k: v for k, v in self._recent_alert_text.items() if v > now - 120.0}
             if replace_queued:
                 self._items.clear()
             else:

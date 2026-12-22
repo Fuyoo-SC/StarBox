@@ -243,6 +243,17 @@ public class VoiceClient {
                 if (!p.id.isEmpty()) vs.presets.add(p);
             }
         }
+        JSONArray ta = st.optJSONArray("tuning");
+        if (ta != null) {
+            for (int i = 0; i < ta.length(); i++) {
+                JSONObject o = ta.optJSONObject(i);
+                if (o == null) continue;
+                String k = o.optString("key", "");
+                if (!k.isEmpty()) vs.applyTune(k, o.optInt("value", 0));
+            }
+        }
+        vs.alertFrequency = st.optInt("alert_frequency", vs.alertFrequency);
+        vs.syncTuning();
         vs.ensureDefaults();
         return vs;
     }
@@ -264,6 +275,11 @@ public class VoiceClient {
                 JSONObject a = new JSONObject();
                 for (java.util.Map.Entry<String, Boolean> e : p.alerts.entrySet()) a.put(e.getKey(), e.getValue());
                 o.put("alerts", a);
+            }
+            if (!p.tune.isEmpty()) {
+                JSONObject tu = new JSONObject();
+                for (java.util.Map.Entry<String, String> e : p.tune.entrySet()) tu.put(e.getKey(), e.getValue());
+                o.put("tune", tu);
             }
             if (p.ai) {
                 o.put("ai", true);
@@ -299,6 +315,13 @@ public class VoiceClient {
                 for (java.util.Iterator<String> it = a.keys(); it.hasNext(); ) {
                     String k = it.next();
                     p.alerts.put(k, a.optBoolean(k, true));
+                }
+            }
+            JSONObject tu = o.optJSONObject("tune");
+            if (tu != null) {
+                for (java.util.Iterator<String> it = tu.keys(); it.hasNext(); ) {
+                    String k = it.next();
+                    p.tune.put(k, tu.optString(k, ""));
                 }
             }
             p.ai = o.optBoolean("ai", false);

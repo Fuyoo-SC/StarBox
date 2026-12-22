@@ -1,123 +1,104 @@
-**简体中文**　·　**[下载 Windows 发布包](https://github.com/Fuyoo-SC/StarBox/releases/download/v17.0.0/StarBox.zip)**　·　[快速开始](#第一次使用)　·　[更新记录](https://github.com/Fuyoo-SC/StarBox/releases/tag/v17.0.0)
+**简体中文**　·　**[下载 17.0.1 正式版](https://github.com/Fuyoo-SC/StarBox/releases/download/v17.0.1/StarBox.zip)**　·　[快速开始](#第一次使用)　·　[更新记录](https://github.com/Fuyoo-SC/StarBox/releases/tag/v17.0.1)
 
-![星盒 StarBox 17.0.0](docs/release/cover.png)
+![星盒 StarBox 17.0.1 正式版](docs/release/cover.png)
 
-**把《星际公民》的遥测仪表装进口袋。** 星盒 StarBox 是一套开源、免费的手机 / 平板遥测仪表盘：Windows 桥接读取游戏遥测，安卓、iPhone、iPad 与鸿蒙设备实时显示飞船和玩家状态，并可把触控按键发回游戏。电脑端还提供一个与移动端同风格的 Windows 桌面驾驶舱。
+**把《星际公民》的遥测仪表装进口袋。** 星盒 StarBox 是一套开源、免费的《星际公民》移动 / 桌面遥测仪表盘：电脑端桥接程序读取游戏遥测，手机、平板与桌面端实时显示飞船和玩家状态，并可将触控按键发回游戏。
 
-**第一次打开？** 下载 `StarBox.zip` 并完整解压，先双击 `StarBoxBridge.exe`，再安装 `StarBox.apk` 或按 `IOS用户看这里.txt` / `鸿蒙用户看这里.txt` 连接同一 Wi-Fi。[使用步骤.txt](使用步骤.txt) 与 `星盒说明书.pdf` 已随包附带。
+17.0.1 正式版（第 46 版）相比 16.9.2 完成了桌面端、桥接程序、星动栏、移动端适配与语音播报的系统性升级。**第一次打开？** 下载 `StarBox.zip` 完整解压，先双击 `StarBoxBridge.exe`，再安装 `StarBox.apk` 或按 `IOS用户看这里.txt` / `鸿蒙用户看这里.txt` 连接同一 Wi-Fi。
 
-## 一个桥接，三端同屏
+## 桥接程序 StarBoxBridge.exe
 
-桥接程序 `StarBoxBridge.exe` 是电脑上的数据与语音中枢。界面完全沿用星盒驾驶舱风格：中央是与移动端相同的动态雷达圈，配对码直接显示在圈内；顶栏星动栏显示语音播报状态，背景是循环滚动的粗体超大字。
+电脑上的数据与语音中枢，界面与星盒驾驶舱使用同一套切角组件、字体、配色和动效。中央是与玩家 / 飞船模式相同的动态雷达中心圈，6 位配对码直接显示在圈内；顶栏星动栏实时显示语音播报连接状态。
 
-<p align="center"><img width="48%" src="docs/release/01-bridge-connected.png" alt="桥接已连接：绿色荧光、LINK 滚动大字与配对码">
+<p align="center"><img width="48%" src="docs/release/01-bridge-connected.png" alt="桥接已连接：绿色主题、LINK 滚动大字与配对码">
 <img width="48%" src="docs/release/09-bridge-starting.png" alt="桥接未连接：橙色主题与 NONE 滚动大字"></p>
 
-- **已连接**　整体青绿主题、边框绿色高亮，星动栏显示「已就绪 · 引擎在线」，背景滚动 **LINK**。
-- **未连接**　界面平滑切换橙色主题，星动栏红色高亮，背景滚动 **NONE**，中心圈显示 **ERROR** 并弹出原因气泡。
-- **一键复制**　左上「复制网络地址」、右上「复制网页版链接」、底部「复制配对码」「隐藏至托盘」；点右上角 X 会彻底结束后台桥接服务。
-- **内置运行时**　首次启动自动解压应用、语音引擎和 Python 运行库到本机用户目录，后续启动直接复用；无需在压缩包里塞入大量零散文件。
+- **连接状态**　已连接为青绿主题、边框绿色高亮、背景只滚动粗体 **LINK**；未连接时界面平滑切换橙色主题、边框红色高亮、背景只滚动粗体 **NONE**，中心圈显示 **ERROR** 并弹出原因气泡。
+- **四角组件**　顶栏中心显示语音播报连接状态；左上「复制网络地址」、右上「复制网页版链接」（不直接显示网址）；底部「复制配对码」「隐藏至托盘」为等高等宽大按钮，仅自身响应按压动效。
+- **彻底退出**　右上角 X 会直接结束桥接程序与 8787 后台服务。
+- **内嵌运行时**　首次运行自动把 `app`、`proto`、`voice`（含语音引擎与 Python 运行库）解压到 `%LOCALAPPDATA%\StarBox\core`，无需额外目录；保留配对与设备令牌，重启不丢连接。
 
-## 电脑端：像星盒里多了一个桥接模式
+## Windows 桌面端 StarBox.exe
 
-`StarBox.exe` 是 Windows 桌面驾驶舱，和手机端共用同一套界面、动效与设置。启动后会读取桥接配对码并自动连接，无需手动输入。
+与移动端共用同一套驾驶舱引擎、界面、动效与设置，首次启动自动读取桥接配对码并连接，无需手动输入。
 
-<p align="center"><img width="48%" src="docs/release/02-desktop-ship.png" alt="桌面端飞船模式：中心雷达圈、设备键与飞行数据">
-<img width="48%" src="docs/release/03-desktop-player.png" alt="桌面端玩家模式：生命体征、环境数据与表情键"></p>
+<p align="center"><img width="48%" src="docs/release/02-desktop-ship.png" alt="桌面端飞船模式">
+<img width="48%" src="docs/release/03-desktop-player.png" alt="桌面端玩家模式"></p>
 
-- **飞船模式**　中心动态雷达圈、左右设备状态键、飞行数据与动力燃料双信息面板、底部模式切换。
-- **玩家模式**　心率、血氧、水分、体温等生命体征，环境数据，表情动作与收藏；中心圈生命值上方不再显示多余小字。
-- **页面与模式切换**　只让左右侧键与信息面板滑出 / 滑入，中心圈、顶栏和底栏保持静止；左右切换键照抄移动端切角斜边与浅色流动箭头。
-- **进场动画**　移除了原生第一段启动画面，只保留网页第二段进入动画，动画中心圈与界面中心圈同心对齐。
-- **全屏设置**　语言、配色、声音与反馈、关于星盒四个标签；底部「作者的话」采用蓝色标题 + 橙色正文，并附支持作者按钮与作者游戏内 ID。
+- **飞船模式**　中心动态雷达圈、左右设备状态键、飞行数据与动力燃料面板、底部模式切换。
+- **玩家模式**　心率、血氧、水分、体温等生命体征与环境数据，表情动作、收藏与拖拽互换；中心圈生命值上方不再显示多余「生命 HEALTH」小字。
+- **切换动效**　页面与模式切换只让左右侧键和信息面板滑出 / 滑入，顶栏、中心圈和底栏保持静止；左右切换键采用移动端同款切角斜边与偏白浅色箭头。
+- **启动动画**　去掉原生第一段启动画面，只保留第二段进场动画；动画中心圈与进入界面后的中心圈同心对齐。
+- **预览模式**　即使桥接在线但游戏未启动，也可直接进入飞船 / 玩家预览；全屏、多开、记忆配对码与桌面按键音效均可用。
 
-## 移动端：手机、平板、折叠屏都适配
+## 移动端：Android / iOS / HarmonyOS
 
-安卓安装 `StarBox.apk`；iPhone / iPad 用 Safari 打开电脑地址并「添加到主屏幕」；HarmonyOS 4 可直接安装 APK，HarmonyOS NEXT 可用浏览器访问同一地址或使用仓库 `harmony/` 原生工程。手机横屏铺满，平板和折叠屏自动重排信息面板；竖屏统一显示「请横屏使用」。
+安卓安装 `StarBox.apk`；iPhone / iPad 用 Safari 打开电脑地址并「添加到主屏幕」；HarmonyOS 4 可安装 APK，HarmonyOS NEXT 可用浏览器访问同一地址或使用 `harmony/` 工程。手机横屏铺满，平板与折叠屏自动重排信息面板，竖屏统一提示「请横屏使用」。
 
 <p align="center"><img width="48%" src="docs/release/05-mobile-ship.png" alt="手机横屏飞船模式">
 <img width="48%" src="docs/release/06-mobile-player.png" alt="手机横屏玩家模式"></p>
 
-<p align="center"><img width="48%" src="docs/release/07-tablet-ship.png" alt="平板横屏自适应布局">
-<img width="22%" src="docs/release/08-portrait-hint.png" alt="竖屏时提示请横屏使用"></p>
+<p align="center"><img width="48%" src="docs/release/07-tablet-ship.png" alt="平板横屏自适应">
+<img width="22%" src="docs/release/08-portrait-hint.png" alt="竖屏提示"></p>
 
-- **双模式**　飞船 / 玩家模式一键切换，4 页轮转，自定义按键与长按，表情收藏与拖拽互换。
-- **主题与语言**　船厂主题色、黑白灰与跟随飞船配色、整体告警、16 种语言。
-- **星动栏与语音播报**　顶栏持续显示当前飞船 / 地点与连接状态；桥接语音引擎就绪后可播报关键事件。
-- **预览模式**　没开游戏或未连接时也能离线体验全部界面和按键，不会向游戏发送输入。
+- **双模式驾驶舱**　飞船 / 玩家模式一键切换，4 页轮转，自定义按键、长按操作、表情收藏与拖拽互换。
+- **主题与语言**　船厂主题色、跟随飞船配色、整体告警配色、16 种语言。
+- **星动栏**　顶栏持续显示飞船 / 载具 / 地点与连接状态，覆盖降落、跃迁、加力、导弹预警、受击和玩家模式等状态。
+- **离线预览**　没开游戏也能体验全部界面与按键，不会向游戏发送输入。
+
+## 语音播报与环形菜单
+
+点击中心圈打开语音环，在「语音播报设置」中集中调节语音与告警：
+
+- **可调项目**　语速、音量、告警频率、普通告警防刷屏冷却，以及护盾危险阈值、氢燃料 / 量子燃料低量阈值、水分 / 饥饿提醒阈值、诱饵弹余量提醒。
+- **操作方式**　每个项目在靠中心圈侧提供「−」、靠外侧提供「+」，点按增减并即时应用；顶部气泡显示调整后的当前值。
+- **告警频率**　可选择跟随冷却、每 10 / 20 / 30 / 60 秒或仅提醒一次；同时收紧全局播报间隔、同一语音去重与持续告警复播间隔，解决水分 / 燃料较低时反复播报的问题。
+- **原有能力保留**　播报总开关、AI 音色、识别语言、播报项目开关、试听、AI 大脑、辅助降落与语音状态均在语音环内。
 
 ## 设置页与作者的话
 
-<p align="center"><img width="60%" src="docs/release/04-settings-author.png" alt="设置页作者的话与支持作者按钮"></p>
+<p align="center"><img width="60%" src="docs/release/04-settings-author.png" alt="设置页作者的话"></p>
 
-设置 → 关于星盒底部是「作者的话」板块：蓝色标题、橙色正文，保留原橙色字字号与行高。正文下方新增一行：**作者游戏内 ID 为 Fuyoo，可以添加作者好友一同进行游戏内星盒体验**。有意支持作者可点击「支持作者 · 爱发电」或「支持作者 · Ko-fi」按钮。
+全端设置 → 关于星盒底部为「作者的话」：蓝色标题、橙色正文，保留原橙色字号且末尾无句号；下方附作者游戏内 ID 行：「作者游戏内ID为Fuyoo，可以添加作者好友一同进行游戏内星盒体验」。支持作者可通过「爱发电」或「Ko-fi」按钮。
 
 ## 第一次使用
 
-1. 从 [v17.0.0 Release](https://github.com/Fuyoo-SC/StarBox/releases/tag/v17.0.0) 下载 `StarBox.zip` 并完整解压，文件夹内只保留 7 项。
-2. 电脑若未安装 Node.js，请先安装 **Node.js 18 或更高版本**；双击 **`StarBoxBridge.exe`**，等待窗口中央显示 6 位配对码。
-3. 进入《星际公民》的遥测设置并开启 **Telemetry** 相关选项；手机 / 平板与电脑连接**同一个 Wi-Fi**。
+1. 从 [v17.0.1 Release](https://github.com/Fuyoo-SC/StarBox/releases/tag/v17.0.1) 下载 `StarBox.zip` 并完整解压，`StarBox/` 下只有 7 个文件。
+2. 电脑安装 **Node.js 18+**；双击 **`StarBoxBridge.exe`**，等待窗口中央显示 6 位配对码。
+3. 在《星际公民》内开启 **Telemetry** 遥测；手机 / 平板与电脑连接**同一 Wi-Fi**。
 4. 选择设备：
 
 | 设备 | 操作方法 |
 | --- | --- |
-| 安卓手机 / 平板 | 安装 `StarBox.apk`，打开后地址填 `电脑IP:8787`，配对码填桥接窗口的 6 位数字。 |
-| HarmonyOS 4 / EMUI | 同样安装 `StarBox.apk`，连接方式与安卓一致。 |
-| iPhone / iPad | 用 Safari 打开 `http://电脑IP:8787/` → 分享 → 添加到主屏幕 → 填入配对码。详见 `IOS用户看这里.txt`。 |
-| HarmonyOS NEXT | 用浏览器访问 `http://电脑IP:8787/`；或按 `鸿蒙用户看这里.txt` 使用仓库 `harmony/` 工程构建。 |
-| Windows 电脑 | 直接双击 `StarBox.exe`，自动读取配对码并连接桥接。 |
+| 安卓手机 / 平板 | 安装 `StarBox.apk`，地址填 `电脑IP:8787`，配对码填桥接窗口 6 位数字。 |
+| HarmonyOS 4 / EMUI | 安装 `StarBox.apk`，连接方式同安卓。 |
+| iPhone / iPad | Safari 打开 `http://电脑IP:8787/` → 添加到主屏幕 → 填配对码，详见 `IOS用户看这里.txt`。 |
+| HarmonyOS NEXT | 浏览器访问 `http://电脑IP:8787/`，或按 `鸿蒙用户看这里.txt` 使用 `harmony/` 工程。 |
+| Windows 电脑 | 双击 `StarBox.exe`，自动读取配对码并连接桥接。 |
 
-> **配对码请只在可信局域网内使用。** 请勿把 `8787` 端口直接暴露到公网，也不要在直播或公开截图中展示配对码与局域网地址。
+> 配对码请只在可信局域网内使用；不要把 8787 端口暴露到公网，也不要在直播或公开截图中展示配对码与局域网地址。
 
 <details>
-<summary>展开文件清单与常见问题</summary>
-
-### 发布包内的 7 个文件
+<summary>发布包文件清单与常见问题</summary>
 
 | 文件 | 用途 |
 | --- | --- |
-| `StarBoxBridge.exe` | 电脑桥接主程序（首次运行自动解压内置 app / proto / voice 运行时） |
+| `StarBoxBridge.exe` | 电脑桥接主程序（内嵌运行时，首次启动自动解压） |
 | `StarBox.exe` | Windows 桌面驾驶舱 |
-| `StarBox.apk` | 安卓 / HarmonyOS 4 客户端 |
-| `IOS用户看这里.txt` | iPhone / iPad Safari PWA 安装步骤 |
-| `鸿蒙用户看这里.txt` | HarmonyOS 4 与 HarmonyOS NEXT 使用方式 |
-| `使用步骤.txt` | 最简全流程说明 |
-| `星盒说明书.pdf` | 图文使用说明书 |
+| `StarBox.apk` | Android / HarmonyOS 4 安装包 |
+| `IOS用户看这里.txt` | iPhone / iPad 使用说明 |
+| `鸿蒙用户看这里.txt` | 鸿蒙设备使用说明 |
+| `使用步骤.txt` | 快速上手步骤 |
+| `星盒说明书.pdf` | 图文说明书 |
 
-### 常见问题
-
-| 现象 | 先检查这里 |
-| --- | --- |
-| 手机打不开网页 / 连不上桥接 | 确认手机和电脑在同一 Wi-Fi；Windows 防火墙允许 `StarBoxBridge.exe` 与 `node.exe`；桥接窗口保持运行。 |
-| 桥接提示未找到 Node.js | 安装 Node.js 18+ 后重新双击 `StarBoxBridge.exe`。 |
-| 配对码错误 | 看桥接窗口中央的 6 位配对码；点「复制配对码」后再粘贴；手机端地址填写 `电脑IP:8787`。 |
-| 语音播报没有声音 | 桥接顶部须显示绿色「已就绪 · 引擎在线」；在星盒设置 → 声音与反馈中开启播报并调高音量。 |
-| 首次启动桥接较慢 | 首次会把内置组件解压到 `%LOCALAPPDATA%\StarBox\core`，通常几秒到十几秒；之后启动直接复用。 |
-| 手机竖屏只显示提示 | 星盒为横屏驾驶舱设计，请旋转设备至横屏；平板同样建议横屏使用。 |
+- **打不开网页 / 连不上？** 确认同一 Wi-Fi、防火墙放行 `StarBoxBridge.exe` 与 Node.js，并保持桥接运行。
+- **提示未找到 Node.js？** 安装 Node.js 18+ 后重新启动桥接。
+- **语音没声音？** 确认桥接顶部显示「已就绪 · 引擎在线」，在星盒中开启语音播报并检查语音环内音量与语速。
 
 </details>
 
-## 开发与许可
+## 已知问题
 
-<details>
-<summary>从源码构建与目录导航</summary>
+1.驾驶地面载具时可能会在使用上遇到一些小bug，星盒一直在全力制作地面载具适配，但由于官方地面载具遥测数据缺失，部分功能无法实现
 
-- 网页端与桌面内嵌前端：`app/public`（`cockpit.js` / `style.css`），电脑服务：`app/server.js`（Node.js）。
-- Windows 桌面端：`desktop/StarBoxDesktop`（.NET 8 WinForms + WebView2），构建脚本 `tools/build-desktop.ps1`。
-- 桥接程序：`desktop/StarBoxBridge`，运行库用 `tools/make-bridge-runtime.ps1` 生成 `runtime.zip` 并嵌入 `StarBoxBridge.exe`。
-- 安卓端：`android/`，构建脚本 `android/build.ps1`；鸿蒙原生工程：`harmony/`（ArkTS，API 12），网页端 `app/public` 会同步到其 `rawfile/www`。
-- 发布打包：`tools/pack-zip.ps1`（仅将 7 个文件放入 `StarBox/`）；`tools/make-manual-pdf.py` 生成说明书 PDF。
-
-```powershell
-pwsh tools/build-desktop.ps1
-pwsh tools/make-bridge-runtime.ps1
-dotnet publish desktop/StarBoxBridge/StarBoxBridge.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o desktop/bridge-publish
-powershell -File android/build.ps1
-pwsh tools/pack-zip.ps1
-```
-
-</details>
-
-星盒 StarBox 是独立的《星际公民》玩家项目，与 Cloud Imperium Games 和 Roberts Space Industries 无隶属或背书关系。17.0.0 为第 45 版（versionCode 45），项目以开源方式提供；严禁未经作者允许将本项目用于任何商业行为。作者游戏内 ID：**Fuyoo**，官方 QQ 群：**1138724942**。
-
-[完整使用步骤](使用步骤.txt) · [更新记录](https://github.com/Fuyoo-SC/StarBox/releases) · [提交反馈](https://github.com/Fuyoo-SC/StarBox/issues)
+2.IOS及鸿蒙端未经测试，是否适用未知，请根据压缩包内相应文件进行尝试

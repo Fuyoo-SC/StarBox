@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
@@ -259,7 +259,7 @@ public sealed class BridgeForm : Form
     // 精简分发包（只含 exe 与教程）没有 app/voice 文件夹：首次启动时把内嵌运行时解压到 LocalAppData，
     // 后续启动直接复用；配对码 / 设备令牌保存在该目录的 app 下，升级与重装前不会丢失。
     static string RuntimeRoot => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "StarBox", "core");
-    const string RuntimeStamp = "17.0.0-r1";
+    const string RuntimeStamp = "17.0.1-r1";
 
     bool ExtractBundledRuntime()
     {
@@ -299,13 +299,20 @@ public sealed class BridgeForm : Form
     {
         try
         {
-            if (await FetchStatusAsync()) return;
-            if (!File.Exists(Path.Combine(appDir, "server.js")) || !File.Exists(Path.Combine(root, "voice", "starvoice_worker.py")))
+            bool stampOk = false;
+            try
+            {
+                string sf = Path.Combine(root, "runtime.version");
+                stampOk = File.Exists(sf) && File.ReadAllText(sf).Trim() == RuntimeStamp;
+            }
+            catch { }
+            if (!stampOk || !File.Exists(Path.Combine(appDir, "server.js")) || !File.Exists(Path.Combine(root, "voice", "starvoice_worker.py")))
             {
                 bool ok = await Task.Run(ExtractBundledRuntime);
                 if (!ok) { err = "未找到内置桥接组件，请重新下载 StarBoxBridge.exe"; UpdateDisplays(); Invalidate(); return; }
                 Invalidate();
             }
+            if (await FetchStatusAsync()) return;
             string? node = FindNode();
             if (node == null) { err = "未找到 Node.js，请先安装 Node.js"; UpdateDisplays(); Invalidate(); return; }
             if (!File.Exists(Path.Combine(appDir, "node_modules", "@grpc", "grpc-js", "build", "src", "index.js")))
@@ -694,7 +701,7 @@ public sealed class BridgeForm : Form
         // 6) offline reason bubble
         if (!bridgeUp) DrawReasonBubble(g, lw, lh, t);
         // subtle version footer
-        string ver = string.IsNullOrEmpty(bridgeVer) ? "17.0.0" : bridgeVer;
+        string ver = string.IsNullOrEmpty(bridgeVer) ? "17.0.1" : bridgeVer;
         Str(g, "STARBOX BRIDGE " + ver, lw / 2f, lh - 10f, 10f, Al(C_DIM2, 0.75f), FontStyle.Bold, StringAlignment.Center, "Arial Narrow");
     }
 

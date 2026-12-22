@@ -62,6 +62,9 @@ def ensure_config() -> None:
     th = cfg.setdefault("alert_thresholds", {})
     for key in ALL_ALERT_TOGGLES:
         th.setdefault(key, True)
+    th.setdefault("thirst_low_pct", 25)
+    th.setdefault("hunger_low_pct", 25)
+    th.setdefault("alert_frequency_s", 0)
     tts = cfg.setdefault("tts", {})
     tts.setdefault("engine", "edge_tts")
     tts.setdefault("voice_name", "zh-CN-XiaoyiNeural")

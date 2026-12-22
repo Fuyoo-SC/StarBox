@@ -1,9 +1,9 @@
 {
-  "version": "17.0.0",
-  "tag": "v17.0.0",
+  "version": "17.0.1",
+  "tag": "v17.0.1",
   "htmlUrl": "https://github.com/Fuyoo-SC/StarBox/releases/latest",
-  "apkUrl": "https://github.com/Fuyoo-SC/StarBox/releases/download/v17.0.0/StarBox.apk",
+  "apkUrl": "https://github.com/Fuyoo-SC/StarBox/releases/download/v17.0.1/StarBox.apk",
   "hapUrl": "",
-  "notes": "StarBox 17.0.0（第 45 版 / versionCode 45，最终待发版）：① 全新桥接程序 StarBoxBridge.exe：星盒同款驾驶舱组件与切角风格；中央动态雷达圈显示配对码（未连接 ERROR）；顶栏星动栏显示语音播报状态，已连接绿色荧光/背景 LINK，未连接平滑切橙色主题、红色荧光/背景 NONE；左上复制网络地址、右上复制网页版链接；底部复制配对码/隐藏至托盘；右上角 X 彻底退出；首次运行自动解压内置 app/proto/voice 运行时。② Windows 桌面端：修复预览页切换时除顶栏外全部 UI 错误同步动效，仅侧键与信息面板滑动；去掉原生第一段启动画面，仅保留第二段并同心对齐中心圈；切换键照抄移动端浅色切角箭头；玩家模式去掉中心圈生命值上方「生命 HEALTH」小字；预览模式在桥接在线但游戏离线时也能正常显示；首次启动可通过配对码自动连接精简包桥接。③ 全端设置页「作者的话」：蓝色标题 + 橙色正文（同原字号、末尾无句号），新增「作者游戏内ID为Fuyoo，可以添加作者好友一同进行游戏内星盒体验」。④ 移动端完成 iOS / Android / 鸿蒙手机与平板横竖屏自适应（竖屏提示请横屏使用）。⑤ 发布包精简为 7 个文件：IOS用户看这里.txt、鸿蒙用户看这里.txt、StarBox.apk、StarBox.exe、StarBoxBridge.exe、使用步骤.txt、星盒说明书.pdf；所有教程与说明书同步更新。",
-  "releaseName": "StarBox 17.0.0 最终待发版"
+  "notes": "StarBox 17.0.1 正式版（第 46 版 / Android versionCode 46 / HarmonyOS versionCode 170001）：语音播报修复版。相对 16.9.2 完成电脑端、桥接程序、星动栏、移动端适配与语音播报系统升级；本版新增语音环形菜单「语音播报设置」，集中调节语速、音量、告警频率、防刷屏冷却及护盾/燃料/水分/饥饿/诱饵阈值（内侧 −、外侧 +，气泡提示当前值），收紧播报限频与同一语音去重，修复水分较低时反复播报。",
+  "releaseName": "StarBox 17.0.1 正式版"
 }

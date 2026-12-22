@@ -8,7 +8,7 @@
 const DATA = window.SB_DATA, LANG = window.SB_LANG;
 const $ = (id) => document.getElementById(id);
 const canvas = $('cockpit'), ctx = canvas.getContext('2d', { alpha: false });
-const VERSION = '17.0.0';
+const VERSION = '17.0.1';
 const HARMONY = typeof window.StarBoxNative !== 'undefined' || /ArkWeb|HarmonyOS/i.test(navigator.userAgent || '') || /[?&]platform=harmony/.test(location.search);
 const DESKTOP = typeof window.StarBoxDesktop !== 'undefined' || /[?&]desktop=1/.test(location.search);
 const BASE_H = 900, MIN_W = 1500;
@@ -56,6 +56,43 @@ const VOICE_ALERTS_DEFAULT = [
   ['enable_traffic_easter_egg', '安全彩蛋', '交通委彩蛋播报'],
   ['enable_gear_check', '装备检查', '补给 / 弹药 / 装备']
 ];
+const VOICE_TUNING_DEFAULT = [
+  { key: 'voice_rate', label: '语速', sub: 'VOICE RATE', min: 110, max: 280, step: 10, unit: '' },
+  { key: 'volume', label: '音量', sub: 'VOLUME', min: 0, max: 100, step: 10, unit: '%' },
+  { key: 'alert_frequency', label: '告警频率', sub: 'ALERT RATE', min: -1, max: 60, step: 1, choices: [0, 10, 20, 30, 60, -1] },
+  { key: 'cooldown_seconds', label: '防刷屏冷却', sub: 'ANTI-SPAM COOLDOWN', min: 1, max: 30, step: 1, unit: 's' },
+  { key: 'shield_critical_pct', label: '护盾危险阈值', sub: 'SHIELD CRITICAL', min: 5, max: 50, step: 5, unit: '%' },
+  { key: 'hydrogen_fuel_low_pct', label: '氢燃料低量', sub: 'HYDROGEN LOW', min: 5, max: 60, step: 5, unit: '%' },
+  { key: 'quantum_fuel_low_pct', label: '量子燃料低量', sub: 'QUANTUM LOW', min: 5, max: 50, step: 5, unit: '%' },
+  { key: 'thirst_low_pct', label: '水分提醒阈值', sub: 'THIRST LOW', min: 5, max: 60, step: 5, unit: '%' },
+  { key: 'hunger_low_pct', label: '饥饿提醒阈值', sub: 'HUNGER LOW', min: 5, max: 60, step: 5, unit: '%' },
+  { key: 'countermeasure_low_count', label: '诱饵余量提醒', sub: 'COUNTERMEASURE LOW', min: 1, max: 10, step: 1, unit: '发' }
+];
+const VOICE_TUNING_VALUES_DEFAULT = {
+  voice_rate: 190, volume: 90, alert_frequency: 0, cooldown_seconds: 5,
+  shield_critical_pct: 15, hydrogen_fuel_low_pct: 25, quantum_fuel_low_pct: 20,
+  thirst_low_pct: 25, hunger_low_pct: 25, countermeasure_low_count: 2
+};
+function voiceFreqLabel(v) {
+  const n = parseInt(v, 10);
+  return ({ 0: T('跟随冷却'), 10: T('每 10 秒'), 20: T('每 20 秒'), 30: T('每 30 秒'), 60: T('每 60 秒'), '-1': T('仅提醒一次') })[String(n)] || T('跟随冷却');
+}
+function voiceTuneDisplay(key, val, unit) {
+  if (key === 'alert_frequency') return voiceFreqLabel(val);
+  return String(val) + (unit || '');
+}
+function voiceBuildTuning(st) {
+  const specs = st.tuning && st.tuning.length ? st.tuning : VOICE_TUNING_DEFAULT;
+  return specs.map(sp => {
+    const key = sp.key;
+    let val = st[key];
+    if (val === undefined || val === null) val = VOICE_TUNING_VALUES_DEFAULT[key];
+    val = Number(val);
+    if (!isFinite(val)) val = VOICE_TUNING_VALUES_DEFAULT[key] || 0;
+    const unit = sp.unit !== undefined ? sp.unit : '';
+    return Object.assign({}, sp, { value: val, display: voiceTuneDisplay(key, val, unit) });
+  });
+}
 const VOICE_PRESETS_DEFAULT = [
   { id: 'chatty', label: '话痨', sub: '高频 · 多聊两句', rate: 208, cooldown: 2.2 },
   { id: 'normal', label: '普通', sub: '均衡 · 标准副驾', rate: 190, cooldown: 5.0 },
@@ -108,7 +145,7 @@ function voiceDefaultSettings(presetId) {
   const presets = VOICE_PRESETS_DEFAULT.map(p => Object.assign({}, p));
   const pid = presets.some(p => p.id === presetId) ? presetId : 'normal';
   const pr = presets.find(p => p.id === pid);
-  return {
+  return Object.assign({
     language: 'zh', lang_label: '中文',
     mute: false, volume: 90, voice_rate: pr.rate, voice_fx: 'titan_v2',
     engine: 'edge_tts', voice_name: 'zh-CN-XiaoyiNeural',
@@ -121,7 +158,7 @@ function voiceDefaultSettings(presetId) {
     fx_options: VOICE_FX_DEFAULT.map(v => Object.assign({}, v)),
     alerts_meta: VOICE_ALERTS_DEFAULT.map(([key, label, sub]) => ({ key, label, sub, enabled: true })),
     presets
-  };
+  }, VOICE_TUNING_VALUES_DEFAULT, { voice_rate: pr.rate });
 }
 function loadVoiceStore() {
   try { return JSON.parse(localStorage.getItem(VOICE_STORE_KEY) || '{}') || {}; } catch (_) { return {}; }
@@ -146,13 +183,14 @@ function initVoiceLocal() {
   const loc = saved && saved.local && saved.local.settings ? saved.local : null;
   const base = voiceDefaultSettings(loc && loc.settings && loc.settings.preset);
   if (loc && loc.settings) {
-    for (const k of ['language', 'mute', 'volume', 'voice_rate', 'voice_fx', 'engine', 'voice_name', 'voice_id', 'sfx_enabled', 'preset']) {
+    for (const k of ['language', 'mute', 'volume', 'voice_rate', 'voice_fx', 'engine', 'voice_name', 'voice_id', 'sfx_enabled', 'preset', 'alert_frequency', 'cooldown_seconds', 'shield_critical_pct', 'hydrogen_fuel_low_pct', 'quantum_fuel_low_pct', 'thirst_low_pct', 'hunger_low_pct', 'countermeasure_low_count']) {
       if (loc.settings[k] !== undefined) base[k] = loc.settings[k];
     }
     if (loc.settings.alerts) for (const k of Object.keys(base.alerts)) if (loc.settings.alerts[k] !== undefined) base.alerts[k] = !!loc.settings.alerts[k];
     if (loc.settings.ai_brain) base.ai_brain = Object.assign({}, base.ai_brain, loc.settings.ai_brain);
     voiceNormalizeSettings(base);
   }
+  voiceNormalizeSettings(base);
   return {
     source: 'local', settings: base, bridgeSettings: null, engine: { ready: false, python: '', error: '', telemetry: {} },
     bridge: null, pending: loc && loc.pending ? loc.pending : null, localPending: !!(loc && loc.pending),
@@ -172,6 +210,27 @@ function voiceNormalizeSettings(st) {
   if (!st.voices || !st.voices.length) st.voices = VOICE_CATALOG_DEFAULT.map(x => Object.assign({}, x));
   if (!st.fx_options || !st.fx_options.length) st.fx_options = VOICE_FX_DEFAULT.map(x => Object.assign({}, x));
   if (!st.presets || !st.presets.length) st.presets = VOICE_PRESETS_DEFAULT.map(x => Object.assign({}, x));
+  const hasTune = Array.isArray(st.tuning) && st.tuning.length;
+  if (hasTune) {
+    for (const sp of st.tuning) {
+      if (sp && sp.key && (st[sp.key] === undefined || st[sp.key] === null) && sp.value !== undefined) st[sp.key] = sp.value;
+    }
+  }
+  for (const k of Object.keys(VOICE_TUNING_VALUES_DEFAULT)) {
+    if (st[k] === undefined || st[k] === null || !isFinite(Number(st[k]))) st[k] = (k === 'voice_rate' && st.voice_rate) ? Number(st.voice_rate) : VOICE_TUNING_VALUES_DEFAULT[k];
+  }
+  st.voice_rate = clamp(Math.round(Number(st.voice_rate) || 190), 110, 280);
+  st.volume = clamp(Math.round(Number(st.volume) || 0), 0, 100);
+  st.alert_frequency = Number(st.alert_frequency) === -1 ? -1 : (parseInt(st.alert_frequency, 10) || 0);
+  st.cooldown_seconds = clamp(Math.round(Number(st.cooldown_seconds) || 5), 1, 30);
+  st.shield_critical_pct = clamp(Math.round(Number(st.shield_critical_pct) || 15), 5, 50);
+  st.hydrogen_fuel_low_pct = clamp(Math.round(Number(st.hydrogen_fuel_low_pct) || 25), 5, 60);
+  st.quantum_fuel_low_pct = clamp(Math.round(Number(st.quantum_fuel_low_pct) || 20), 5, 50);
+  st.thirst_low_pct = clamp(Math.round(Number(st.thirst_low_pct) || 25), 5, 60);
+  st.hunger_low_pct = clamp(Math.round(Number(st.hunger_low_pct) || 25), 5, 60);
+  st.countermeasure_low_count = clamp(Math.round(Number(st.countermeasure_low_count) || 2), 1, 10);
+  st.tuning = voiceBuildTuning(st);
+  st.alert_frequency_label = voiceFreqLabel(st.alert_frequency);
   if (!st.ai_brain) st.ai_brain = { configured: false, key_hint: '', base_url: 'https://api.deepseek.com', model: 'deepseek-flash' };
   return st;
 }
@@ -649,7 +708,7 @@ function voiceMergeState(res) {
 function voiceLocalApply(patch) {
   const v = S.voice, st = v.settings;
   if (!v.pending) v.pending = { settings: {}, alerts: {}, preset: null, ai: false };
-  for (const k of ['mute', 'volume', 'voice_rate', 'voice_fx', 'voice_id', 'sfx_enabled']) {
+  for (const k of ['mute', 'volume', 'voice_rate', 'voice_fx', 'voice_id', 'sfx_enabled', 'alert_frequency', 'cooldown_seconds', 'shield_critical_pct', 'hydrogen_fuel_low_pct', 'quantum_fuel_low_pct', 'thirst_low_pct', 'hunger_low_pct', 'countermeasure_low_count']) {
     if (patch && patch[k] !== undefined) {
       st[k] = patch[k];
       if (k !== 'sfx_enabled') v.pending.settings[k] = patch[k];
@@ -2357,7 +2416,7 @@ function drawIntro(now) {
   ctx.globalAlpha = alpha * appear;
   const brandKey = S.followTheme ? detectBrand(S.snap && S.snap.shipMaker, S.snap && S.snap.shipClass) : S.themeKey;
   const brand = BRAND_MAP[brandKey] || BRAND_MAP.RSI;
-  txt('星盒StarBox 17.0.0', cx, cy - 22, 56, argb(pal.cream, 0.96), 'center', true, true);
+  txt('星盒StarBox 17.0.1', cx, cy - 22, 56, argb(pal.cream, 0.96), 'center', true, true);
   txt(T(brand.cn) + ' · ' + brand.en, cx, cy + 34, 20, argb(pal.mint, 0.92), 'center', true, false);
   const dots = '.'.repeat(1 + Math.floor((el % 1200) / 300));
   txt(T('正在连接桥接') + dots, cx, DH - 80, 16, argb(pal.dim, 0.9), 'center', false, false);
@@ -4025,10 +4084,9 @@ function ringModel() {
         { key: '__ring:lang', icon: 'status', label: '识别语言', value: st.lang_label || (lang === 'en' ? 'English' : '中文'), sub: '点按切换 中文 / EN', on: true },
         { key: '__ring:go:voice', icon: 'voice', label: 'AI 音色', value: st.voice_label, sub: st.voice_sub, on: true },
         { key: '__ring:go:alerts', icon: 'list', label: '播报项目', value: cnt.on + ' / ' + cnt.total + T(' 项'), sub: 'ALERT ITEMS', on: cnt.on > 0 },
-        { key: '__ring:go:volume', icon: 'volume', label: '声音大小', value: st.volume + '%', sub: '电脑音频输出', on: st.volume > 0 },
         { key: '__ring:test', icon: 'test', label: '试听播报', value: '电脑端试听', sub: 'TEST VOICE', accent: true },
         { key: '__ring:ai', icon: 'ai', label: 'AI 大脑', value: ai.configured ? '已接入' : '未接入', sub: ai.configured ? ai.key_hint : '可选 · 不接也能播', on: !!ai.configured },
-        { key: '__ring:go:preset', icon: 'preset', label: '说话预设', value: st.preset_label, sub: '话痨 / 普通 / 高冷', on: true },
+        { key: '__ring:go:tune', icon: 'preset', label: '语音播报设置', value: T('语速 ') + st.voice_rate + ' · ' + T('音量 ') + st.volume + '%', sub: '语速 / 音量 / 告警频率', on: true },
         { key: '__ring:autoland', icon: 'radar', label: '辅助降落', value: al.active ? (al.stage_text || '进行中') : '待命', sub: al.active ? '点按取消 · ABORT' : '点按启动 · AUTO LAND', on: !!al.active, accent: !al.active, warn: !!al.active },
         { key: '__ring:go:status', icon: 'status', label: '语音状态', value: stat.label, sub: stat.sub, on: stat.on, warn: stat.warn }
       ]
@@ -4069,32 +4127,22 @@ function ringModel() {
     const cnt = voiceEnabledCount(st);
     return { title: T('播报项目'), sub: T('第 ') + (pg + 1) + ' / ' + pages + T(' 页') + ' · ' + T('开启') + ' ' + cnt.on + ' / ' + cnt.total + T(' 项开启'), items };
   }
-  if (S.ringView === 'volume') {
-    const vol = clamp(Math.round(Number(st.volume) || 0), 0, 100);
-    const preset = (n) => ({ key: '__ring:vol:set:' + n, icon: 'volume', label: n + '%', value: '预设音量', sub: n <= 25 ? '轻声' : (n >= 100 ? '最大' : '标准'), on: Math.abs(vol - n) <= 5 });
-    return {
-      title: T('声音大小'), sub: T('当前 ') + vol + T('% · 电脑音频输出'),
-      items: [
-        back,
-        { key: '__ring:volstep:10', icon: 'plus', label: '音量 +', value: '+10%', sub: '调高', accent: true },
-        preset(100), preset(75), preset(50), preset(25), preset(10),
-        { key: '__ring:volstep:-10', icon: 'minus', label: '音量 -', value: '-10%', sub: '调低', accent: true }
-      ]
-    };
-  }
-  if (S.ringView === 'preset') {
-    const presets = st.presets && st.presets.length ? st.presets : VOICE_PRESETS_DEFAULT;
-    const items = [back];
-    ['chatty', 'normal', 'aloof'].forEach(id => {
-      const p = presets.find(x => x.id === id) || VOICE_PRESETS_DEFAULT.find(x => x.id === id);
-      if (!p) return;
-      items.push({
-        key: '__ring:preset:' + p.id, icon: p.id === 'chatty' ? 'chat' : (p.id === 'aloof' ? 'cool' : 'preset'),
-        label: T(p.label), value: T('语速 ') + p.rate + T(' · 冷却 ') + p.cooldown + 's', sub: T(p.sub),
-        on: st.preset === p.id, active: st.preset === p.id, badge: st.preset === p.id ? T('当前') : ''
-      });
-    });
-    return { title: 'AI 说话预设', sub: '决定副驾话量 · 语速 · 告警频率', items };
+  if (S.ringView === 'tune') {
+    const tuning = (st.tuning && st.tuning.length) ? st.tuning : voiceBuildTuning(st);
+    const perPage = 5;
+    const pages = Math.max(1, Math.ceil(tuning.length / perPage));
+    const pg = clamp(S.ringPage | 0, 0, pages - 1);
+    const slice = tuning.slice(pg * perPage, pg * perPage + perPage);
+    const iconFor = (k) => k === 'voice_rate' ? 'wave' : (k === 'volume' ? 'volume' : (k === 'alert_frequency' ? 'alert' : (k === 'cooldown_seconds' ? 'cool' : (k.indexOf('fuel') >= 0 ? 'status' : 'preset'))));
+    const items = slice.map(sp => ({
+      key: '__ring:tune:info:' + sp.key, icon: iconFor(sp.key), label: T(sp.label), value: T(sp.display), sub: sp.sub,
+      on: true, adjust: true, tuneKey: sp.key
+    }));
+    while (items.length < perPage) items.push({ key: '__ring:noop', icon: 'preset', label: '—', value: '', sub: '', disabled: true });
+    items.push({ key: '__ring:tunepage:' + (pg - 1), icon: 'prev', label: T('上一页'), value: pg > 0 ? (T('第 ') + pg + T(' 页')) : T('已是首页'), sub: 'PREV', disabled: pg <= 0 });
+    items.push({ key: '__ring:tunepage:' + (pg + 1), icon: 'next', label: T('下一页'), value: pg < pages - 1 ? (T('第 ') + (pg + 2) + T(' 页')) : T('已是末页'), sub: 'NEXT', disabled: pg >= pages - 1 });
+    items.push(back);
+    return { title: T('语音播报设置'), sub: T('内侧 − 调低 · 外侧 + 调高') + ' · ' + T('第 ') + (pg + 1) + ' / ' + pages + T(' 页'), items };
   }
   if (S.ringView === 'status') {
     const eng = v.engine || {}, tel = eng.telemetry || {};
@@ -4243,6 +4291,11 @@ function drawRingCheck(x, y, r, color) {
   ctx.beginPath(); ctx.moveTo(x - r * 0.42, y + r * 0.04); ctx.lineTo(x - r * 0.10, y + r * 0.36); ctx.lineTo(x + r * 0.46, y - r * 0.32); ctx.stroke();
   ctx.restore();
 }
+function ringTuneBtn(g, cx, cy, r0, r1, side) {
+  const br = Math.max(13, Math.min(18, (r1 - r0) * 0.095));
+  const rr2 = side < 0 ? r0 + br + 8 : r1 - br - 8;
+  return { x: cx + Math.cos(g.ac) * rr2, y: cy + Math.sin(g.ac) * rr2, r: br };
+}
 function drawRingSector(it, g, idx, cx, cy, r0, r1, t, now, closing) {
   const pal = P(), pr = S.pressed === it.key && !it.disabled;
   const rm = (r0 + r1) / 2;
@@ -4313,12 +4366,23 @@ function drawRingSector(it, g, idx, cx, cy, r0, r1, t, now, closing) {
       if (it.sub) fitTxt(T(it.sub), px, ty + 27, 10.5, 8, enCol, 'center', true, false, maxW + 4);
     }
   }
+  if (it.adjust && !dimmed) {
+    for (const side of [-1, 1]) {
+      const b = ringTuneBtn(g, cx, cy, r0, r1, side), k = '__ring:tune:' + it.tuneKey + ':' + side, bp = S.pressed === k;
+      ctx.save();
+      ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2);
+      ctx.fillStyle = argb(bp ? mixColor(pal.panel2, pal.mint, 0.32) : mixColor(pal.panel, pal.bg, 0.22), 0.985); ctx.fill();
+      ctx.strokeStyle = argb(bp ? lighten(pal.mint, 0.25) : pal.mint, bp ? 1 : 0.76); ctx.lineWidth = bp ? 2.4 : 1.7; ctx.stroke();
+      ringIcon(side < 0 ? 'minus' : 'plus', b.x, b.y, b.r * 0.46, argb(pal.cream, 0.98), 2.4);
+      ctx.restore();
+    }
+  }
   if (it.badge && !dimmed) {
     const bx = cx + Math.cos(g.ac) * (r1 - 30), by = cy + Math.sin(g.ac) * (r1 - 30);
     const bw = Math.max(38, measureT(it.badge, 10.5, true, false) + 14);
     rr(bx - bw / 2, by - 10, bw, 20, 7, argb(it.on ? pal.mint : pal.panel2, 0.94), argb(it.on ? lighten(pal.mint, 0.3) : pal.line2, 0.9), 1.2);
     txt(it.badge, bx, by + 0.5, 10.5, argb(it.on ? pal.bg : pal.cream, 0.96), 'center', true, false);
-  } else if (it.on && !dimmed && !it.isBack && !it.accent && S.ringView !== 'root') {
+  } else if (it.on && !dimmed && !it.isBack && !it.accent && !it.adjust && S.ringView !== 'root') {
     const cx2 = cx + Math.cos(g.ac) * (r1 - 28), cy2 = cy + Math.sin(g.ac) * (r1 - 28);
     drawRingCheck(cx2, cy2, 10.5, argb(pal.mint, 0.97));
   }
@@ -4401,6 +4465,12 @@ function drawRingMenu(s, t) {
     drawRingSector(it, g, i, cx, cy, r0, r1, t, now, closing);
     if (S.ringOpen && it.key !== '__ring:noop') {
       addHit(it.key, { x: 0, y: 0, w: 0, h: 0 }, { sector: { cx, cy, r0: RIN - 2, r1: ROUT + 2, ac: g.ac, ah: g.ah + g.slot * 0.018 } });
+      if (it.adjust) {
+        for (const side of [-1, 1]) {
+          const b = ringTuneBtn(g, cx, cy, r0, r1, side);
+          addHit('__ring:tune:' + it.tuneKey + ':' + side, { x: 0, y: 0, w: 0, h: 0 }, { circle: { cx: b.x, cy: b.y, r: b.r + 3 } });
+        }
+      }
     }
   }
   // 中心空隙上下的小标签（位于血量/护盾圈之外、环形内径之内）
@@ -5334,8 +5404,8 @@ function fireRing(key) {
   const v = S.voice, st = v.settings;
   if (key === '__ring:back') { S.ringView = 'root'; S.ringPage = 0; S.ringAt = Date.now(); return; }
   if (key === '__ring:noop') return;
-  if (key === '__ring:go:voice' || key === '__ring:go:alerts' || key === '__ring:go:volume' || key === '__ring:go:preset' || key === '__ring:go:status') {
-    ringGo(key.slice(10)); return;
+  if (key === '__ring:go:voice' || key === '__ring:go:alerts' || key === '__ring:go:volume' || key === '__ring:go:preset' || key === '__ring:go:tune' || key === '__ring:go:status') {
+    ringGo(key === '__ring:go:tune' ? 'tune' : key.slice(10)); return;
   }
   if (key === '__ring:master') {
     const nextMute = !st.mute;
@@ -5358,6 +5428,41 @@ function fireRing(key) {
     const meta = st.alerts_meta || [];
     const pages = Math.max(1, Math.ceil(meta.length / 7));
     S.ringPage = clamp(n, 0, pages - 1); S.ringAt = Date.now(); return;
+  }
+  if (key.indexOf('__ring:tunepage:') === 0) {
+    const n = parseInt(key.slice(16), 10) || 0;
+    const list = (st.tuning && st.tuning.length) ? st.tuning : voiceBuildTuning(st);
+    const pages = Math.max(1, Math.ceil(list.length / 5));
+    S.ringPage = clamp(n, 0, pages - 1); return;
+  }
+  if (key.indexOf('__ring:tune:info:') === 0) {
+    const fk = key.slice(17);
+    const sp = ((st.tuning && st.tuning.length) ? st.tuning : voiceBuildTuning(st)).find(x => x.key === fk);
+    if (sp) notifyEssential(T(sp.label) + ' · ' + T(sp.display) + (sp.sub ? ' · ' + sp.sub : ''), false);
+    return;
+  }
+  if (key.indexOf('__ring:tune:') === 0) {
+    const rest = key.slice(12), ci = rest.lastIndexOf(':');
+    if (ci <= 0) return;
+    const fk = rest.slice(0, ci), dir = parseInt(rest.slice(ci + 1), 10) || 0;
+    if (!dir) return;
+    const list = (st.tuning && st.tuning.length) ? st.tuning : voiceBuildTuning(st);
+    const sp = list.find(x => x.key === fk);
+    if (!sp) return;
+    let cur = Number(st[fk]); if (!isFinite(cur)) cur = Number(sp.value) || 0;
+    let nv;
+    if (Array.isArray(sp.choices) && sp.choices.length) {
+      let i = sp.choices.indexOf(cur); if (i < 0) i = 0;
+      nv = sp.choices[clamp(i + dir, 0, sp.choices.length - 1)];
+    } else {
+      const step = Number(sp.step) || 1;
+      nv = clamp(Math.round(cur) + dir * step, Number(sp.min), Number(sp.max));
+    }
+    const changed = nv !== cur;
+    if (changed) voiceApplySettings((() => { const p = {}; p[fk] = nv; return p; })(), { silent: true });
+    const unit = sp.unit !== undefined ? sp.unit : '';
+    notifyEssential(T(sp.label) + ' · ' + T(voiceTuneDisplay(fk, nv, unit)) + (changed ? '' : T(' · 已到边界')), false);
+    return;
   }
   if (key.indexOf('__ring:voice:') === 0) {
     const id = key.slice(13);
@@ -5946,3 +6051,4 @@ if (document.readyState === 'loading') document.addEventListener('DOMContentLoad
 // 调试/自动化预览钩子（仅在 ?debug=1 时暴露，不影响正常使用）
 if (/[?&]debug=1/.test(location.search)) window.__SBVM = { parseSnapshot, S, L, computeLayout, enterPreview, togglePreviewMode, trackStarBarWeb, demoSnapshot, powerOn, bottomShowsStartWeb, applySeatIdentityWeb, leavingWaitWeb, tickLeavingWeb, seatLabelIdentityWeb, classToModelNameWeb, boardingIdentityWeb, refreshBoardWeb, isGroundVehicleWeb, isAvail, boardInfoReadyWeb, normalizeGroundSnapWeb, prepareGroundSnapWeb, groundSimWebAction, resolveGroundActionWeb, btnInfo, heartStoppedWeb, tickBoardClock, cancelBoardWeb, playerPages, playerPageIds, drawGiantMarqueeWeb, drawSpectrumWeb, handlePayloadData, boardWaitingWeb, draw, drawWaitingWeb, drawActionButton, backdropStatic, chevronsFlowWeb };
 })();
+

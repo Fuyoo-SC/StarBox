@@ -22,6 +22,7 @@ public class VoicePending {
     public boolean sfx = true;
     public String preset = "";
     public final Map<String, Boolean> alerts = new LinkedHashMap<>();
+    public final Map<String, String> tune = new LinkedHashMap<>();
     public boolean ai = false;
     public String aiHint = "";
     /** Session-only draft (never written to SharedPreferences by MainActivity). */
@@ -29,7 +30,7 @@ public class VoicePending {
 
     public boolean isEmpty() {
         return !muteSet && !volumeSet && !rateSet && voiceId.isEmpty() && voiceFx.isEmpty() && language.isEmpty()
-                && !sfxSet && preset.isEmpty() && alerts.isEmpty() && !ai;
+                && !sfxSet && preset.isEmpty() && alerts.isEmpty() && tune.isEmpty() && !ai;
     }
 
     public boolean hasSetting(String field) {
@@ -45,7 +46,7 @@ public class VoicePending {
     public void clear() {
         muteSet = false; mute = false; volumeSet = false; volume = 90;
         rateSet = false; rate = 190; voiceId = ""; voiceFx = ""; language = ""; sfxSet = false; sfx = true;
-        preset = ""; alerts.clear(); ai = false; aiHint = ""; aiKey = ""; aiBase = ""; aiModel = "";
+        preset = ""; alerts.clear(); tune.clear(); ai = false; aiHint = ""; aiKey = ""; aiBase = ""; aiModel = "";
     }
 
     public void copyFrom(VoicePending o) {
@@ -54,7 +55,7 @@ public class VoicePending {
         muteSet = o.muteSet; mute = o.mute; volumeSet = o.volumeSet; volume = o.volume;
         rateSet = o.rateSet; rate = o.rate; voiceId = o.voiceId == null ? "" : o.voiceId;
         voiceFx = o.voiceFx == null ? "" : o.voiceFx; language = o.language == null ? "" : o.language; sfxSet = o.sfxSet; sfx = o.sfx;
-        preset = o.preset == null ? "" : o.preset; alerts.putAll(o.alerts);
+        preset = o.preset == null ? "" : o.preset; alerts.putAll(o.alerts); tune.putAll(o.tune);
         ai = o.ai; aiHint = o.aiHint == null ? "" : o.aiHint; aiKey = o.aiKey == null ? "" : o.aiKey;
         aiBase = o.aiBase == null ? "" : o.aiBase; aiModel = o.aiModel == null ? "" : o.aiModel;
     }

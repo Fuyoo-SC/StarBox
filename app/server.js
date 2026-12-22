@@ -814,7 +814,7 @@ const server = http.createServer((req, res) => {
   if (p === '/api/voice/settings' && req.method === 'POST') {
     readJsonBody(req, res, 16384, (j) => {
       const payload = {};
-      for (const k of ['mute', 'volume', 'voice_id', 'voice_fx', 'voice_rate', 'sfx_enabled', 'preset', 'language']) {
+      for (const k of ['mute', 'volume', 'voice_id', 'voice_fx', 'voice_rate', 'sfx_enabled', 'preset', 'language', 'alert_frequency', 'cooldown_seconds', 'shield_critical_pct', 'hydrogen_fuel_low_pct', 'quantum_fuel_low_pct', 'thirst_low_pct', 'hunger_low_pct', 'countermeasure_low_count']) {
         if (Object.prototype.hasOwnProperty.call(j, k)) payload[k] = j[k];
       }
       if (payload.preset && Object.keys(payload).length === 1) {

@@ -281,7 +281,8 @@ public class CockpitView extends View {
     /** One sector of the voice ring (built fresh each frame from the live voice state). */
     private static class RingItem {
         String key = "", icon = "", label = "", val = "", sub = "", badge = "";
-        boolean on = false, disabled = false, accent = false, back = false, noop = false;
+        boolean on = false, disabled = false, accent = false, back = false, noop = false, adjust = false;
+        String tuneKey = "";
     }
 
     private static class RingModel {
@@ -3652,6 +3653,7 @@ public class CockpitView extends View {
         if (!vPending.language.isEmpty()) applyLocalSetting("language", vPending.language);
         if (vPending.sfxSet) voice.sfxEnabled = vPending.sfx;
         if (!vPending.preset.isEmpty()) applyLocalPreset(vPending.preset);
+        for (Map.Entry<String, String> e : vPending.tune.entrySet()) applyLocalSetting(e.getKey(), e.getValue());
         for (Map.Entry<String, Boolean> e : vPending.alerts.entrySet()) voice.alerts.put(e.getKey(), e.getValue());
         if (vPending.ai) {
             voice.aiConfigured = true;
@@ -3666,7 +3668,16 @@ public class CockpitView extends View {
     private void applyLocalSetting(String field, String val) {
         if ("mute".equals(field)) voice.mute = "1".equals(val) || "true".equalsIgnoreCase(val);
         else if ("volume".equals(field)) voice.volume = clampInt(parseIntSafe(val, voice.volume), 0, 100);
-        else if ("voice_rate".equals(field)) voice.voiceRate = clampInt(parseIntSafe(val, voice.voiceRate), 80, 320);
+        else if ("voice_rate".equals(field)) voice.voiceRate = clampInt(parseIntSafe(val, voice.voiceRate), 110, 280);
+        else if ("alert_frequency".equals(field)) { voice.alertFrequency = parseIntSafe(val, voice.alertFrequency); voice.syncTuning(); }
+        else if ("cooldown_seconds".equals(field) || "shield_critical_pct".equals(field) || "hydrogen_fuel_low_pct".equals(field)
+                || "quantum_fuel_low_pct".equals(field) || "thirst_low_pct".equals(field) || "hunger_low_pct".equals(field)
+                || "countermeasure_low_count".equals(field)) {
+            VoiceState.Tune tu = voice.findTune(field);
+            int nv = parseIntSafe(val, tu == null ? 0 : tu.value);
+            if (tu != null) nv = clampInt(nv, tu.min, tu.max);
+            voice.applyTune(field, nv);
+        }
         else if ("sfx_enabled".equals(field)) voice.sfxEnabled = "1".equals(val) || "true".equalsIgnoreCase(val);
         else if ("voice_fx".equals(field)) voice.voiceFx = val == null ? "" : val;
         else if ("language".equals(field)) {
@@ -3725,6 +3736,12 @@ public class CockpitView extends View {
             else if ("voice_fx".equals(field)) { vPending.voiceFx = val; }
             else if ("language".equals(field)) { vPending.language = val; }
             else if ("sfx_enabled".equals(field)) { vPending.sfxSet = true; vPending.sfx = voice.sfxEnabled; }
+            else if ("alert_frequency".equals(field) || "cooldown_seconds".equals(field) || "shield_critical_pct".equals(field)
+                    || "hydrogen_fuel_low_pct".equals(field) || "quantum_fuel_low_pct".equals(field) || "thirst_low_pct".equals(field)
+                    || "hunger_low_pct".equals(field) || "countermeasure_low_count".equals(field)) {
+                VoiceState.Tune tu = voice.findTune(field);
+                vPending.tune.put(field, String.valueOf(tu == null ? 0 : tu.value));
+            }
             notify("已保存本机设置 · 连接桥接后同步", true);
             rebuildHits();
             invalidate();
@@ -3784,6 +3801,11 @@ public class CockpitView extends View {
         return Math.max(1, (total + 6) / 7);
     }
 
+    private int ringTunePages() {
+        voice.syncTuning();
+        return Math.max(1, (voice.tuning.size() + 4) / 5);
+    }
+
     private RingModel ringModel() {
         RingModel m = new RingModel();
         int total = Math.max(0, voice.alertsMeta.size());
@@ -3816,10 +3838,6 @@ public class CockpitView extends View {
             al.on = onCnt > 0;
             m.items.add(al);
 
-            RingItem vol = ringItem("__ring:go:volume", "volume", "声音大小", voice.volume + "%", "电脑音频输出");
-            vol.on = true;
-            m.items.add(vol);
-
             RingItem test = ringItem("__ring:test", "test", "试听播报", "电脑端试听", "TEST VOICE");
             test.accent = true;
             m.items.add(test);
@@ -3831,9 +3849,9 @@ public class CockpitView extends View {
             ai.on = aiOn;
             m.items.add(ai);
 
-            RingItem pr = ringItem("__ring:go:preset", "preset", "说话预设", voice.presetLabel, "话痨 / 普通 / 高冷");
-            pr.on = true;
-            m.items.add(pr);
+            RingItem tune = ringItem("__ring:go:tune", "preset", "语音播报设置", Lang.t("语速 ") + voice.voiceRate + " · " + Lang.t("音量 ") + voice.volume + "%", "语速 / 音量 / 告警频率");
+            tune.on = true;
+            m.items.add(tune);
 
             boolean stOn = preview || voice.engineReady;
             RingItem st = ringItem("__ring:go:status", "status", "语音状态",
@@ -3924,16 +3942,37 @@ public class CockpitView extends View {
             return m;
         }
         if (ringView == RING_PRESET) {
-            m.items.add(ringBack());
-            for (VoiceState.Preset p : voice.presets) {
-                String cd = (p.cooldown == Math.rint(p.cooldown)) ? String.valueOf((int) p.cooldown) : String.valueOf(p.cooldown);
-                RingItem it = ringItem("__ring:preset:" + p.id, "preset", p.label, Lang.t("语速 ") + p.rate + Lang.t(" · 冷却 ") + cd + "s", p.sub);
-                it.on = p.id.equals(voice.preset);
-                it.badge = it.on ? "当前" : "";
-                m.items.add(it);
+            voice.syncTuning();
+            int pages = ringTunePages();
+            ringPage = clampInt(ringPage, 0, pages - 1);
+            int start = ringPage * 5;
+            for (int i = 0; i < 5; i++) {
+                int idx = start + i;
+                if (idx < voice.tuning.size()) {
+                    VoiceState.Tune tu = voice.tuning.get(idx);
+                    String ic = "voice_rate".equals(tu.key) ? "wave" : ("volume".equals(tu.key) ? "volume" : ("alert_frequency".equals(tu.key) ? "bell" : ("cooldown_seconds".equals(tu.key) ? "status" : "preset")));
+                    RingItem it = ringItem("__ring:tune:info:" + tu.key, ic, Lang.t(tu.label), Lang.t(tu.display), tu.sub);
+                    it.on = true;
+                    it.adjust = true;
+                    it.tuneKey = tu.key;
+                    m.items.add(it);
+                } else {
+                    RingItem it = ringItem("__ring:noop", "preset", "", "", "");
+                    it.disabled = true; it.noop = true;
+                    m.items.add(it);
+                }
             }
-            m.title = "AI 说话预设";
-            m.sub = "决定副驾驶语速 · 语调 · 告警频率";
+            RingItem prev = ringItem("__ring:tunepage:" + (ringPage - 1), "prev", "上一页",
+                    ringPage <= 0 ? Lang.t("已是首页") : (Lang.t("第 ") + ringPage + Lang.t(" 页")), "PREV");
+            prev.disabled = ringPage <= 0;
+            m.items.add(prev);
+            RingItem next = ringItem("__ring:tunepage:" + (ringPage + 1), "next", "下一页",
+                    ringPage >= pages - 1 ? Lang.t("已是末页") : (Lang.t("第 ") + (ringPage + 2) + Lang.t(" 页")), "NEXT");
+            next.disabled = ringPage >= pages - 1;
+            m.items.add(next);
+            m.items.add(ringBack());
+            m.title = "语音播报设置";
+            m.sub = Lang.t("内侧 − 调低 · 外侧 + 调高") + " · " + Lang.t("第 ") + (ringPage + 1) + " / " + pages + Lang.t(" 页");
             return m;
         }
         // RING_STATUS
@@ -3990,6 +4029,23 @@ public class CockpitView extends View {
             float ac = ringAngle(i, n);
             hits.add(Hit.sector(m.items.get(i).key, logoCx, logoCy, RING_RIN - 1f, RING_ROUT + 1f, ac, half + ringGap(n) * 0.15f));
         }
+        // +/- sub-buttons are appended after the sectors so they win hit testing near the inner/outer edges
+        for (int i = 0; i < n; i++) {
+            RingItem it = m.items.get(i);
+            if (!it.adjust || it.disabled) continue;
+            float ac = ringAngle(i, n);
+            for (int side : new int[]{-1, 1}) {
+                float[] b = ringTuneBtn(ac, side);
+                hits.add(Hit.circle("__ring:tune:" + it.tuneKey + ":" + side, b[0], b[1], b[2] + 3f));
+            }
+        }
+    }
+
+    private float[] ringTuneBtn(float ac, int side) {
+        float r0 = RING_RIN + 3f, r1 = RING_ROUT - 3f;
+        float br = Math.max(13f, Math.min(18f, (r1 - r0) * 0.095f));
+        float rr = side < 0 ? r0 + br + 8f : r1 - br - 8f;
+        return new float[]{logoCx + (float) Math.cos(ac) * rr, logoCy + (float) Math.sin(ac) * rr, br};
     }
 
     private void ringSectorPath(Path p, float cx, float cy, float r0, float r1, float a0, float a1) {
@@ -4323,8 +4379,24 @@ public class CockpitView extends View {
             textCShrink(c, it.sub, px, py + subDy + subSz * 0.34f, subSz, subSz * 0.70f, subCol, Paint.Align.CENTER, false, maxW + 10f);
         }
 
+        if (it.adjust && !dim) {
+            for (int side : new int[]{-1, 1}) {
+                float[] b = ringTuneBtn(ac, side);
+                String k = "__ring:tune:" + it.tuneKey + ":" + side;
+                boolean bp = k.equals(pressedKey);
+                ringPaint.setStyle(Paint.Style.FILL);
+                ringPaint.setColor(C.al(bp ? C.mix(C.PANEL2, C.MINT, 0.32f) : C.mix(C.PANEL, C.BG, 0.22f), 252));
+                c.drawCircle(b[0], b[1], b[2], ringPaint);
+                ringPaint.setStyle(Paint.Style.STROKE);
+                ringPaint.setColor(bp ? C.lighten(C.MINT, 0.25f) : C.al(C.MINT, 195));
+                ringPaint.setStrokeWidth(bp ? 2.4f : 1.7f);
+                c.drawCircle(b[0], b[1], b[2], ringPaint);
+                drawRingIcon(c, side < 0 ? "minus" : "plus", b[0], b[1], b[2] * 0.46f, C.al(C.CREAM, 250), 2.4f);
+            }
+        }
+
         // selected check badge (sub-menus only; the root has no check marks)
-        if (!root && on && !it.accent && !it.back && !it.disabled) {
+        if (!root && on && !it.accent && !it.back && !it.disabled && !it.adjust) {
             float ba = ac + ah * 0.56f, br = r1 - (n <= 8 ? 24f : 21f);
             float bx = cx + (float) Math.cos(ba) * br, by = cy + (float) Math.sin(ba) * br;
             drawRingCheck(c, bx, by, n <= 8 ? 9.5f : 8.6f);
@@ -4602,7 +4674,7 @@ public class CockpitView extends View {
             if ("voice".equals(v)) ringView = RING_VOICE;
             else if ("alerts".equals(v)) { ringView = RING_ALERTS; ringPage = 0; }
             else if ("volume".equals(v)) ringView = RING_VOLUME;
-            else if ("preset".equals(v)) ringView = RING_PRESET;
+            else if ("preset".equals(v) || "tune".equals(v)) { ringView = RING_PRESET; ringPage = 0; }
             else if ("status".equals(v)) ringView = RING_STATUS;
             ringAt = t;
             rebuildHits();
@@ -4660,6 +4732,44 @@ public class CockpitView extends View {
             ringAt = t;
             rebuildHits();
             invalidate();
+            return;
+        }
+        if (key.startsWith("__ring:tunepage:")) {
+            int n = parseIntSafe(key.substring("__ring:tunepage:".length()), 0);
+            ringPage = clampInt(n, 0, ringTunePages() - 1);
+            ringAt = t;
+            rebuildHits();
+            invalidate();
+            return;
+        }
+        if (key.startsWith("__ring:tune:info:")) {
+            String fk = key.substring("__ring:tune:info:".length());
+            VoiceState.Tune tu = voice.findTune(fk);
+            if (tu != null) notifyEssential(Lang.t(tu.label) + " · " + Lang.t(tu.display) + (tu.sub == null || tu.sub.isEmpty() ? "" : " · " + tu.sub), false);
+            return;
+        }
+        if (key.startsWith("__ring:tune:")) {
+            String rest = key.substring("__ring:tune:".length());
+            int ci = rest.lastIndexOf(':');
+            if (ci <= 0) return;
+            String fk = rest.substring(0, ci);
+            int dir = parseIntSafe(rest.substring(ci + 1), 0);
+            VoiceState.Tune tu = voice.findTune(fk);
+            if (tu == null || dir == 0) return;
+            int nv;
+            if (tu.choices != null && tu.choices.length > 0) {
+                int idx = 0;
+                for (int i = 0; i < tu.choices.length; i++) if (tu.choices[i] == tu.value) { idx = i; break; }
+                idx = clampInt(idx + dir, 0, tu.choices.length - 1);
+                nv = tu.choices[idx];
+            } else {
+                nv = clampInt(tu.value + dir * Math.max(1, tu.step), tu.min, tu.max);
+            }
+            boolean changed = nv != tu.value;
+            if (changed) applyVoiceSetting(fk, String.valueOf(nv));
+            VoiceState.Tune now = voice.findTune(fk);
+            String disp = now == null ? String.valueOf(nv) : now.display;
+            notifyEssential(Lang.t(tu.label) + " · " + Lang.t(disp) + (changed ? "" : " · " + Lang.t("已到边界")), false);
             return;
         }
         if (key.startsWith("__ring:volstep:")) {

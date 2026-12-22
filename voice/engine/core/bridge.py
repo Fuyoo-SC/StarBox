@@ -139,6 +139,40 @@ STARVOICE_ALERTS: tuple[tuple[str, str, str], ...] = (
     ("enable_gear_check", "装备检查", "补给 / 弹药 / 装备提醒"),
 )
 
+ALERT_FREQ_CHOICES = (0, 10, 20, 30, 60, -1)
+STARVOICE_TUNING: tuple[dict, ...] = (
+    {"key": "voice_rate", "label": "语速", "sub": "VOICE RATE", "min": 110, "max": 280, "step": 10, "unit": ""},
+    {"key": "volume", "label": "音量", "sub": "VOLUME", "min": 0, "max": 100, "step": 10, "unit": "%"},
+    {"key": "alert_frequency", "label": "告警频率", "sub": "ALERT RATE", "min": -1, "max": 60, "step": 1, "choices": list(ALERT_FREQ_CHOICES)},
+    {"key": "cooldown_seconds", "label": "防刷屏冷却", "sub": "ANTI-SPAM COOLDOWN", "min": 1, "max": 30, "step": 1, "unit": "s"},
+    {"key": "shield_critical_pct", "label": "护盾危险阈值", "sub": "SHIELD CRITICAL", "min": 5, "max": 50, "step": 5, "unit": "%"},
+    {"key": "hydrogen_fuel_low_pct", "label": "氢燃料低量", "sub": "HYDROGEN LOW", "min": 5, "max": 60, "step": 5, "unit": "%"},
+    {"key": "quantum_fuel_low_pct", "label": "量子燃料低量", "sub": "QUANTUM LOW", "min": 5, "max": 50, "step": 5, "unit": "%"},
+    {"key": "thirst_low_pct", "label": "水分提醒阈值", "sub": "THIRST LOW", "min": 5, "max": 60, "step": 5, "unit": "%"},
+    {"key": "hunger_low_pct", "label": "饥饿提醒阈值", "sub": "HUNGER LOW", "min": 5, "max": 60, "step": 5, "unit": "%"},
+    {"key": "countermeasure_low_count", "label": "诱饵余量提醒", "sub": "COUNTERMEASURE LOW", "min": 1, "max": 10, "step": 1, "unit": "发"},
+)
+
+
+def alert_freq_label(v) -> str:
+    try:
+        n = int(float(v))
+    except Exception:
+        n = 0
+    return {0: "跟随冷却", 10: "每 10 秒", 20: "每 20 秒", 30: "每 30 秒", 60: "每 60 秒", -1: "仅提醒一次"}.get(n, "跟随冷却")
+
+
+def alert_freq_cycle(v, direction: int) -> int:
+    try:
+        n = int(float(v))
+    except Exception:
+        n = 0
+    if n not in ALERT_FREQ_CHOICES:
+        n = 0
+    i = ALERT_FREQ_CHOICES.index(n) + (1 if direction > 0 else -1)
+    return ALERT_FREQ_CHOICES[max(0, min(len(ALERT_FREQ_CHOICES) - 1, i))]
+
+
 _VOICE_TOGGLE_RULES: tuple[tuple[str, str, str], ...] = (
     (r"彩蛋|彩弹|交通委", "enable_traffic_easter_egg", "交通委安全彩蛋播报"),
     (r"物品提醒|装备检查|补给品|弹药提醒", "enable_gear_check", "补给与装备提醒"),
@@ -379,12 +413,42 @@ class VerseBridge:
         key = str(self._cfg.get("deepseek_api_key") or "").strip()
         volume = max(0, min(100, int(round(float(tts.get("voice_volume", 0.9) or 0) * 100))))
         rate = int(float(tts.get("voice_rate", 190) or 190))
+        try:
+            alert_freq = int(float(th.get("alert_frequency_s", 0) or 0))
+        except Exception:
+            alert_freq = 0
+        if alert_freq not in ALERT_FREQ_CHOICES:
+            alert_freq = 0
+        raw_tune = {
+            "voice_rate": rate,
+            "volume": volume,
+            "alert_frequency": alert_freq,
+            "cooldown_seconds": int(round(float(th.get("cooldown_seconds", 5) or 5))),
+            "shield_critical_pct": int(round(float(th.get("shield_critical_pct", 15) or 15))),
+            "hydrogen_fuel_low_pct": int(round(float(th.get("hydrogen_fuel_low_pct", 25) or 25))),
+            "quantum_fuel_low_pct": int(round(float(th.get("quantum_fuel_low_pct", 20) or 20))),
+            "thirst_low_pct": int(round(float(th.get("thirst_low_pct", 25) or 25))),
+            "hunger_low_pct": int(round(float(th.get("hunger_low_pct", 25) or 25))),
+            "countermeasure_low_count": int(round(float(th.get("countermeasure_low_count", 2) or 2))),
+        }
+        tuning = []
+        for spec in STARVOICE_TUNING:
+            k = spec["key"]
+            val = raw_tune.get(k, spec.get("min", 0))
+            if k == "alert_frequency":
+                disp = alert_freq_label(val)
+            else:
+                disp = f"{val}{spec.get('unit') or ''}"
+            tuning.append({**spec, "value": val, "display": disp})
         return {
             "language": lang,
             "lang_label": "English" if lang == "en" else "中文",
             "mute": bool(tts.get("mute", False)),
             "volume": volume,
             "voice_rate": rate,
+            "alert_frequency": alert_freq,
+            "alert_frequency_label": alert_freq_label(alert_freq),
+            "tuning": tuning,
             "voice_fx": str(tts.get("voice_fx") or "titan_v2").strip().lower(),
             "engine": engine,
             "voice_name": voice_name,
@@ -490,6 +554,35 @@ class VerseBridge:
                 tts["voice_volume"] = round(vol_target / 100.0, 3)
                 if self._speech is not None:
                     self._speech.volume = tts["voice_volume"]
+            th = self._cfg.setdefault("alert_thresholds", {})
+            tune_changed = False
+            for spec in STARVOICE_TUNING:
+                k = spec["key"]
+                if k in ("voice_rate", "volume") or k not in payload:
+                    continue
+                raw = payload.get(k)
+                if k == "alert_frequency":
+                    n = alert_freq_cycle(raw, 1)
+                    try:
+                        n = int(float(raw))
+                    except Exception:
+                        pass
+                    if n not in ALERT_FREQ_CHOICES:
+                        return {"ok": False, "error": "告警频率无效"}
+                    th["alert_frequency_s"] = n
+                else:
+                    try:
+                        v = int(round(float(raw)))
+                    except Exception:
+                        return {"ok": False, "error": f"{spec['label']}数值无效"}
+                    v = max(int(spec["min"]), min(int(spec["max"]), v))
+                    if k == "cooldown_seconds":
+                        th["cooldown_seconds"] = float(v)
+                    else:
+                        th[k] = v
+                tune_changed = True
+            if tune_changed:
+                self._alerts.update_config(th)
             if changed_engine:
                 speech_to_close, self._speech = self._speech, self._new_speech()
                 self._sfx.update_config(tts)

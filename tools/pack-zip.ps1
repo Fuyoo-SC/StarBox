@@ -1,4 +1,4 @@
-# Packs the slim 7-file StarBox 17.0.0 release zip.
+# Packs the slim 7-file StarBox 17.0.1 release zip.
 # Zip layout: StarBox/{IOS用户看这里.txt, 鸿蒙用户看这里.txt, StarBox.apk, StarBox.exe, StarBoxBridge.exe, 使用步骤.txt, 星盒说明书.pdf}
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression
@@ -23,4 +23,5 @@ try {
   try { $z.Entries | ForEach-Object { $_.FullName + '  ' + $_.Length } } finally { $z.Dispose() }
 }
 finally { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue }
+
 
