@@ -8,7 +8,7 @@
 const DATA = window.SB_DATA, LANG = window.SB_LANG;
 const $ = (id) => document.getElementById(id);
 const canvas = $('cockpit'), ctx = canvas.getContext('2d', { alpha: false });
-const VERSION = '17.0.2';
+const VERSION = '17.0.3';
 const HARMONY = typeof window.StarBoxNative !== 'undefined' || /ArkWeb|HarmonyOS/i.test(navigator.userAgent || '') || /[?&]platform=harmony/.test(location.search);
 const DESKTOP = typeof window.StarBoxDesktop !== 'undefined' || /[?&]desktop=1/.test(location.search);
 const BASE_H = 900, MIN_W = 1500;
@@ -335,6 +335,7 @@ const S = {
   voice: initVoiceLocal(),
   pressed: null, pressedAt: 0, lpFired: false, lpTimer: 0, down: null,
   toast: null, toastTimer: 0, failMsg: '', failAt: 0, failInfo: false, groundSpeedNoticeKey: '', disconnectGraceTimer: 0,
+  seatPowerMem: {}, seatHold: null, leftPilotKey: '',
   introStart: 0, introShown: false, settledMode: 'ship', modeCand: null, modeCandAt: 0, xfadeAt: 0, xfadePrevMode: null, xfadePrevPage: 0,
   alert: { lvl: 0, target: 0, prevLvl: 0, prevFrom: 0, prevAlpha: 0, alpha: 0, at: 0 },
   lastLevel: 0, recovery: { prev: 0, until: 0 }, lastSnapAt: 0, lastNotifKey: '',
@@ -411,7 +412,8 @@ function parseSnapshot(payload) {
     s.hasFrame = true;
     const veh = obj(f, 'vehicle'), v = veh ? obj(veh, 'state') : null;
     if (v) {
-      s.hasVehicle = true; s.shipName = str(v, 'name'); s.shipClass = str(v, 'className'); s.shipMaker = str(v, 'manufacturer'); s.shipType = str(v, 'type');
+      s.hasVehicle = true; s.shipClass = normalizeVehicleClassWeb(str(v, 'className')); s.shipMaker = str(v, 'manufacturer'); s.shipType = str(v, 'type');
+      s.shipName = normalizeVehicleNameWeb(str(v, 'name'));
       if (!s.shipName) s.shipName = s.shipClass;
       const sh = obj(v, 'shields');
       if (sh) {
@@ -557,12 +559,99 @@ function powerOn(s) {
     return false;
   }
   if (!s.hasPower) return false;
-  return !!s.pwPwr;
+  // Spaceships: freshly retrieved ships spawn cold but can report a stale pwr=NOMINAL plus
+  // stale powerplants/coolers/lifeSupport=true while every powered subsystem annunciator
+  // (thr / wpn / shld / cool / qdrv / radr) is still OFF. Real main power lights at least one
+  // of those subsystems, so the subsystem annunciators are the decisive evidence.
+  if (ap === 'OFF' || ap.endsWith('_OFF')) return false;
+  // After U cuts power (and again on re-seating) the game can leave pwr/subsystem lamps stale
+  // NOMINAL while every actual power group is already false; all-groups-off is definitive OFF.
+  if (g === 0) return false;
+  let subSeen = 0, subOn = 0;
+  for (const k of ['annThr','annWpn','annShld','annCool','annQdrv','annRadr']) {
+    const v = String(s[k] || '').trim().toUpperCase();
+    if (!v || v.includes('UNSPECIFIED')) continue;
+    subSeen++; if (!v.includes('OFF')) subOn++;
+  }
+  if (subSeen > 0) return subOn > 0;
+  // No subsystem annunciator telemetry: fall back to the pwr lamp plus power groups. A missing /
+  // UNSPECIFIED lamp is common right after boarding while the game has not synced yet: only
+  // clear activity (speed / quantum) proves power there, otherwise show one-key start.
+  if (ap.includes('NOMINAL')) return !!s.pwPwr || !!s.pwThr || g >= 2;
+  if (s.hasSpeed && Math.abs(Number(s.speed) || 0) > 0.5) return true;
+  if (s.hasQuantum && s.qState && !s.qState.includes('OFF') && !s.qState.includes('IDLE')) return true;
+  return false;
+}
+/** Pilot-seat spaceship helpers for the re-seat power recall latch. */
+function pilotShipKeyWeb(s) {
+  if (!s) return '';
+  return (String(s.shipClass || '') + '|' + String(s.shipName || '')).trim().toLowerCase();
+}
+function isPilotSeatSpaceshipWeb(s) {
+  if (!s || !s.hasVehicle || s.groundSynthetic || !s.hasActor || !seated(s) || isGroundVehicleWeb(s)) return false;
+  const role = String(s.crewRole || '').toUpperCase(), seat = String(s.seatName || '').toLowerCase();
+  if (role.includes('GUNNER') || seat.includes('turret')) return false;
+  if (role.includes('PILOT') || seat.includes('pilot') || seat.includes('driver')) return true;
+  return !role && !seat;
+}
+function shipSubOnCountWeb(s) {
+  let n = 0;
+  for (const k of ['annThr','annWpn','annShld','annCool','annQdrv','annRadr']) {
+    const v = String(s[k] || '').trim().toUpperCase();
+    if (v && !v.includes('UNSPECIFIED') && !v.includes('OFF')) n++;
+  }
+  return n;
+}
+function shipPowerSigWeb(s) {
+  const an = ['annPwr','annThr','annWpn','annShld','annCool','annQdrv','annRadr'].map(k => String(s[k] || '').toUpperCase()).join(',');
+  const pw = ['pwPwr','pwWpn','pwThr','pwShld','pwCool','pwQdrv','pwRadr','pwLife','pwGrav','pwEmit'].map(k => s[k] ? '1' : '0').join('');
+  return an + '|' + pw;
+}
+/** Remember whether the pilot seat was showing one-key start when the player stepped out, and
+ *  keep that plate on re-entry until telemetry proves a real power-on transition. */
+function trackPilotPowerMemoryWeb(s, prev) {
+  if (!s || S.preview || (s.bridgeStatus && s.bridgeStatus !== 'live')) return;
+  const now = Date.now();
+  const pilot = isPilotSeatSpaceshipWeb(s);
+  const key = pilot ? pilotShipKeyWeb(s) : '';
+  const prevPilot = !!(prev && isPilotSeatSpaceshipWeb(prev));
+  const prevKey = prevPilot ? pilotShipKeyWeb(prev) : '';
+  if (pilot) {
+    const curOn = powerOn(s), sig = shipPowerSigWeb(s);
+    if ((!prevPilot || key !== prevKey) && key) {
+      const mem = S.seatPowerMem[key];
+      const returning = key === S.leftPilotKey || (prev && (!prevPilot || key !== prevKey));
+      if (returning && mem && mem.off) {
+        S.seatHold = { key, entrySig: sig, entrySub: shipSubOnCountWeb(s), since: now, userAt: 0, candAt: 0 };
+      }
+    }
+    const h = S.seatHold && S.seatHold.key === key ? S.seatHold : null;
+    if (h) {
+      if (curOn) {
+        const userClear = h.userAt > 0 && now - h.userAt > 350;
+        const transClear = now - h.since > 800 && sig !== h.entrySig && shipSubOnCountWeb(s) >= h.entrySub;
+        if (userClear || transClear) {
+          if (!h.candAt) h.candAt = now;
+          if (now - h.candAt > 350) { S.seatHold = null; S.leftPilotKey = ''; }
+        } else h.candAt = 0;
+      } else h.candAt = 0;
+    } else {
+      S.seatPowerMem[key] = { off: !curOn, sig, at: now };
+    }
+    if (key === S.leftPilotKey) S.leftPilotKey = '';
+  } else {
+    if (prevPilot && prevKey) S.leftPilotKey = prevKey;
+    if (S.seatHold && (!pilot || key !== S.seatHold.key)) S.seatHold = null;
+  }
+}
+function seatPowerHeldWeb(s) {
+  return !!(s && S.seatHold && S.seatHold.key === pilotShipKeyWeb(s) && isPilotSeatSpaceshipWeb(s));
 }
 /** The speed panel becomes the one-key start plate whenever main power is off — spaceships and
  *  ground vehicles alike, including seat-only ground vehicles with no power block yet. */
 function bottomShowsStartWeb(s) {
   if (!s) return false;
+  if (seatPowerHeldWeb(s)) return true;
   if (groundSimActiveWeb) {
     if (!powerOn(s)) return true;
     const bt = (S.fx && S.fx.bootAt) || 0;
@@ -986,6 +1075,7 @@ function handlePayloadData(data) {
   clearTimeout(S.disconnectGraceTimer);
   S.snap = snap; S.lastSnapAt = Date.now(); S.connected = true; S.linkLost = false; S.status = snap.bridgeStatus || 'live'; S.liveStatus = S.status; S.statusAt = Date.now();
   trackStarBarWeb(prevSnap, snap);
+  trackPilotPowerMemoryWeb(snap, prevSnap);
   if (!S.everConnected || !wasConnected) {
     S.everConnected = true;
     if (!S.introShown) { S.introStart = Date.now(); S.introShown = true; }
@@ -1945,9 +2035,31 @@ function tickLeavingWeb(t) {
   if (S.mode !== 'player') switchMode('player');
 }
 function seatRoleToken(tok) {
-  const t = String(tok || '').toLowerCase();
+  const t = String(tok || '').toLowerCase().replace(/[^a-z0-9]/g, '');
   if (!t || /^\d+$/.test(t)) return true;
-  return ['seat','pilot','copilot','co','driver','driverseat','gunner','operator','turret','remote','passenger','crew','control','left','right','front','rear','main','top','bottom','entry','exit','suit'].includes(t);
+  return ['seat','pilot','copilot','co','driver','driverseat','gunner','operator','turret','remote','passenger','crew','control','left','right','front','rear','main','top','bottom','entry','exit','suit','seatdashboard','seatdash','dashboard'].includes(t);
+}
+/** Official 5.x telemetry sometimes reports a pilot-seat class suffix such as
+ *  RSI_Aurora_Mk2_SeatDashboard / RSI_Galaxy_Pilot_SeatDashboard. Strip those internal role tokens
+ *  so class/model names and the boarding card stay clean (AURORA MK2 / RSI_Aurora_Mk2). */
+function normalizeVehicleClassWeb(raw) {
+  const c = String(raw || '').trim();
+  if (!c) return '';
+  const parts = c.split('_');
+  let end = parts.length;
+  while (end > 1 && seatRoleToken(parts[end - 1])) end--;
+  return end === parts.length ? c : parts.slice(0, end).join('_');
+}
+function normalizeVehicleNameWeb(raw) {
+  let s = String(raw || '').replace(/\n/g, ' ').trim();
+  if (!s) return '';
+  // strip trailing "Pilot SeatDashboard" / "SeatDashboard" / "Dashboard" fragments (space or underscore)
+  let prev;
+  do {
+    prev = s;
+    s = s.replace(/[\s_-]*(?:pilot[\s_-]*)?(?:seat[\s_-]*dashboard|seatdashboard|seat[\s_-]*dash|dashboard)\s*$/i, '').trim();
+  } while (s && s !== prev);
+  return s;
 }
 /** Recover {name, maker, cls} from a seat label like RSI_Ursa_Driver → Ursa / RSI / RSI_Ursa. */
 function seatLabelIdentityWeb(seatRaw) {
@@ -2159,7 +2271,7 @@ function genericBoardNameWeb(nm) {
 /** Resolve the piloted vehicle's boarding identity (real vehicle.state first, seatName fallback). */
 function boardingIdentityWeb(snap) {
   if (!snap) return null;
-  let nm = String(snap.shipName || '').trim(), mk = String(snap.shipMaker || '').trim(), cl = String(snap.shipClass || '').trim();
+  let nm = normalizeVehicleNameWeb(snap.shipName || ''), mk = String(snap.shipMaker || '').trim(), cl = normalizeVehicleClassWeb(snap.shipClass || '');
   const model = classToModelNameWeb(cl);
   if (model) return { name: model, maker: mk, cls: cl };
   if (hasCjkWeb(nm)) nm = '';
@@ -2245,13 +2357,14 @@ function startBoardWeb(name, maker, cls, at) {
     b.at = t0; b.hold = true; b.doneAt = 0; b.progAtDone = 0; b.name = ''; b.maker = ''; b.cls = '';
   }
   b.pending = false; b.enterAt = 0; b.pendingAt = 0; b.leaveAt = 0; b.leaveByVeh = false;
-  if (realName && !(cont && !genericBoardNameWeb(b.name))) b.name = String(name).replace(/\n/g, ' ').trim();
+  const cleanName = normalizeVehicleNameWeb(realName), cleanCls = normalizeVehicleClassWeb(cls || '');
+  if (cleanName && !(cont && !genericBoardNameWeb(b.name))) b.name = cleanName;
   if (!cont) {
     if (maker && String(maker).trim()) b.maker = String(maker).trim();
-    if (cls && String(cls).trim()) b.cls = String(cls).trim();
+    if (cleanCls) b.cls = cleanCls;
   }
   if (!b.maker && maker && String(maker).trim()) b.maker = String(maker).trim();
-  if (!b.cls && cls && String(cls).trim()) b.cls = String(cls).trim();
+  if (!b.cls && cleanCls) b.cls = cleanCls;
   b.key = S.followTheme ? detectBrand(b.maker, b.cls) : S.themeKey;
 }
 function drawBoardingWeb(t) {
@@ -2416,7 +2529,7 @@ function drawIntro(now) {
   ctx.globalAlpha = alpha * appear;
   const brandKey = S.followTheme ? detectBrand(S.snap && S.snap.shipMaker, S.snap && S.snap.shipClass) : S.themeKey;
   const brand = BRAND_MAP[brandKey] || BRAND_MAP.RSI;
-  txt('星盒StarBox 17.0.2', cx, cy - 22, 56, argb(pal.cream, 0.96), 'center', true, true);
+  txt('星盒StarBox 17.0.3', cx, cy - 22, 56, argb(pal.cream, 0.96), 'center', true, true);
   txt(T(brand.cn) + ' · ' + brand.en, cx, cy + 34, 20, argb(pal.mint, 0.92), 'center', true, false);
   const dots = '.'.repeat(1 + Math.floor((el % 1200) / 300));
   txt(T('正在连接桥接') + dots, cx, DH - 80, 16, argb(pal.dim, 0.9), 'center', false, false);
@@ -3727,7 +3840,7 @@ function drawStartWeb(s, t) {
   // power glyph + rotating segmented halo (slow idle, fast while booting)
   circle(ix, cy, rad, null, argb(pal.hot, 0.95), 3);
   line(ix, cy - rad, ix, cy - rad * 0.2, argb(pal.hot, 0.95), 3);
-  const spin = ((t / (busy ? 2.4 : 26.0)) % 1) * Math.PI * 2;
+  const spin = (((t / (busy ? 2.4 : 26.0)) % 360) * Math.PI) / 180;
   for (const [off, len, al] of [[0, 76, 0.9], [120, 34, 0.5], [200, 16, 0.28]]) {
     const a0 = spin + off * Math.PI / 180, a1 = a0 + len * Math.PI / 180;
     arc(ix, cy, rad + 8, a0, a1, argb(pal.hot, al), 2.4);
@@ -3747,22 +3860,100 @@ function drawStartWeb(s, t) {
 }
 function oneKeyStartWeb() {
   S.fx.bootAt = Date.now();
-  groundSimWebAction('__start');
-  const acts = S.actions;
-  // Flight Ready (official) brings main power up and ignites the engines in one command.
-  if (!acts || !acts.size || acts.has('v_flightready')) { fireAction('v_flightready'); return; }
-  if (acts.has('v_power_set_on')) {
-    fireAction('v_power_set_on');
-    if (acts.has('v_power_set_thrusters_on')) setTimeout(() => fireAction('v_power_set_thrusters_on'), 180);
-    else if (acts.has('v_power_toggle_thrusters')) setTimeout(() => fireAction('v_power_toggle_thrusters'), 180);
+  if (S.seatHold) S.seatHold.userAt = Date.now();
+  if (S.preview) { groundSimWebAction('__start'); fireAction('v_power_set_on'); return; }
+  // Ground vehicles keep their existing local synthetic model + legacy fallback untouched.
+  if (S.snap && isGroundVehicleWeb(S.snap)) {
+    groundSimWebAction('__start');
+    const acts = S.actions;
+    if (!acts || !acts.size || acts.has('v_flightready')) { fireAction('v_flightready'); return; }
+    if (acts.has('v_power_set_on')) {
+      fireAction('v_power_set_on');
+      if (acts.has('v_power_set_thrusters_on')) setTimeout(() => fireAction('v_power_set_thrusters_on'), 180);
+      else if (acts.has('v_power_toggle_thrusters')) setTimeout(() => fireAction('v_power_toggle_thrusters'), 180);
+      return;
+    }
+    if (acts.has('v_power_toggle')) {
+      fireAction('v_power_toggle');
+      if (acts.has('v_power_toggle_thrusters')) setTimeout(() => fireAction('v_power_toggle_thrusters'), 180);
+      return;
+    }
+    fireAction('v_flightready');
     return;
   }
-  if (acts.has('v_power_toggle')) {
-    fireAction('v_power_toggle');
-    if (acts.has('v_power_toggle_thrusters')) setTimeout(() => fireAction('v_power_toggle_thrusters'), 180);
+  beginShipStartWeb();
+}
+function startHasActionWeb(act) {
+  const a = S.actions;
+  return !a || !a.size || a.has(act);   // action list not loaded yet: optimistic official action
+}
+function pickPowerStartActionWeb() {
+  if (startHasActionWeb('v_power_set_on')) return 'v_power_set_on';
+  // A toggle is only safe while power is actually off (otherwise it would switch power OFF).
+  if (S.snap && !powerOn(S.snap) && S.actions && S.actions.size && S.actions.has('v_power_toggle')) return 'v_power_toggle';
+  if (startHasActionWeb('v_flightready')) return 'v_flightready';
+  return 'v_power_set_on';
+}
+function cancelShipStartWeb() {
+  if (!S.fx) return;
+  S.fx.startGen = (S.fx.startGen || 0) + 1;
+  S.fx.startCls = ''; S.fx.startThrSent = false; S.fx.startPowerTries = 0; S.fx.startPowerAct = ''; S.fx.startPoll = 0;
+}
+function beginShipStartWeb() {
+  const gen = (S.fx.startGen = (S.fx.startGen || 0) + 1);
+  const s = S.snap;
+  S.fx.startCls = s ? String(s.shipClass || '') : '';
+  S.fx.startThrSent = false; S.fx.startPowerTries = 0; S.fx.startPoll = 0;
+  const act = pickPowerStartActionWeb();
+  S.fx.startPowerAct = act;
+  fireAction(act);
+  setTimeout(() => shipStartTickWeb(gen), 850);
+}
+function shipStartTickWeb(gen) {
+  if (!S.fx || gen !== (S.fx.startGen || 0) || S.preview) return;
+  const s = S.snap;
+  if (!s || !s.hasVehicle || isGroundVehicleWeb(s)) return;
+  if (String(s.shipClass || '') !== String(S.fx.startCls || '')) return;
+  if (s.hasActor && !seated(s)) return;
+  if (!powerOn(s)) {
+    // Explicit pwr OFF means the player pressed U (or the ship is cold): never re-fire power
+    // against that. Only when telemetry has no OFF confirmation (e.g. action list/frame race)
+    // retry the idempotent SET action once; a toggle is never resent blindly.
+    const pwrOff = String(s.annPwr || '').toUpperCase().endsWith('_OFF');
+    if (!pwrOff && S.fx.startPowerAct === 'v_power_set_on' && S.fx.startPowerTries < 1 && startHasActionWeb('v_power_set_on')) {
+      S.fx.startPowerTries++;
+      fireAction('v_power_set_on');
+      setTimeout(() => shipStartTickWeb(gen), 900);
+    } else if ((S.fx.startPoll || 0) < 4) {
+      // Wait for the reactor to spin up (or for telemetry to confirm OFF) without sending
+      // anything else; a later U keeps this poll harmless because it only observes.
+      S.fx.startPoll = (S.fx.startPoll || 0) + 1;
+      setTimeout(() => shipStartTickWeb(gen), 650);
+    }
     return;
   }
-  fireAction('v_flightready');
+  if (!s.hasPower || s.pwThr) return;   // ship already has main power + engines on
+  if (!S.fx.startThrSent) {
+    let act = '';
+    if (startHasActionWeb('v_power_set_thrusters_on')) act = 'v_power_set_thrusters_on';
+    else if (S.actions && S.actions.size && S.actions.has('v_power_toggle_thrusters')) act = 'v_power_toggle_thrusters';
+    if (!act) return;
+    S.fx.startThrSent = true;
+    fireAction(act);
+    if (act === 'v_power_set_thrusters_on') setTimeout(() => shipStartAfterThrustersWeb(gen, true), 900);
+  }
+}
+function shipStartAfterThrustersWeb(gen, allowRetry) {
+  if (!S.fx || gen !== (S.fx.startGen || 0) || S.preview) return;
+  const s = S.snap;
+  if (!s || !s.hasVehicle || isGroundVehicleWeb(s)) return;
+  if (String(s.shipClass || '') !== String(S.fx.startCls || '')) return;
+  if (s.hasActor && !seated(s)) return;
+  if (!powerOn(s) || !s.hasPower || s.pwThr) return;
+  if (allowRetry && startHasActionWeb('v_power_set_thrusters_on')) {
+    fireAction('v_power_set_thrusters_on');
+    setTimeout(() => shipStartAfterThrustersWeb(gen, false), 900);
+  }
 }
 function chevronsFlowWeb(cx, cy, dir, count, size, color, sw, t, periodMs) {
   // 照搬 Android chevronsFlow：沿行进方向依次点亮的粗线雪佛龙，只脉冲透明度，不移动字形
@@ -5278,6 +5469,12 @@ function openCustomizer(mode) {
 function closeCustomizer() { S.overlays.cust = false; S.custDrag = null; S.custHover = null; saveStore(); }
 function fireAction(id, holdMs) {
   if (!id) return;
+  // An explicit power-off (or the main power button while lit) cancels any in-flight one-key
+  // start follow-up, so a queued thruster command can never fight the player's U / power off.
+  if (id === 'v_power_set_off' || (id === 'v_power_toggle' && S.snap && powerOn(S.snap))) cancelShipStartWeb();
+  if (S.seatHold && (id === 'v_power_set_off' || id === 'v_power_set_on' || id === 'v_power_toggle'
+      || id === 'v_power_set_thrusters_on' || id === 'v_power_toggle_thrusters' || id === 'v_flightready'))
+    S.seatHold.userAt = Date.now();
   if (!S.fx.clickFlash) S.fx.clickFlash = {};
   S.fx.clickFlash[id] = Date.now();
   // 开启舱门 / 关闭舱门：单向过程键，像起落架一样播 BUSY 动画，不做乐观瞬时跳变
@@ -6049,6 +6246,6 @@ if ('serviceWorker' in navigator && !/[?&]nosw=1/.test(location.search) && (loca
 }
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
 // 调试/自动化预览钩子（仅在 ?debug=1 时暴露，不影响正常使用）
-if (/[?&]debug=1/.test(location.search)) window.__SBVM = { parseSnapshot, S, L, computeLayout, enterPreview, togglePreviewMode, trackStarBarWeb, demoSnapshot, powerOn, bottomShowsStartWeb, applySeatIdentityWeb, leavingWaitWeb, tickLeavingWeb, seatLabelIdentityWeb, classToModelNameWeb, boardingIdentityWeb, refreshBoardWeb, isGroundVehicleWeb, isAvail, boardInfoReadyWeb, normalizeGroundSnapWeb, prepareGroundSnapWeb, groundSimWebAction, resolveGroundActionWeb, btnInfo, heartStoppedWeb, tickBoardClock, cancelBoardWeb, playerPages, playerPageIds, drawGiantMarqueeWeb, drawSpectrumWeb, handlePayloadData, boardWaitingWeb, draw, drawWaitingWeb, drawActionButton, backdropStatic, chevronsFlowWeb };
+if (/[?&]debug=1/.test(location.search)) window.__SBVM = { parseSnapshot, S, L, computeLayout, enterPreview, togglePreviewMode, trackStarBarWeb, demoSnapshot, powerOn, bottomShowsStartWeb, applySeatIdentityWeb, leavingWaitWeb, tickLeavingWeb, seatLabelIdentityWeb, classToModelNameWeb, boardingIdentityWeb, refreshBoardWeb, isGroundVehicleWeb, isAvail, boardInfoReadyWeb, normalizeGroundSnapWeb, prepareGroundSnapWeb, groundSimWebAction, resolveGroundActionWeb, btnInfo, heartStoppedWeb, tickBoardClock, cancelBoardWeb, playerPages, playerPageIds, drawGiantMarqueeWeb, drawSpectrumWeb, handlePayloadData, boardWaitingWeb, draw, drawWaitingWeb, drawActionButton, backdropStatic, chevronsFlowWeb, normalizeVehicleClassWeb, normalizeVehicleNameWeb, oneKeyStartWeb, cancelShipStartWeb, beginShipStartWeb, pickPowerStartActionWeb, startBoardWeb, drawBoardingWeb, trackPilotPowerMemoryWeb, seatPowerHeldWeb, pilotShipKeyWeb, shipPowerSigWeb };
 })();
 

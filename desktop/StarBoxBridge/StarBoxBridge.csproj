@@ -8,10 +8,10 @@
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <AssemblyName>StarBoxBridge</AssemblyName>
     <RootNamespace>StarBoxBridge</RootNamespace>
-    <Version>17.0.2</Version>
+    <Version>17.0.3</Version>
     <ApplicationIcon>Resources\bridge.ico</ApplicationIcon>
-    <AssemblyVersion>17.0.2.0</AssemblyVersion>
-    <FileVersion>17.0.2.0</FileVersion>
+    <AssemblyVersion>17.0.3.0</AssemblyVersion>
+    <FileVersion>17.0.3.0</FileVersion>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
     <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
     <PublishSingleFile>true</PublishSingleFile>

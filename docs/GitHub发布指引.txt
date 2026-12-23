@@ -1,25 +1,22 @@
-StarBox 17.0.2 正式版 · GitHub 发布检查清单（需用户检查确认后再上传）
+StarBox 17.0.3 正式版 · GitHub 发布检查清单（需用户检查确认后再上传）
 ========================================================================
 
 一、仓库首页 README（https://github.com/Fuyoo-SC/StarBox）
-  1. 用根目录 README.md 更新仓库首页；末尾保留两条「已知问题」，重点更新按与 16.9.2 的差异描述。
+  1. 用根目录 README.md 更新仓库首页；末尾保留两条「已知问题」，重点围绕 17.0.3 登机动画名称清洗与一键启动 / 无电源面板同步修复。
   2. 用 docs\release\ 下的截图更新仓库配图（封面 docs\release\cover.png）。
-  3. docs\releases\17.0.2.md 为 Release v17.0.2 正文。
+  3. docs\releases\17.0.3.md 为 Release v17.0.3 正文。
 
-二、Release（https://github.com/Fuyoo-SC/StarBox/releases/tag/v17.0.2）
-  1. 标题：星盒 StarBox 17.0.2 正式版（第 47 版）。
-  2. 正文：使用 docs\releases\17.0.2.md；附件名 StarBox-Manual.pdf 对应包内「星盒说明书.pdf」。
+二、Release（https://github.com/Fuyoo-SC/StarBox/releases/tag/v17.0.3）
+  1. 标题：星盒 StarBox 17.0.3 正式版（第 48 版）。
+  2. 正文：使用 docs\releases\17.0.3.md；附件名 StarBox-Manual.pdf 对应包内「星盒说明书.pdf」。
   3. 附件：
-       StarBox.zip        （推荐下载，StarBox/ 下仅 7 个文件，196,549,458 字节）
-       StarBox.apk        （Android / HarmonyOS 4，484,135 字节）
-       StarBox.exe        （Windows x64 桌面端，67,166,036 字节）
-       StarBoxBridge.exe  （Windows x64 桥接程序，132,957,245 字节）
-       StarBox-Manual.pdf （8,906,751 字节）
-  4. 校验值见 docs\releases\17.0.2.md 末尾 SHA-256 一节。
+       StarBox.zip        （推荐下载，StarBox/ 下仅 7 个文件，196,635,744 字节）
+       StarBox.apk        （Android / HarmonyOS 4，520,999 字节）
+       StarBox.exe        （Windows x64 桌面端，67,169,620 字节）
+       StarBoxBridge.exe  （Windows x64 桥接程序，132,996,157 字节）
+       StarBox-Manual.pdf （8,915,188 字节）
+  4. 校验值见 docs\releases\17.0.3.md 末尾 SHA-256 一节。
 
 三、其它
   - github-recovery-codes.txt、桥接连接信息.txt、app\.pairing、app\.device-token、voice\config.json 等本机敏感文件不得提交或打包。
   - 发布前请先退出本机 StarBox / StarBoxBridge 进程。
-
-
-

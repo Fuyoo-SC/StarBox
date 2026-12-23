@@ -1,9 +1,9 @@
 {
-  "version": "17.0.2",
-  "tag": "v17.0.2",
+  "version": "17.0.3",
+  "tag": "v17.0.3",
   "htmlUrl": "https://github.com/Fuyoo-SC/StarBox/releases/latest",
-  "apkUrl": "https://github.com/Fuyoo-SC/StarBox/releases/download/v17.0.2/StarBox.apk",
+  "apkUrl": "https://github.com/Fuyoo-SC/StarBox/releases/download/v17.0.3/StarBox.apk",
   "hapUrl": "",
-  "notes": "StarBox 17.0.2 正式版（第 47 版 / Android versionCode 47 / HarmonyOS versionCode 170002）：稳定性与设置保存修复版。修复 Android 震动反馈关闭后重启自动开启、强度低值重载后变最大值，修复离线冷启动预览模式闪退，收紧设置落盘时机并核查全端自定义按键/主题/语言/音效/震动/连接信息持久化；重写 PWA Service Worker 缓存脚本。继续包含 17.0.1 的语音环形菜单「语音播报设置」、告警频率六档与低水分重复播报修复。",
-  "releaseName": "StarBox 17.0.2 正式版"
+  "notes": "StarBox 17.0.3 正式版（第 48 版 / Android versionCode 48 / HarmonyOS versionCode 170003）：登机动画名称清洗与一键启动修复版。修复部分飞船登机卡把内部 SeatDashboard / Pilot_SeatDashboard 当成船名显示的问题；修复无电源飞船入座（含刚叫出、默认关电的飞船）、按 U 断电以及断电后下座再上座时面板未回到一键启动的问题；飞船一键启动改为先通主电源、等待遥测确认再启动引擎，带一次幂等重试并覆盖战斗/巡航模式；Windows 端一键启动图标旋转动效速度与移动端对齐。全端同步：Windows 电脑端、Android、Web/iOS PWA、HarmonyOS 与桥接程序。",
+  "releaseName": "StarBox 17.0.3 正式版"
 }

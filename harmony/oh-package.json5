@@ -1,7 +1,7 @@
 {
   "modelVersion": "5.0.0",
   "name": "starbox-harmony",
-  "version": "17.0.2",
+  "version": "17.0.3",
   "description": "星盒 StarBox 鸿蒙原生版（ArkTS / ArkWeb 离线驾驶舱）",
   "main": "",
   "author": "Fuyoo",

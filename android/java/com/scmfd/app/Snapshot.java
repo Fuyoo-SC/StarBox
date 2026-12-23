@@ -145,6 +145,48 @@ public class Snapshot {
     public String shardId = "", shardName = "";
     public float srvFps = -1f;
 
+    // ------------------------------------------------------------------ vehicle identity cleanup
+    /** Role/seat/dashboard tokens that are not part of a ship model name. Official telemetry 5.x
+     *  may append "Pilot_SeatDashboard" or "_SeatDashboard" to className / name in some ships. */
+    public static boolean isSeatRoleToken(String tok) {
+        String t = tok == null ? "" : tok.toLowerCase(Locale.US).replaceAll("[^a-z0-9]", "");
+        if (t.isEmpty() || t.matches("\\d+")) return true;
+        switch (t) {
+            case "seat": case "pilot": case "copilot": case "co": case "driver": case "driverseat":
+            case "gunner": case "operator": case "turret": case "remote": case "passenger":
+            case "crew": case "control": case "left": case "right": case "front": case "rear":
+            case "main": case "top": case "bottom": case "entry": case "exit": case "suit":
+            case "seatdashboard": case "seatdash": case "dashboard":
+                return true;
+            default: return false;
+        }
+    }
+
+    /** RSI_Aurora_Mk2_SeatDashboard → RSI_Aurora_Mk2; RSI_Galaxy_Pilot_SeatDashboard → RSI_Galaxy. */
+    public static String cleanVehicleClass(String raw) {
+        String c = raw == null ? "" : raw.trim();
+        if (c.isEmpty()) return "";
+        String[] parts = c.split("_");
+        int end = parts.length;
+        while (end > 1 && isSeatRoleToken(parts[end - 1])) end--;
+        if (end == parts.length) return c;
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < end; i++) { if (out.length() > 0) out.append('_'); out.append(parts[i]); }
+        return out.toString();
+    }
+
+    /** Strip trailing localized/internal "Pilot SeatDashboard" / "SeatDashboard" fragments. */
+    public static String cleanVehicleName(String raw) {
+        String s = raw == null ? "" : raw.replace("\n", " ").trim();
+        if (s.isEmpty()) return "";
+        String prev;
+        do {
+            prev = s;
+            s = s.replaceAll("(?i)[\\s_-]*(?:pilot[\\s_-]*)?(?:seat[\\s_-]*dashboard|seatdashboard|seat[\\s_-]*dash|dashboard)\\s*$", "").trim();
+        } while (!s.isEmpty() && !s.equals(prev));
+        return s;
+    }
+
     // ------------------------------------------------------------------ parse
     public static Snapshot parse(JSONObject payload) {
         Snapshot s = new Snapshot();
@@ -193,8 +235,8 @@ public class Snapshot {
         JSONObject v = veh != null ? obj(veh, "state") : null;
         if (v != null) {
             s.hasVehicle = true;
-            s.shipName = str(v, "name");
-            s.shipClass = str(v, "className");
+            s.shipName = cleanVehicleName(str(v, "name"));
+            s.shipClass = cleanVehicleClass(str(v, "className"));
             s.shipMaker = str(v, "manufacturer");
             s.shipType = str(v, "type");
             if (s.shipName.isEmpty()) s.shipName = s.shipClass;
@@ -656,9 +698,30 @@ public class Snapshot {
             return false;
         }
         if (!hasPower) return false;
-        // Main power off (keyboard U) drops the powerplants even if some subsystem flags linger;
-        // a stale OFF lamp must not hide a still-running powerplant.
-        return pwPwr;
+        // Spaceships: freshly retrieved ships spawn cold but can report a stale pwr=NOMINAL plus
+        // stale powerplants/coolers/lifeSupport=true while every powered subsystem annunciator
+        // (thr / wpn / shld / cool / qdrv / radr) is still OFF. Real main power lights at least
+        // one of those subsystems, so the subsystem annunciators are the decisive evidence.
+        if ("OFF".equals(ap) || ap.endsWith("_OFF")) return false;
+        // After U cuts power (and again on re-seating) the game can leave pwr/subsystem lamps stale
+        // NOMINAL while every actual power group is already false; all-groups-off is definitive OFF.
+        if (g == 0) return false;
+        String[] sub = {annThr, annWpn, annShld, annCool, annQdrv, annRadr};
+        int subSeen = 0, subOn = 0;
+        for (String raw : sub) {
+            String v = raw == null ? "" : raw.trim().toUpperCase(Locale.US);
+            if (v.isEmpty() || v.contains("UNSPECIFIED")) continue;
+            subSeen++; if (!v.contains("OFF")) subOn++;
+        }
+        if (subSeen > 0) return subOn > 0;
+        // No subsystem annunciator telemetry: fall back to the pwr lamp plus power groups. A
+        // missing / UNSPECIFIED lamp is common right after boarding while the game has not synced
+        // yet: only clear activity (speed / quantum) proves power there.
+        if (ap.contains("NOMINAL")) return pwPwr || pwThr || g >= 2;
+        if (hasSpeed && Math.abs(speed) > 0.5f) return true;
+        if (hasQuantum && qState != null && !qState.isEmpty()
+                && !qState.contains("OFF") && !qState.contains("IDLE")) return true;
+        return false;
     }
 
     /** Number of the nine vehicle power groups currently reported on. */

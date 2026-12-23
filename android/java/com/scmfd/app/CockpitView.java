@@ -722,6 +722,19 @@ public class CockpitView extends View {
     private long holdStart = 0;
     private boolean holdFired = false;
     private long bootStart = 0;
+    /** One-key start for spaceships: gen invalidates queued follow-ups on U / power off / seat exit. */
+    private int shipStartGen = 0;
+    private String shipStartCls = "";
+    private String shipStartPowerAct = "";
+    private int shipStartPowerTries = 0;
+    private int shipStartPoll = 0;
+    private boolean shipStartThrSent = false;
+    /** Re-seat power recall: remember the pilot-seat one-key-start state across stepping out. */
+    private final java.util.HashMap<String, Boolean> seatPowerWasOff = new java.util.HashMap<>();
+    private final java.util.HashMap<String, String> seatPowerWasSig = new java.util.HashMap<>();
+    private String seatHoldKey = "", seatHoldEntrySig = "", leftPilotKey = "";
+    private int seatHoldEntrySub = 0;
+    private long seatHoldSince = 0L, seatHoldUserAt = 0L, seatHoldCandAt = 0L;
     private boolean turretOpen = false;
     /** Remote turret the player is currently operating (0 = not in one); the button cycles 1 → 2 → 3 → exit. */
     private int turretIdx = 0;
@@ -799,17 +812,7 @@ public class CockpitView extends View {
 
     /** True for seat-label tokens that carry no vehicle name (e.g. ANVL_Paladin_co_pilot_seat_…). */
     private static boolean seatRoleToken(String tok) {
-        String t = tok == null ? "" : tok.toLowerCase(java.util.Locale.US);
-        if (t.isEmpty()) return true;
-        if (t.matches("\\d+")) return true;
-        switch (t) {
-            case "seat": case "pilot": case "copilot": case "co": case "driver": case "driverseat":
-            case "gunner": case "operator": case "turret": case "remote": case "passenger":
-            case "crew": case "control": case "left": case "right": case "front": case "rear":
-            case "main": case "top": case "bottom": case "entry": case "exit": case "suit":
-                return true;
-            default: return false;
-        }
+        return Snapshot.isSeatRoleToken(tok);
     }
 
     /**
@@ -879,9 +882,9 @@ public class CockpitView extends View {
      */
     private String[] boardingIdentity(Snapshot s) {
         if (s == null) return null;
-        String nm = s.shipName == null ? "" : s.shipName.trim();
+        String nm = Snapshot.cleanVehicleName(s.shipName);
         String mk = s.shipMaker == null ? "" : s.shipMaker.trim();
-        String cl = s.shipClass == null ? "" : s.shipClass.trim();
+        String cl = Snapshot.cleanVehicleClass(s.shipClass);
         // Boarding cards always use a pure English model name. Derive it from the internal class
         // name first (ANVL_Paladin -> Paladin); fall back to an ASCII name, then to the seat label.
         String model = classToModelName(cl);
@@ -909,9 +912,9 @@ public class CockpitView extends View {
      *  bar, theme and panels show the real vehicle name / manufacturer instead of STARBOX defaults. */
     private void applySeatIdentity(Snapshot s) {
         if (s == null || s.hasVehicle) return;
-        String nm = s.shipName == null ? "" : s.shipName.trim();
+        String nm = Snapshot.cleanVehicleName(s.shipName);
         String mk = s.shipMaker == null ? "" : s.shipMaker.trim();
-        String cl = s.shipClass == null ? "" : s.shipClass.trim();
+        String cl = Snapshot.cleanVehicleClass(s.shipClass);
         if (!nm.isEmpty() || !mk.isEmpty() || !cl.isEmpty()) return;
         String[] id = seatLabelIdentity(s.seatName);
         if (id == null) return;
@@ -1129,9 +1132,12 @@ public class CockpitView extends View {
             boardAt = tn; boardHold = true; boardDoneAt = 0L; boardProgAtDone = 0f;
             boardName = ""; boardMaker = ""; boardClass = "";
         }
-        if (name != null && !name.trim().isEmpty()) boardName = name.replace("\n", " ").trim();
+        if (name != null && !name.trim().isEmpty()) boardName = Snapshot.cleanVehicleName(name);
         if (maker != null && !maker.trim().isEmpty()) boardMaker = maker.trim();
-        if (cls != null && !cls.trim().isEmpty()) boardClass = cls.trim();
+        if (cls != null && !cls.trim().isEmpty()) {
+            String cleanCls = Snapshot.cleanVehicleClass(cls);
+            if (!cleanCls.isEmpty()) boardClass = cleanCls;
+        }
         boardBrandKey = !followGameTheme ? themeChoice : Theme.detect(boardMaker, boardClass);
         // manufacturer detected the moment the vehicle is identified: retint the whole app right away
         if (!preview && (boardMaker != null && !boardMaker.trim().isEmpty()
@@ -1155,7 +1161,7 @@ public class CockpitView extends View {
         if (!genericBoardName(boardName)) return;
         String[] id = boardingIdentity(s);
         if (id == null) return;
-        String nm = id[0] == null ? "" : id[0].replace("\n", " ").trim();
+        String nm = Snapshot.cleanVehicleName(id[0] == null ? "" : id[0]);
         if (nm.isEmpty() || genericBoardName(nm)) return;
         if (!nm.equals(boardName)) { boardName = nm; invalidate(); }
     }
@@ -1167,7 +1173,7 @@ public class CockpitView extends View {
             String[] id = boardingIdentity(s);
             if (id != null && id[0] != null && !id[0].trim().isEmpty()
                     && !genericBoardName(id[0])) {
-                boardName = id[0].replace("\n", " ").trim();
+                boardName = Snapshot.cleanVehicleName(id[0]);
             }
         }
         boardBrandKey = !followGameTheme ? themeChoice : Theme.detect(boardMaker, boardClass);
@@ -1880,6 +1886,14 @@ public class CockpitView extends View {
     /** Route every game command through here so preview mode can never send input to the game. */
     private void sendAction(String act) {
         if (act == null) return;
+        // U / explicit power-off cancels any pending one-key-start follow-up so a queued thruster
+        // command can never fight the player's power-off.
+        if ("v_power_set_off".equals(act) || ("v_power_toggle".equals(act) && snap != null && snap.powerOn()))
+            cancelShipStart();
+        if (!seatHoldKey.isEmpty() && ("v_power_set_off".equals(act) || "v_power_set_on".equals(act)
+                || "v_power_toggle".equals(act) || "v_power_set_thrusters_on".equals(act)
+                || "v_power_toggle_thrusters".equals(act) || "v_flightready".equals(act)))
+            seatHoldUserAt = now();
         if (preview) {
             String label = act.startsWith("v_enter_remote_turret_") ? "进入炮塔" : labelOf(act);
             notify(Lang.f("{0} · 预览模式（未发送到游戏）", Lang.t(label)), true);
@@ -1894,6 +1908,81 @@ public class CockpitView extends View {
             return;
         }
         if (listener != null) listener.onFireActionHold(act, ms);
+    }
+
+    /** Action list not loaded yet (null/empty): optimistically allow official action names. */
+    private static boolean startHasAction(Set<String> av, String act) {
+        return av == null || av.isEmpty() || av.contains(act);
+    }
+    private void cancelShipStart() {
+        shipStartGen++;
+        shipStartCls = ""; shipStartPowerAct = ""; shipStartPowerTries = 0; shipStartPoll = 0; shipStartThrSent = false;
+    }
+    private String pickPowerStartAction() {
+        if (startHasAction(avail, "v_power_set_on")) return "v_power_set_on";
+        // A toggle is only safe while power is actually off (otherwise it would switch power OFF).
+        if (snap != null && !snap.powerOn() && avail != null && avail.contains("v_power_toggle")) return "v_power_toggle";
+        if (startHasAction(avail, "v_flightready")) return "v_flightready";
+        return "v_power_set_on";
+    }
+    private void beginShipStart() {
+        if (preview) return;
+        final int gen = ++shipStartGen;
+        Snapshot s = snap;
+        shipStartCls = s == null || s.shipClass == null ? "" : s.shipClass;
+        shipStartThrSent = false; shipStartPowerTries = 0; shipStartPoll = 0;
+        String act = pickPowerStartAction();
+        shipStartPowerAct = act;
+        sendAction(act);
+        new Handler(Looper.getMainLooper()).postDelayed(() -> shipStartTick(gen), 850L);
+    }
+    private void shipStartTick(final int gen) {
+        if (preview || gen != shipStartGen) return;
+        Snapshot s = snap;
+        if (s == null || !s.hasVehicle || isGroundVehicle(s)) return;
+        String cls = s.shipClass == null ? "" : s.shipClass;
+        if (!cls.equals(shipStartCls)) return;                 // changed vehicle
+        if (s.hasActor && !s.seated()) return;                 // left the pilot seat
+        if (!s.powerOn()) {
+            // Explicit pwr OFF means the player pressed U (or the ship is cold): never re-fire power
+            // against that. Only when telemetry has no OFF confirmation retry the idempotent SET once.
+            String pwrOff = s.annPwr == null ? "" : s.annPwr.toUpperCase(java.util.Locale.US);
+            if (!pwrOff.endsWith("_OFF") && "v_power_set_on".equals(shipStartPowerAct)
+                    && shipStartPowerTries < 1 && startHasAction(avail, "v_power_set_on")) {
+                shipStartPowerTries++;
+                sendAction("v_power_set_on");
+                new Handler(Looper.getMainLooper()).postDelayed(() -> shipStartTick(gen), 900L);
+            } else if (shipStartPoll < 4) {
+                // Wait for the reactor to spin up (or for telemetry to confirm OFF) without sending
+                // anything else; a later U keeps this poll harmless because it only observes.
+                shipStartPoll++;
+                new Handler(Looper.getMainLooper()).postDelayed(() -> shipStartTick(gen), 650L);
+            }
+            return;
+        }
+        if (!s.hasPower || s.pwThr) return;                    // main power + engines already up
+        if (shipStartThrSent) return;
+        String act = null;
+        if (startHasAction(avail, "v_power_set_thrusters_on")) act = "v_power_set_thrusters_on";
+        else if (avail != null && avail.contains("v_power_toggle_thrusters")) act = "v_power_toggle_thrusters";
+        if (act == null) return;
+        shipStartThrSent = true;
+        sendAction(act);
+        if ("v_power_set_thrusters_on".equals(act))
+            new Handler(Looper.getMainLooper()).postDelayed(() -> shipStartAfterThrusters(gen, true), 900L);
+    }
+    private void shipStartAfterThrusters(final int gen, final boolean allowRetry) {
+        if (preview || gen != shipStartGen) return;
+        Snapshot s = snap;
+        if (s == null || !s.hasVehicle || isGroundVehicle(s)) return;
+        String cls = s.shipClass == null ? "" : s.shipClass;
+        if (!cls.equals(shipStartCls)) return;
+        if (s.hasActor && !s.seated()) return;
+        if (!s.powerOn() || !s.hasPower || s.pwThr) return;
+        if (allowRetry && startHasAction(avail, "v_power_set_thrusters_on")) {
+            sendAction("v_power_set_thrusters_on");
+            new Handler(Looper.getMainLooper()).postDelayed(() -> shipStartAfterThrusters(gen, false), 900L);
+        }
     }
 
     // ---- update prompt
@@ -2083,6 +2172,7 @@ public class CockpitView extends View {
         }
         trackStarBar(prev, s, live);
         trackSeat(prev, s, live);
+        trackPilotPowerMemory(prev, s, live);
         tickBoardClock(now());
 
         // data updates stay silent: only a mode change that proves itself switches the scene
@@ -7644,11 +7734,91 @@ public class CockpitView extends View {
     }
 
     // ---- bottom row
+    // ---- re-seat power recall
+    private static String pilotShipKey(Snapshot s) {
+        if (s == null) return "";
+        return ((s.shipClass == null ? "" : s.shipClass) + "|" + (s.shipName == null ? "" : s.shipName))
+                .trim().toLowerCase(Locale.US);
+    }
+    private boolean isPilotSeatSpaceship(Snapshot s) {
+        if (s == null || !s.hasVehicle || s.groundSynthetic || !s.hasActor || !s.seated() || isGroundVehicle(s)) return false;
+        String role = s.crewRole == null ? "" : s.crewRole.toUpperCase(Locale.US);
+        String seat = s.seatName == null ? "" : s.seatName.toLowerCase(Locale.US);
+        if (role.contains("GUNNER") || seat.contains("turret")) return false;
+        if (role.contains("PILOT") || seat.contains("pilot") || seat.contains("driver")) return true;
+        return role.isEmpty() && seat.isEmpty();
+    }
+    private static int shipSubOnCount(Snapshot s) {
+        String[] sub = {s.annThr, s.annWpn, s.annShld, s.annCool, s.annQdrv, s.annRadr};
+        int n = 0;
+        for (String raw : sub) {
+            String v = raw == null ? "" : raw.trim().toUpperCase(Locale.US);
+            if (!v.isEmpty() && !v.contains("UNSPECIFIED") && !v.contains("OFF")) n++;
+        }
+        return n;
+    }
+    private static String shipPowerSig(Snapshot s) {
+        String an = (s.annPwr == null ? "" : s.annPwr.toUpperCase(Locale.US)) + ","
+                + (s.annThr == null ? "" : s.annThr.toUpperCase(Locale.US)) + ","
+                + (s.annWpn == null ? "" : s.annWpn.toUpperCase(Locale.US)) + ","
+                + (s.annShld == null ? "" : s.annShld.toUpperCase(Locale.US)) + ","
+                + (s.annCool == null ? "" : s.annCool.toUpperCase(Locale.US)) + ","
+                + (s.annQdrv == null ? "" : s.annQdrv.toUpperCase(Locale.US)) + ","
+                + (s.annRadr == null ? "" : s.annRadr.toUpperCase(Locale.US));
+        String pw = (s.pwPwr ? "1" : "0") + (s.pwWpn ? "1" : "0") + (s.pwThr ? "1" : "0")
+                + (s.pwShld ? "1" : "0") + (s.pwCool ? "1" : "0") + (s.pwQdrv ? "1" : "0")
+                + (s.pwRadr ? "1" : "0") + (s.pwLife ? "1" : "0") + (s.pwGrav ? "1" : "0") + (s.pwEmit ? "1" : "0");
+        return an + "|" + pw;
+    }
+    private void trackPilotPowerMemory(Snapshot prev, Snapshot s, boolean live) {
+        if (!live || preview || s == null) return;
+        long t = now();
+        boolean pilot = isPilotSeatSpaceship(s);
+        String key = pilot ? pilotShipKey(s) : "";
+        boolean prevPilot = prev != null && isPilotSeatSpaceship(prev);
+        String prevKey = prevPilot ? pilotShipKey(prev) : "";
+        if (pilot) {
+            boolean curOn = s.powerOn();
+            String sig = shipPowerSig(s);
+            if (key.isEmpty()) return;
+            if (!prevPilot || !key.equals(prevKey)) {
+                Boolean memOff = seatPowerWasOff.get(key);
+                boolean returning = key.equals(leftPilotKey) || (prev != null && (!prevPilot || !key.equals(prevKey)));
+                if (returning && Boolean.TRUE.equals(memOff)) {
+                    seatHoldKey = key; seatHoldEntrySig = sig; seatHoldEntrySub = shipSubOnCount(s);
+                    seatHoldSince = t; seatHoldUserAt = 0L; seatHoldCandAt = 0L;
+                }
+            }
+            if (key.equals(seatHoldKey)) {
+                if (curOn) {
+                    boolean userClear = seatHoldUserAt > 0L && t - seatHoldUserAt > 350L;
+                    boolean transClear = t - seatHoldSince > 800L && !sig.equals(seatHoldEntrySig)
+                            && shipSubOnCount(s) >= seatHoldEntrySub;
+                    if (userClear || transClear) {
+                        if (seatHoldCandAt == 0L) seatHoldCandAt = t;
+                        if (t - seatHoldCandAt > 350L) { seatHoldKey = ""; seatHoldEntrySig = ""; leftPilotKey = ""; }
+                    } else seatHoldCandAt = 0L;
+                } else seatHoldCandAt = 0L;
+            } else {
+                seatPowerWasOff.put(key, !curOn);
+                seatPowerWasSig.put(key, sig);
+            }
+            if (key.equals(leftPilotKey)) leftPilotKey = "";
+        } else {
+            if (prevPilot && !prevKey.isEmpty()) leftPilotKey = prevKey;
+            if (!seatHoldKey.isEmpty() && !key.equals(seatHoldKey)) { seatHoldKey = ""; seatHoldEntrySig = ""; }
+        }
+    }
+    private boolean seatPowerHeld(Snapshot s) {
+        return s != null && !seatHoldKey.isEmpty() && seatHoldKey.equals(pilotShipKey(s)) && isPilotSeatSpaceship(s);
+    }
+
     /** Speed panel becomes the one-key start plate whenever main power is off. Seat-only ground
      *  vehicles never report a power block, so after the 1.3 s one-key-start animation we switch to
      *  the speed panel locally once the command was sent instead of staying on the start plate. */
     private boolean bottomShowsStart(Snapshot s) {
         if (s == null) return false;
+        if (seatPowerHeld(s)) return true;
         if (groundSimActive) {
             if (!s.powerOn()) return true;
             return bootStart > 0L && now() - bootStart < BOOT_MS;
@@ -10074,23 +10244,31 @@ public class CockpitView extends View {
             haptic(20);
             bootStart = now();
             if (groundSimAction(K_START)) { updateStates(snap); fillPanels(snap); }
-            // One-key start must bring up main power AND ignite the engines through official actions.
-            // v_flightready is the game's Flight Ready command (power + engine startup); if it is
-            // unavailable, fall back to the power-set-on + thruster-set-on pair in that order.
-            String act = null, follow = null;
-            if (avail == null || avail.contains("v_flightready")) act = "v_flightready";
-            else if (avail.contains("v_power_set_on")) {
-                act = "v_power_set_on";
-                if (avail.contains("v_power_set_thrusters_on")) follow = "v_power_set_thrusters_on";
-                else if (avail.contains("v_power_toggle_thrusters")) follow = "v_power_toggle_thrusters";
-            } else if (avail.contains("v_power_toggle")) {
-                act = "v_power_toggle";
-                if (avail.contains("v_power_toggle_thrusters")) follow = "v_power_toggle_thrusters";
-            } else act = "v_flightready";
-            sendAction(act);
-            if (follow != null) {
-                final String f = follow;
-                new Handler(Looper.getMainLooper()).postDelayed(() -> sendAction(f), 180L);
+            if (preview) {
+                sendAction("v_power_set_on");
+            } else if (snap != null && snap.hasVehicle && !isGroundVehicle(snap)) {
+                // Spaceships: main power FIRST, wait for telemetry to confirm the reactor is up,
+                // then bring engines online (with one idempotent retry). v_flightready alone can be
+                // rejected on a cold ship or only arm part of the systems, and firing two actions
+                // 180ms apart runs into the official action rate limit.
+                beginShipStart();
+            } else {
+                // Ground vehicles keep their existing local synthetic model + legacy fallback untouched.
+                String act = null, follow = null;
+                if (avail == null || avail.contains("v_flightready")) act = "v_flightready";
+                else if (avail.contains("v_power_set_on")) {
+                    act = "v_power_set_on";
+                    if (avail.contains("v_power_set_thrusters_on")) follow = "v_power_set_thrusters_on";
+                    else if (avail.contains("v_power_toggle_thrusters")) follow = "v_power_toggle_thrusters";
+                } else if (avail.contains("v_power_toggle")) {
+                    act = "v_power_toggle";
+                    if (avail.contains("v_power_toggle_thrusters")) follow = "v_power_toggle_thrusters";
+                } else act = "v_flightready";
+                sendAction(act);
+                if (follow != null) {
+                    final String f = follow;
+                    new Handler(Looper.getMainLooper()).postDelayed(() -> sendAction(f), 180L);
+                }
             }
             rebuildHits();
             invalidate();
