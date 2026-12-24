@@ -1,1 +1,1 @@
-﻿https://github.com/Fuyoo-SC/StarBox这是项目链接，我已经下载好了StarBox.zip，并且已解压，现在需要你帮我就包内的说明帮我连接好app和游戏，遇到任何问题尝试自己修复，最后告诉我我需要做什么来完成连接，（我需要做的事越少越好）。
+﻿https://github.com/Fuyoo-SC/StarBoxV 这是 StarBoxV 独立版项目（本地已解压 StarBoxV.zip），请先读 ①-先看这里-配置说明.txt 和 ⑤-StarBoxV-环形菜单说明.txt，然后帮我启动 StarBoxV 桥接、确认 App 与游戏遥测连好。遇到任何问题尝试自己修复，最后告诉我需要做什么来完成连接（我需要做的事越少越好）。不要修改原版 StarBox 文件夹，也不要把原版更新装回来。

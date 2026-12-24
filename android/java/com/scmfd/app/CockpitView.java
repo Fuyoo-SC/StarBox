@@ -66,6 +66,14 @@ public class CockpitView extends View {
         void onLanguageChanged(String code);
         /** The user tapped a field of the game-link panel: show the soft keyboard with {@code current}. */
         void onInputRequested(String field, String current);
+        /** 17.0.4-r2: same as above, with the caret placed at {@code cursor} (tap inside existing text). */
+        default void onInputRequested(String field, String current, int cursor) { onInputRequested(field, current); }
+        /** 17.0.4-r2: open the feedback form in the browser. */
+        default void onOpenFeedback() {}
+        /** 17.0.4-r3: long-press "自定义音效" → open the system audio file picker. */
+        default void onPickCustomSound() {}
+        /** 17.0.4-r3: mobile playback source changed (0 = bridge PC, 1 = this device, -1 = off). */
+        default void onKeySoundSourceChanged(int source) {}
         /** The user pressed 连接: apply bridge host + telemetry passphrase. */
         void onLinkApply(String host, String passphrase, String token);
         /** The user tapped 检测新版本 in the language panel: check for a newer release now. */
@@ -577,6 +585,10 @@ public class CockpitView extends View {
     private static final String[] LINK_EN = {"BRIDGE HOST", "PASSPHRASE", "PAIRING CODE"};
     private String linkHost = "192.168.137.1:8787", linkPass = "", linkToken = "";
     private String inputField = null, inputText = "";
+    private int inputCursor = 0;
+    // 17.0.4-r2: eye toggles for passphrase / pairing code, portrait rotate hint, golden feedback button
+    private boolean linkEyePass = false, linkEyeToken = false, portraitMode = false;
+    private final float[] setFeedbackR = new float[4];
 
     // player mode
     private final List<String> favorites = new ArrayList<>();
@@ -674,7 +686,10 @@ public class CockpitView extends View {
     private final float[] setExitR = new float[4], setContentR = new float[4], setSupportR = new float[4], setKofiR = new float[4], setUpdateR = new float[4];
     private float setAuthorTitleY = 0f, setAuthorBodyY = 0f, setSupportY = 870f;
     private final float[][] setTabR = new float[4][4];
-    private final float[][] soundOptR = new float[5][4];
+    private final float[][] soundOptR = new float[6][4];
+    private final float[] soundSrcPcR = new float[4], soundSrcDevR = new float[4];
+    private int keySoundSource = 1; // 0 = 桥接电脑, 1 = 此设备, -1 = 关闭
+    private String customSoundName = "";
     private final float[] hapticToggleR = new float[4], sysVibR = new float[4];
     private final float[] volSliderR = new float[4], hapticSliderR = new float[4];
     private int sliderDrag = 0;             // 1 = key volume, 2 = haptic strength
@@ -693,6 +708,10 @@ public class CockpitView extends View {
     private float lastPHealthFrac = -1f;
     private long playerRecoverUntil = 0L;
     private static final long PLAYER_RECOVER_HOLD_MS = 900L;
+    /** 飞船护盾恢复告警抑制：护盾数值持续上升时暂停低盾/破盾告警，停止恢复后再恢复判定。 */
+    private float lastShieldFrac = -1f;
+    private long shieldRecoverUntil = 0L;
+    private static final long SHIELD_RECOVER_HOLD_MS = 700L;
     // ---- preview mode (link-lost screen): explore / customise the cockpit, never send input to the game
     private boolean preview = false;
     private int previewMode = MODE_SHIP;
@@ -705,6 +724,7 @@ public class CockpitView extends View {
 
     private String pressedKey = null;
     private boolean lpFired = false;
+    private long customPressAt = 0;   // 自定义音效长按进度条起点（650ms 满格）
     private float downX, downY;
     private int lastMode = -1;
     /**
@@ -1475,6 +1495,11 @@ public class CockpitView extends View {
                 // long-pressing any side / on-foot button opens the button customiser
                 lpFired = true; pressedKey = null; haptic(28);
                 setCustomiser(true, shownMode);
+            } else if ("__setcustom".equals(pressedKey)) {
+                // 17.0.4-r3：长按「自定义音效」→ 打开系统文件选择器（仅音频）
+                lpFired = true; pressedKey = null; haptic(28);
+                if (listener != null) listener.onPickCustomSound();
+                rebuildHits(); invalidate();
             }
         }
     };
@@ -1544,12 +1569,19 @@ public class CockpitView extends View {
     /** Live text from the hidden EditText while a field is being edited. */
     public void setInputText(String s) {
         inputText = s == null ? "" : s;
+        if (inputCursor > inputText.length()) inputCursor = inputText.length();
         if ("host".equals(inputField)) linkHost = inputText;
         else if ("passphrase".equals(inputField)) linkPass = inputText;
         else if ("token".equals(inputField)) linkToken = inputText;
         else if ("ai_key".equals(inputField)) aiDraftKey = inputText;
         else if ("ai_base".equals(inputField)) aiDraftBase = inputText;
         else if ("ai_model".equals(inputField)) aiDraftModel = inputText;
+        invalidate();
+    }
+
+    /** 17.0.4-r2: caret position reported by the hidden EditText (tap in the middle of existing text). */
+    public void setInputCursor(int pos) {
+        inputCursor = Math.max(0, pos);
         invalidate();
     }
 
@@ -1768,15 +1800,18 @@ public class CockpitView extends View {
     }
     public void setSettingsTab(int tab) { cancelThemeDrag(false); settingsTab = Math.max(0, Math.min(3, tab)); settingsTabAt = now(); settingsScroll = 0f; layoutSettingsContent(); rebuildHits(); invalidate(); }
     public void setKeyFeedback(int sound, boolean haptic, int level) {
-        keySound = Math.max(0, Math.min(4, sound)); keyHaptic = haptic; keyHapticLevel = Math.max(0, Math.min(100, level));
+        keySound = Math.max(0, Math.min(5, sound)); keyHaptic = haptic; keyHapticLevel = Math.max(0, Math.min(100, level));
         invalidate();
     }
     public void setKeyFeedback(int sound, boolean haptic, int level, int volume) {
-        keySound = Math.max(0, Math.min(4, sound)); keyHaptic = haptic;
+        keySound = Math.max(0, Math.min(5, sound)); keyHaptic = haptic;
         keyHapticLevel = Math.max(0, Math.min(100, level));
         keyVolume = Math.max(0, Math.min(100, volume));
         invalidate();
     }
+    /** 17.0.4-r3: set the mobile key-sound playback source / uploaded custom sound label. */
+    public void setKeySoundSource(int source) { keySoundSource = (source == 0 || source == 1 || source == -1) ? source : 1; rebuildHits(); invalidate(); }
+    public void setCustomSoundName(String name) { customSoundName = name == null ? "" : name; rebuildHits(); invalidate(); }
     /** Test / preview helper for the settings page. */
     public void openSettingsPreview(int tab) { settingsOpen = true; settingsTab = tab; settingsAt = now(); settingsTabAt = now(); layoutSettingsContent(); rebuildHits(); invalidate(); }
 
@@ -2727,6 +2762,8 @@ public class CockpitView extends View {
         float fw = ow - 72f, fh = 118f, fy0 = oy + 172f;
         for (int i = 0; i < 3; i++) set(ovFieldR[i], ox + 36f, fy0 + i * (fh + 16f), fw, fh);
         set(ovApplyR, ox + 36f, ovFieldR[2][3] + 22f, fw, 104f);
+        // 17.0.4-r2: 设置页右下角金色反馈按钮（作者署名上移，原位置放反馈）
+        set(setFeedbackR, W - M - 186f - 88f, DH - M - 22f - 46f, 176f, 46f);
 
         // ---- notification settings page
         set(setCloseR, W - M - 190f, M + 8f, 190f, 70f);
@@ -2851,10 +2888,21 @@ public class CockpitView extends View {
 
         // sound & feedback tiles
         float sx = setContentR[0] + 12f, sy = setContentR[1] + 196f;
-        for (int i = 0; i < 5; i++) {
-            float bw2 = Math.min(230f, (cw - 24f - 4 * lg) / 5f);
-            set(soundOptR[i], sx + i * (bw2 + lg), sy, bw2, 88f);
+        float gapS = 12f, cwRatio = 1.36f;
+        float bw2 = Math.min(170f, (cw - 24f - 5 * gapS) / (5f + cwRatio));
+        float cw2 = bw2 * cwRatio;
+        float bx = sx;
+        for (int i = 0; i < 6; i++) {
+            float ww = i == 5 ? cw2 : bw2;
+            set(soundOptR[i], bx, sy, ww, 88f);
+            bx += ww + gapS;
         }
+        // 音效播放源（移动全端）：位于音效选择横栏上方靠左
+        float srcY = setContentR[1] + 112f;
+        float srcW1 = 86f, srcW2 = 102f;
+        float srcX = sx + measure("音效播放源：", 17f, true, false) + 12f;
+        set(soundSrcPcR, srcX, srcY, srcW1, 38f);
+        set(soundSrcDevR, srcX + srcW1 + 10f, srcY, srcW2, 38f);
         set(hapticToggleR, sx, sy + 120f, 260f, 80f);
         set(sysVibR, sx + 300f, sy + 120f, 360f, 80f);
         float sw = Math.min(760f, cw - 24f);
@@ -4907,6 +4955,10 @@ public class CockpitView extends View {
                 float[] r = ovFieldR[i];
                 hits.add(new Hit("field:" + LINK_FIELDS[i], r[0], r[1], r[2], r[3]));
             }
+            // 眼睛按钮排在输入框之后：findHit 反向遍历，优先命中眼睛而不是整行输入框
+            float[] er1 = linkEyeRect(1), er2 = linkEyeRect(2);
+            hits.add(new Hit("eye:passphrase", er1[0], er1[1], er1[2], er1[3]));
+            hits.add(new Hit("eye:token", er2[0], er2[1], er2[2], er2[3]));
             hits.add(new Hit(K_APPLY, ovApplyR[0], ovApplyR[1], ovApplyR[2], ovApplyR[3]));
             return;
         }
@@ -4925,7 +4977,9 @@ public class CockpitView extends View {
                 }
                 hits.add(new Hit(K_THEME_FOLLOW, themeFollowR[0], themeFollowR[1], themeFollowR[2], themeFollowR[3]));
             } else if (settingsTab == 2) {
-                for (int i = 0; i < 5; i++) hits.add(new Hit("__setsnd:" + i, soundOptR[i][0], soundOptR[i][1], soundOptR[i][2], soundOptR[i][3]));
+                for (int i = 0; i < 6; i++) hits.add(new Hit(i == 5 ? "__setcustom" : "__setsnd:" + i, soundOptR[i][0], soundOptR[i][1], soundOptR[i][2], soundOptR[i][3]));
+                hits.add(new Hit("__sound_src:pc", soundSrcPcR[0], soundSrcPcR[1], soundSrcPcR[2], soundSrcPcR[3]));
+                hits.add(new Hit("__sound_src:device", soundSrcDevR[0], soundSrcDevR[1], soundSrcDevR[2], soundSrcDevR[3]));
                 hits.add(new Hit("__sethap", hapticToggleR[0], hapticToggleR[1], hapticToggleR[2], hapticToggleR[3]));
                 
                 hits.add(new Hit("__setsysvib", sysVibR[0], sysVibR[1], sysVibR[2], sysVibR[3]));
@@ -4935,6 +4989,7 @@ public class CockpitView extends View {
                 hits.add(new Hit("__setsupport", setSupportR[0], setSupportR[1] + dy, setSupportR[2], setSupportR[3] + dy));
                 hits.add(new Hit("__setkofi", setKofiR[0], setKofiR[1] + dy, setKofiR[2], setKofiR[3] + dy));
             }
+            hits.add(new Hit("__setfeedback", setFeedbackR[0], setFeedbackR[1], setFeedbackR[2], setFeedbackR[3]));
             return;
         }
         if (langOpen) {
@@ -4975,9 +5030,8 @@ public class CockpitView extends View {
 
         int mode = shownMode;
         if (mode == MODE_WAIT) {
-            // link-lost screen offers 预览模式; 等待中 (live, not in a seat) does not
-            boolean liveNow = snap != null && "live".equals(snap.bridgeStatus);
-            if (!liveNow && !preview) {
+            // 等待中与断线页均提供 预览模式 入口
+            if (!preview) {
                 hits.add(new Hit(K_PREVIEW, previewBtnR[0], previewBtnR[1], previewBtnR[2], previewBtnR[3]));
             }
             // 17.0.0 final: the WAITING / DISCONNECTED centre radar is also a voice-ring trigger,
@@ -5075,6 +5129,7 @@ public class CockpitView extends View {
         scale = Math.max(0.05f, s);
         W = Math.max(900f, wv);
         DH = Math.max(BASE_H, h / scale);
+        portraitMode = h > w;          // 17.0.4-r2: mobile-only rotate hint when held upright
         bgShaderW = -1f;
         layout();
     }
@@ -5330,10 +5385,12 @@ public class CockpitView extends View {
         // entry animation has fully revealed the cockpit, and fades in/out quickly (170 ms)
         if (preview) {
             lastPHealthFrac = -1f; playerRecoverUntil = 0L;
+            lastShieldFrac = -1f; shieldRecoverUntil = 0L;
         } else if (mode == MODE_PLAYER) {
             trackPlayerRecovery(s, t);
         } else {
             lastPHealthFrac = -1f; playerRecoverUntil = 0L;
+            trackShieldRecovery(s, t);
         }
         int alert = ALERT_NONE;
         if (intro >= SPLASH_MS + REVEAL_MS && !preview) {
@@ -5526,6 +5583,7 @@ public class CockpitView extends View {
         if (boardAt > 0L) drawBoarding(canvas, t);
         // essential notices / failures stay on the very top layer
         drawStarFail(canvas, t, notifR[0], notifR[3], notifR[2]);
+        if (portraitMode) drawPortraitHint(canvas, t);
         canvas.restore();
         postInvalidateOnAnimation();
     }
@@ -5761,6 +5819,19 @@ public class CockpitView extends View {
         return lvl == ALERT_GREEN ? 2 : lvl;
     }
 
+    private void trackShieldRecovery(Snapshot s, long t) {
+        if (s == null || !s.hasShield) { lastShieldFrac = -1f; shieldRecoverUntil = 0L; return; }
+        float cur = clamp01(s.shieldLevel);
+        if (s.shieldFaces != null && s.shieldFaces.length > 0) {
+            float sum = 0f;
+            for (float v : s.shieldFaces) sum += clamp01(v);
+            cur = clamp01(sum / s.shieldFaces.length);
+        }
+        if (lastShieldFrac >= 0f && cur > lastShieldFrac + 0.0005f) shieldRecoverUntil = t + SHIELD_RECOVER_HOLD_MS;
+        else if (lastShieldFrac >= 0f && cur < lastShieldFrac - 0.002f) shieldRecoverUntil = 0L;
+        lastShieldFrac = cur;
+    }
+
     /** Alert level of the current ship telemetry (ship mode only; preview never alerts). */
     private int shipAlertLevel(Snapshot s) {
         if (s == null || !s.hasVehicle || !s.powerOn()) return ALERT_NONE;
@@ -5777,7 +5848,8 @@ public class CockpitView extends View {
             // combat (SCM / stealth): hull at or below 50 % is always red — it outranks the shield,
             // even when the shield is still intact; otherwise broken shield = orange, ≤30 % = yellow
             if (s.hasHealth && s.health <= 0.50f) lvl = Math.max(lvl, ALERT_RED);
-            if (s.hasShield) {
+            // 护盾正在恢复时不再持续低盾/破盾告警
+            if (s.hasShield && now() >= shieldRecoverUntil) {
                 if (s.shieldBroken() || s.shieldLevel <= 0.001f) lvl = Math.max(lvl, ALERT_ORANGE);
                 else if (s.shieldLevel <= 0.30f) lvl = Math.max(lvl, ALERT_YELLOW);
             }
@@ -6564,11 +6636,14 @@ public class CockpitView extends View {
         textCShrink(c, why, W / 2f, infoY + 40f, 26f, 16f, C.al(C.CREAM, 238), Paint.Align.CENTER, true, W * 0.8f);
         textMShrink(c, "点击中心雷达呼出语音播报 · 右上角「游戏连接」可填写桥接地址与遥测口令", W / 2f, infoY + 66f, 13.5f, 9.5f,
                 C.al(C.DIM, 232), Paint.Align.CENTER, false, W * 0.86f);
-        if (!live) drawPreviewBtn(c, t);          // link lost: explore / customise without a game link
+        drawPreviewBtn(c, t);          // 断开页与等待页均提供预览模式入口
         if (live) {
-            // 等待中 keeps its audio-spectrum waveform under the radar
+            // 等待中 audio-spectrum 波形放在预览按钮下方，空间不足时自动让位，避免与按钮重叠
             float sy = Math.min(DH - M - 44f, logoCy + logoSize * 0.5f + 122f);
-            drawSpectrum(c, W / 2f, sy, Math.min(W * 0.62f, 920f), t);
+            float pvBottom = previewBtnR[1] + previewBtnR[3];
+            if (sy - 66f < pvBottom + 8f) sy = pvBottom + 76f;
+            if (sy - 66f >= pvBottom + 8f && sy + 24f <= DH - 2f)
+                drawSpectrum(c, W / 2f, sy, Math.min(W * 0.62f, 920f), t);
         }
     }
 
@@ -6850,6 +6925,7 @@ public class CockpitView extends View {
         } else if (settingsTab == 1) {
             textC(c, "配色", cx + 12f, cy + 34f, 27f, C.CREAM, Paint.Align.LEFT, true);
             textM(c, "点击船厂固定使用其配色 · 下方可恢复跟随飞船", cx + 96f, cy + 32f, 12.5f, C.al(C.DIM, 228), Paint.Align.LEFT, false);
+            textM(c, "点按为载具模式配色", cx + 12f, cy + 58f, 12.5f, C.al(C.DIM, 228), Paint.Align.LEFT, false);
             for (int i = 0; i < themeBtnR.size(); i++) {
                 float[] q = themeBtnR.get(i);
                 String key = themeBtnKey.get(i);
@@ -6884,17 +6960,46 @@ public class CockpitView extends View {
             textC(c, "声音与反馈", cx + 12f, cy + 34f, 27f, C.CREAM, Paint.Align.LEFT, true);
             textM(c, "按键音效与震动 · 触感反馈", cx + 164f, cy + 32f, 12.5f, C.al(C.DIM, 228), Paint.Align.LEFT, false);
             textC(c, "按键音效", cx + 12f, cy + 90f, 17f, C.al(C.MINT, 235), Paint.Align.LEFT, true);
-            String[] sndCn = {"关闭音效", "清脆", "气泡", "机械", "和弦"};
-            String[] sndEn = {"SILENT", "CLICK", "POP", "TICK", "CHIME"};
-            for (int i = 0; i < 5; i++) {
+            // 17.0.4-r3：音效播放源（移动全端）——位于音效选择横栏上方靠左
+            textC(c, "音效播放源：", cx + 12f, soundSrcPcR[1] + 25f, 17f, C.al(C.MINT, 235), Paint.Align.LEFT, true);
+            float[][] srcRs = {soundSrcPcR, soundSrcDevR};
+            String[] srcIds = {"__sound_src:pc", "__sound_src:device"};
+            String[] srcCn = {"电脑", "此设备"};
+            int[] srcVal = {0, 1};
+            for (int si = 0; si < 2; si++) {
+                float[] sr = srcRs[si];
+                boolean on = keySoundSource == srcVal[si], pr = srcIds[si].equals(pressedKey);
+                bevel(c, sr[0], sr[1], sr[2], sr[3], 10f, on ? C.al(C.MINT, 64) : (pr ? C.al(C.PANEL2, 255) : C.al(C.PANEL, 228)),
+                        on ? C.lighten(C.MINT, 0.25f) : C.al(C.LINE2, 205), on ? 2.0f : 1.2f);
+                textC(c, srcCn[si], (sr[0] + sr[2]) / 2f, sr[1] + 25f, 17f, on ? C.CREAM : C.al(C.CREAM, 225), Paint.Align.CENTER, true);
+                if (on) dot(c, sr[2] - 9f, sr[1] + 9f, 3.2f, C.al(C.MINT, 245));
+            }
+            String[] sndCn = {"关闭音效", "清脆", "气泡", "机械", "和弦", "自定义音效"};
+            String[] sndEn = {"SILENT", "CLICK", "POP", "TICK", "CHIME", "CUSTOM"};
+            for (int i = 0; i < 6; i++) {
                 float[] q = soundOptR[i];
-                boolean on = keySound == i, pr = ("__setsnd:" + i).equals(pressedKey);
+                boolean on = keySound == i, pr = (i == 5 ? "__setcustom" : "__setsnd:" + i).equals(pressedKey);
                 int acc = i == 0 ? C.RED : C.MINT;
+                boolean customHolding = i == 5 && pr;
+                float customProg = customHolding ? clamp01((now() - customPressAt) / 650f) : 0f;
                 bevel(c, q[0], q[1], q[2], q[3], 14f, on ? C.al(acc, 64) : (pr ? C.al(C.PANEL2, 255) : C.al(C.PANEL, 228)),
                         on ? C.lighten(acc, 0.25f) : C.al(C.LINE2, 205), on ? 2.4f : 1.4f);
-                textC(c, sndCn[i], (q[0] + q[2]) / 2f, q[1] + 40f, 22f, on ? C.CREAM : C.al(C.CREAM, 225), Paint.Align.CENTER, true);
+                textCShrink(c, i == 5 ? "自定义音效" : sndCn[i], (q[0] + q[2]) / 2f, q[1] + 40f, i == 5 ? 20f : 22f, 14f,
+                        on ? C.CREAM : C.al(C.CREAM, 225), Paint.Align.CENTER, true, (q[2] - q[0]) - 20f);
                 textM(c, sndEn[i], (q[0] + q[2]) / 2f, q[3] - 15f, 11f, C.al(C.DIM, 215), Paint.Align.CENTER, false);
                 if (on) dot(c, q[2] - 15f, q[1] + 15f, 4.5f, C.al(acc, 245));
+                if (customHolding) {
+                    // 长按进度条：按住时在按钮底部填充，满格后提示松手选择音频
+                    float bx = q[0] + 14f, by = q[3] - 11f, bwid = (q[2] - q[0]) - 28f;
+                    rr(c, bx, by, bx + bwid, by + 4f, 2f, C.al(C.PANEL2, 235));
+                    if (customProg > 0f) rr(c, bx, by, bx + Math.max(2f, bwid * customProg), by + 4f, 2f, C.al(C.lighten(C.MINT, 0.35f), 250));
+                }
+                if (i == 5) {
+                    String customHint = customHolding && customProg >= 1f ? "松开选择音频文件"
+                            : (customSoundName.isEmpty() ? "长按设置，点按播放" : "长按更换 · " + customSoundName);
+                    textCShrink(c, customHint, (q[0] + q[2]) / 2f, q[3] + 17f, 12f, 9.5f,
+                            C.al(customHolding ? C.lighten(C.MINT, 0.3f) : C.DIM, 225), Paint.Align.CENTER, false, (q[2] - q[0]) + 34f);
+                }
             }
 
             // vibration master switch + system settings shortcut
@@ -6967,9 +7072,30 @@ public class CockpitView extends View {
         }
         c.restore();
         if (lay) c.restore();
-        // 右下角常驻作者署名（所有栏目均显示，仅文字无底框）
-        textC(c, "作者: FUYOO", W - M - 22f, DH - M - 18f, 21f,
-                C.al(C.lighten(C.mix(C.MINT, C.CREAM, 0.45f), 0.20f), 250), Paint.Align.RIGHT, true);
+        // 17.0.4-r2：作者署名整体上移；原位置放金色「反馈」按钮（与 Web 端同位置、同尺寸、同配色）
+        float[] fb = setFeedbackR;
+        textC(c, "作者: FUYOO", fb[2], fb[1] - 24f, 20f,
+                C.al(C.lighten(C.mix(C.MINT, C.CREAM, 0.5f), 0.28f), 255), Paint.Align.RIGHT, true);
+        boolean fpr = "__setfeedback".equals(pressedKey);
+        int g1 = C.mix(0xFFF6C95A, C.PANEL, fpr ? 0.32f : 0.16f);
+        int g2 = C.mix(0xFFC46A1E, C.PANEL, fpr ? 0.38f : 0.22f);
+        bevel(c, fb[0], fb[1], fb[2], fb[3], 11f, C.al(g1, 246), C.al(0xFFFFE08A, 246), fpr ? 2.2f : 1.6f);
+        float dxS = fpr ? 1.5f : 0f;   // slight press travel, same feel as the other stateless keys
+        float dyS = fpr ? 1.5f : 0f;
+        bevel(c, fb[0] + 2f + dxS, fb[1] + 2f + dyS, fb[2] - 2f + dxS, fb[3] - 2f + dyS, 9f, 0, C.al(g2, 120), 1.1f);
+        int inkC = 0xFF3A2404;
+        float ix = fb[0] + 26f + dxS, iy = (fb[1] + fb[3]) / 2f + dyS;
+        Path bp = new Path();
+        bp.moveTo(ix - 8f, iy - 7f); bp.lineTo(ix + 8f, iy - 7f); bp.lineTo(ix + 8f, iy + 4f);
+        bp.lineTo(ix - 1f, iy + 4f); bp.lineTo(ix - 6f, iy + 8f); bp.lineTo(ix - 6f, iy + 4f);
+        bp.lineTo(ix - 8f, iy + 4f); bp.close();
+        tp.reset(); tp.setAntiAlias(true); tp.setStyle(Paint.Style.STROKE); tp.setStrokeWidth(2f);
+        tp.setColor(C.al(inkC, 235)); tp.setStrokeJoin(Paint.Join.ROUND);
+        c.drawPath(bp, tp);
+        tp.setStyle(Paint.Style.FILL); tp.setColor(C.al(inkC, 230));
+        for (int dxi = -1; dxi <= 1; dxi++) c.drawCircle(ix + dxi * 3f, iy - 1.5f, 1.1f, tp);
+        textC(c, Lang.t("反馈"), fb[0] + (fb[2] - fb[0]) / 2f + 16f + dxS, fb[1] + 30f + dyS, 21f,
+                C.al(inkC, 245), Paint.Align.CENTER, true);
         drawThemeGhost(c, t);
     }
 
@@ -8297,6 +8423,85 @@ public class CockpitView extends View {
     }
 
     // ---- game link panel: type the telemetry passphrase (and bridge address) straight into the slot
+    /** 17.0.4-r2: 输入框右侧小眼睛的命中区域（与 Web 端 .link-eye 同位置同尺寸）。 */
+    private float[] linkEyeRect(int i) {
+        float[] fr = ovFieldR[Math.max(0, Math.min(i, ovFieldR.length - 1))];
+        return new float[]{fr[2] - 88f, fr[1] + 46f, fr[2] - 12f, fr[1] + 112f};
+    }
+
+    /** 小眼睛图标：睁眼（显示内容）为完整眼圈+瞳孔，闭眼（隐藏内容）加斜杠，配色沿用面板浅色/薄荷。 */
+    private void drawLinkEye(Canvas c, float[] er, boolean open, String key) {
+        float cx = (er[0] + er[2]) / 2f, cy = (er[1] + er[3]) / 2f;
+        boolean pr = key.equals(pressedKey);
+        int col = pr ? C.lighten(C.MINT, 0.25f) : (open ? C.al(C.MINT, 245) : C.al(C.DIM, 235));
+        if (pr) rr(c, er[0] + 2f, er[1] + 2f, er[2] - 2f, er[3] - 2f, 12f, C.al(C.MINT, 32));
+        tp.reset(); tp.setAntiAlias(true); tp.setStyle(Paint.Style.STROKE); tp.setStrokeWidth(2.4f); tp.setColor(col);
+        Path p = new Path();
+        p.moveTo(cx - 15f, cy);
+        p.quadTo(cx, cy - 12f, cx + 15f, cy);
+        p.quadTo(cx, cy + 12f, cx - 15f, cy);
+        p.close();
+        c.drawPath(p, tp);
+        tp.setStyle(Paint.Style.FILL);
+        c.drawCircle(cx, cy, open ? 4.6f : 2.2f, tp);
+        if (!open) {
+            line(c, cx - 13f, cy + 13f, cx + 13f, cy - 13f, col, 2.6f);
+        }
+        tp.setStyle(Paint.Style.FILL);
+    }
+
+    /** 17.0.4-r2: 点击已输入文本的中间位置时，按点击 x 坐标换算光标字符下标（而不是固定末尾）。 */
+    private int linkCursorAt(String f, float touchX) {
+        int i = "host".equals(f) ? 0 : "passphrase".equals(f) ? 1 : 2;
+        float[] fr = ovFieldR[i];
+        String val = i == 0 ? linkHost : i == 1 ? linkPass : linkToken;
+        if (val == null) val = "";
+        if (val.isEmpty()) return 0;
+        String draw = Lang.t(val);
+        float fMax = fr[2] - fr[0] - (i >= 1 ? 92f : 46f);
+        float fsz = squeeze(draw, fitSize(draw, 26f, 16f, true, true, fMax), true, true, fMax);
+        float rel = touchX - (fr[0] + 22f);
+        if (rel <= 0f) return 0;
+        float prev = 0f;
+        for (int k = 1; k <= draw.length(); k++) {
+            float w = measureRaw(draw.substring(0, k), fsz, true, true);
+            if (w >= rel) return (w - rel <= rel - prev) ? k : k - 1;
+            prev = w;
+        }
+        return draw.length();
+    }
+
+    /** 17.0.4-r2: 移动端竖持时全屏提示「请横屏使用」（仅 Android 原生；桌面 exe 不检测横竖屏）。 */
+    private void drawPortraitHint(Canvas c, long t) {
+        rr(c, 0f, 0f, W, DH, 0f, C.al(C.BG, 245));
+        float pw = Math.min(W - 140f, 720f), ph = 340f;
+        float l = (W - pw) / 2f, tp0 = (DH - ph) / 2f, r = l + pw, b = tp0 + ph;
+        float pulse = 0.5f + 0.5f * (float) Math.sin(t / 700.0);
+        bevel(c, l - 4f, tp0 - 4f, r + 4f, b + 4f, 22f, 0, C.al(C.MINT, 30 + (int) (35 * pulse)), 6f);
+        bevel(c, l, tp0, r, b, 20f, C.al(C.PANEL, 250), C.al(C.LINE2, 235), 2f);
+        brackets(c, l + 14f, tp0 + 14f, r - 14f, b - 14f, 22f, C.al(C.MINT, 170), 1.6f);
+        line(c, l + 30f, tp0 + 1.2f, l + 96f, tp0 + 1.2f, C.al(C.MINT, 230), 3f);
+        // 旋转中的手机图标：竖框 → 箭头弧 + 横框
+        float icx = (l + r) / 2f, icy = tp0 + 116f;
+        float wob = (float) Math.sin(t / 900.0) * 4f;
+        c.save();
+        c.rotate(wob, icx, icy);
+        bevel(c, icx - 84f, icy - 44f, icx - 24f, icy + 44f, 9f, C.al(C.PANEL2, 240), C.al(C.MINT, 235), 2.4f);
+        line(c, icx - 68f, icy - 32f, icx - 40f, icy - 32f, C.al(C.DIM, 220), 2f);
+        line(c, icx - 62f, icy + 33f, icx - 46f, icy + 33f, C.al(C.MINT, 220), 2.4f);
+        bevel(c, icx + 20f, icy - 22f, icx + 90f, icy + 22f, 8f, C.al(C.PANEL2, 240), C.al(C.MINT, 235), 2.4f);
+        line(c, icx + 46f, icy + 14f, icx + 64f, icy + 14f, C.al(C.MINT, 220), 2.2f);
+        c.restore();
+        // 旋转弧箭头
+        Paint ap = tp;
+        ap.reset(); ap.setAntiAlias(true); ap.setStyle(Paint.Style.STROKE); ap.setColor(C.al(C.MINT, 230)); ap.setStrokeWidth(3.2f);
+        c.drawArc(icx - 26f, icy - 40f, icx + 26f, icy + 40f, -70f, 140f, false, ap);
+        ap.setStyle(Paint.Style.FILL);
+        textC(c, Lang.t("请横屏使用"), icx, tp0 + 216f, 44f, C.CREAM, Paint.Align.CENTER, true);
+        textM(c, "PLEASE ROTATE TO LANDSCAPE", icx, tp0 + 258f, 16f, C.al(C.DIM, 225), Paint.Align.CENTER, false);
+        textC(c, Lang.t("旋转手机至横屏即可继续使用星盒"), icx, tp0 + 300f, 18f, C.al(C.DIM, 230), Paint.Align.CENTER, false);
+    }
+
     private void drawLinkPanel(Canvas c, Snapshot s, long t) {
         rr(c, 0f, 0f, W, DH, 0f, C.al(C.BG, 208));
         float l = ovR[0], tp = ovR[1], r = ovR[2], b = ovR[3];
@@ -8333,11 +8538,12 @@ public class CockpitView extends View {
                     p ? C.lighten(C.MINT, 0.2f) : C.al(C.LINE2, 230), p ? 2.8f : 1.8f);
             line(c, fr[0] + 18f, fr[1] + 1.2f, fr[0] + 56f, fr[1] + 1.2f, C.al(C.MINT, 215), 2.6f);
             textC(c, LINK_CN[i], fr[0] + 22f, fr[1] + 50f, 26f, C.CREAM, Paint.Align.LEFT, true);
-            textM(c, LINK_EN[i], fr[2] - 22f, fr[1] + 48f, 12f, C.al(C.DIM, 205), Paint.Align.RIGHT, false);
+            textM(c, LINK_EN[i], (i >= 1 ? fr[2] - 92f : fr[2] - 22f), fr[1] + 48f, 12f, C.al(C.DIM, 205), Paint.Align.RIGHT, false);
 
             String val = editing ? inputText : (i == 0 ? linkHost : i == 1 ? linkPass : linkToken);
             if (val == null) val = "";
-            boolean secret = i >= 1 && !editing;
+            boolean eyeOn = i == 1 ? linkEyePass : linkEyeToken;
+            boolean secret = i >= 1 && !editing && !eyeOn;
             String shown = val;
             if (secret) {
                 StringBuilder sb = new StringBuilder();
@@ -8348,13 +8554,16 @@ public class CockpitView extends View {
                         : i == 1 ? "点击输入口令（留空 = 本机配置）" : "点击输入配对码";
             }
             boolean placeholder = shown.startsWith("点击输入");
-            float fMax = fr[2] - fr[0] - 46f;
+            float fMax = fr[2] - fr[0] - (i >= 1 ? 92f : 46f);
             String draw = Lang.t(shown);
             float fsz = squeeze(draw, fitSize(draw, 26f, 16f, true, true, fMax), true, true, fMax);
             textC(c, draw, fr[0] + 22f, fr[1] + 94f, fsz,
                     placeholder ? C.al(C.DIM, 235) : C.al(C.MINT, 245), Paint.Align.LEFT, true);
+            // 17.0.4-r2: 遥测口令 / 配对码右侧的小眼睛（显示或隐藏输入内容）
+            if (i >= 1) drawLinkEye(c, linkEyeRect(i), eyeOn || editing, "eye:" + LINK_FIELDS[i]);
             if (editing && ((t / 500) % 2 == 0)) {
-                float cx = fr[0] + 22f + measureRaw(draw, fsz, true, true) + 5f;
+                int cur = Math.max(0, Math.min(inputCursor, inputText.length()));
+                float cx = fr[0] + 22f + measureRaw(inputText.substring(0, cur), fsz, true, true) + 3f;
                 line(c, cx, fr[1] + 68f, cx, fr[1] + 100f, C.CREAM, 3f);
             }
         }
@@ -9826,6 +10035,7 @@ public class CockpitView extends View {
         switch (ev.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
                 settingsDownY = py; settingsScroll0 = settingsScroll; settingsScrolled = false;
+                lpFired = false;
                 if (settingsTab == 2) {
                     if (inRect(volSliderR, px, py)) { sliderDrag = 1; pressedKey = null; setSliderFromX(1, px); invalidate(); return true; }
                     if (inRect(hapticSliderR, px, py)) { sliderDrag = 2; pressedKey = null; setSliderFromX(2, px); invalidate(); return true; }
@@ -9841,6 +10051,7 @@ public class CockpitView extends View {
                 }
                 cancelThemeDrag(false);
                 pressedKey = h == null ? null : h.key;
+                if ("__setcustom".equals(pressedKey)) { customPressAt = now(); handler.postDelayed(longPress, 650); }
                 invalidate(); return true;
             case MotionEvent.ACTION_MOVE: {
                 if (sliderDrag > 0) { setSliderFromX(sliderDrag, px); invalidate(); return true; }
@@ -9892,11 +10103,13 @@ public class CockpitView extends View {
                     }
                     invalidate(); return true;
                 }
-                String k = pressedKey; pressedKey = null;
-                if (!settingsScrolled && k != null) fire(k);
+                String k = pressedKey; pressedKey = null; customPressAt = 0;
+                handler.removeCallbacks(longPress);
+                if (!settingsScrolled && !lpFired && k != null) fire(k);
                 invalidate(); return true;
             }
             case MotionEvent.ACTION_CANCEL:
+                handler.removeCallbacks(longPress); customPressAt = 0;
                 if (sliderDrag > 0) {
                     int sw = sliderDrag; sliderDrag = 0;
                     if (listener != null) listener.onKeyFeedback(sw == 1 ? keySound : -1, keyHaptic, keyHapticLevel, keyVolume);
@@ -9908,6 +10121,10 @@ public class CockpitView extends View {
 
     @Override
     public boolean onTouchEvent(MotionEvent ev) {
+        if (portraitMode) {            // 17.0.4-r2: 竖持提示层拦截全部触摸，横屏后恢复
+            if (ev.getActionMasked() == MotionEvent.ACTION_DOWN) { pressedKey = null; invalidate(); }
+            return true;
+        }
         // StarBoxVM: boarding title card — taps are swallowed while it runs; it can no longer be
         // skipped with a click (17.0.0 final) and never reach a button underneath.
         if (boardActive(now())) {
@@ -10076,6 +10293,25 @@ public class CockpitView extends View {
             saveFeedback();
             return;
         }
+        if ("__setcustom".equals(k)) {
+            // 点按：设置并播放已上传的自定义音效；尚未上传时先打开文件选择器
+            haptic(12);
+            if (customSoundName == null || customSoundName.isEmpty()) {
+                if (listener != null) listener.onPickCustomSound();
+                return;
+            }
+            keySound = 5;
+            saveFeedback();
+            return;
+        }
+        if (k != null && k.startsWith("__sound_src:")) {
+            haptic(12);
+            int want = k.endsWith(":pc") ? 0 : 1;
+            keySoundSource = (keySoundSource == want) ? -1 : want;   // 再按一次取消激活
+            rebuildHits(); invalidate();
+            if (listener != null) listener.onKeySoundSourceChanged(keySoundSource);
+            return;
+        }
         if ("__sethap".equals(k)) {
             keyHaptic = !keyHaptic; rebuildHits(); invalidate();
             if (listener != null) listener.onKeyFeedback(-1, keyHaptic, keyHapticLevel, keyVolume);
@@ -10090,7 +10326,9 @@ public class CockpitView extends View {
         if ("__setsysvib".equals(k)) { haptic(12); if (listener != null) listener.onOpenSystemHaptics(); return; }
         if ("__setsupport".equals(k)) { haptic(12); if (listener != null) listener.onOpenSupport(); return; }
         if ("__setkofi".equals(k)) { haptic(12); if (listener != null) listener.onOpenKofi(); return; }
-        if (listener != null && k != null && !k.startsWith("__set")) listener.onKeySound(keySound, keyVolume);
+        if ("__setfeedback".equals(k)) { haptic(12); if (listener != null) listener.onOpenFeedback(); return; }
+        if (listener != null && k != null && !k.startsWith("__set") && !k.startsWith("__sound_src:")) listener.onKeySound(keySound, keyVolume);
+        if (k == null) return;
         if (K_RING_CENTER.equals(k)) { haptic(14); toggleRing(); return; }
         if (k != null && k.startsWith("__ring:")) { fireRing(k); return; }
         if (ringOpen && !ringKeep && !aiOpen) { closeRing(true); rebuildHits(); }
@@ -10189,12 +10427,21 @@ public class CockpitView extends View {
             setOverlay(false);
             return;
         }
+        if (k.startsWith("eye:")) {
+            // 17.0.4-r2: 小眼睛只切换明文/密文显示，不进入编辑、不弹键盘
+            haptic(10);
+            if ("eye:passphrase".equals(k)) linkEyePass = !linkEyePass; else linkEyeToken = !linkEyeToken;
+            invalidate();
+            return;
+        }
         if (k.startsWith("field:")) {
             haptic(12);
             String f = k.substring(6);
             inputField = f;
             inputText = "host".equals(f) ? linkHost : "passphrase".equals(f) ? linkPass : linkToken;
-            if (listener != null) listener.onInputRequested(f, inputText);
+            int cur = linkCursorAt(f, downX);
+            inputCursor = Math.max(0, Math.min(cur, inputText.length()));
+            if (listener != null) listener.onInputRequested(f, inputText, inputCursor);
             invalidate();
             return;
         }

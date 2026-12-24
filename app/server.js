@@ -28,6 +28,21 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
+const net = require('net');
+// 星盒桥接程序（StarBoxBridge.exe）内置的按键音效播放管道：移动端选择「电脑」作为音效播放源时，把按键音发给桥接由电脑声卡即时播放
+let _soundSock = null;
+function sendKeySoundToBridge(msg) {
+  try {
+    const pipe = '\\\\.\\pipe\\StarBoxBridgeKeySound';
+    const line = JSON.stringify(msg) + '\n';
+    if (_soundSock && !_soundSock.destroyed && _soundSock.writable) { _soundSock.write(line); return; }
+    const s = net.connect(pipe);
+    s.on('connect', () => { try { s.write(line); } catch (_) {} });
+    s.on('error', () => { try { s.destroy(); } catch (_) {} });
+    s.on('close', () => { if (_soundSock === s) _soundSock = null; });
+    _soundSock = s;
+  } catch (_) {}
+}
 const grpc = require('@grpc/grpc-js');
 const protoLoader = require('@grpc/proto-loader');
 const { VoiceManager } = require('./voice-manager');
@@ -566,6 +581,9 @@ const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'X-MFD-Token, Content-Type',
   'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+  // 17.0.4: allow the Windows exe (https://starbox.local) to reach this bridge over LAN HTTP
+  'Access-Control-Allow-Private-Network': 'true',
+  'Access-Control-Max-Age': '600',
 };
 function sendJson(res, obj, code = 200) {
   const body = JSON.stringify(obj);
@@ -739,12 +757,40 @@ const server = http.createServer((req, res) => {
     if (state.frame) {
       res.write('event: frame\ndata: ' + JSON.stringify({ now: Date.now(), status: publicStatus(), frame: state.frame }) + '\n\n');
     }
-    const hb = setInterval(() => { try { res.write(': hb\n\n'); } catch (_) {} }, 15000);
+    // 2 秒状态心跳：让网页/桌面端及时发现桥接已关闭，也避免被 WebView2 的静默 SSE 断线拖住
+    const hb = setInterval(() => {
+      try { res.write('event: status\ndata: ' + JSON.stringify({ now: Date.now(), status: publicStatus() }) + '\n\n'); } catch (_) {}
+    }, 2000);
     req.on('close', () => { clearInterval(hb); sseClients.delete(res); });
     return;
   }
 
   if (p === '/api/status') { sendJson(res, authed ? publicStatus() : discoveryStatus()); return; }
+
+  // lightweight authenticated probe used by the desktop exe connection page
+  if (p === '/api/ping') {
+    sendJson(res, { ok: true, mfd: 'starbox', version: VERSION, auth: true, passphraseSource: passphraseSource() });
+    return;
+  }
+
+  // 按键音效（桥接电脑播放）：{kind:1..4预置 / 5自定义, volume:0..100, data?:base64, name?:文件扩展名}
+  if (p === '/api/key-sound' && req.method === 'POST') {
+    readJsonBody(req, res, 16 * 1024 * 1024, (j) => {
+      const kind = Math.max(0, Math.min(5, parseInt(j.kind, 10) || 0));
+      const volume = Math.max(0, Math.min(100, parseInt(j.volume, 10) || 0));
+      if (kind <= 0 || volume <= 0) { sendJson(res, { ok: true, skipped: true }); return; }
+      const msg = { kind, volume };
+      if (kind === 5 && typeof j.data === 'string' && j.data.length > 0) {
+        msg.data = j.data;
+        const nm = String(j.name || 'custom');
+        const ext = (nm.match(/\.([A-Za-z0-9]{1,8})$/g) || [])[0] || '';
+        msg.ext = ext;
+      }
+      sendKeySoundToBridge(msg);
+      sendJson(res, { ok: true });
+    });
+    return;
+  }
 
   if (p === '/api/update') {
     fetchLatestRelease((data) => {
@@ -961,6 +1007,16 @@ const server = http.createServer((req, res) => {
         if (err) { sendJson(res, { ok: false, error: String(err.details || err.message), action: actionName }, 200); return; }
         sendJson(res, { ok: r.status === 'TRIGGER_GAME_ACTION_STATUS_OK', action: actionName, status: r.status, message: r.message });
       });
+    });
+    return;
+  }
+
+  // 浏览器会绕过页面里的 <link rel="icon"> 直接请求根路径 /favicon.ico：明确返回星盒星标并禁用缓存
+  if (p === '/favicon.ico') {
+    fs.readFile(path.join(PUBLIC_DIR, 'icons', 'favicon.ico'), (err, buf) => {
+      if (err) { res.writeHead(404); res.end('not found'); return; }
+      res.writeHead(200, { 'Content-Type': 'image/x-icon', 'Cache-Control': 'no-cache, no-store, must-revalidate', 'Access-Control-Allow-Origin': '*' });
+      res.end(buf);
     });
     return;
   }

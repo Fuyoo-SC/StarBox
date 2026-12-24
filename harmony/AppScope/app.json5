@@ -2,8 +2,8 @@
   "app": {
     "bundleName": "com.scmfd.starbox",
     "vendor": "Fuyoo",
-    "versionCode": 170003,
-    "versionName": "17.0.3",
+    "versionCode": 170005,
+    "versionName": "17.0.5",
     "icon": "$media:app_icon",
     "label": "$string:app_name"
   }

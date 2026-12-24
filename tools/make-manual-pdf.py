@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""星盒 StarBox 17.0.3 正式版 使用说明书（图文完整功能与按键操作版）"""
+"""星盒 StarBox 17.0.5 正式版 使用说明书（图文完整功能与按键操作版）"""
 import os
 from PIL import Image as PILImage
 from reportlab.lib.pagesizes import A4
@@ -32,13 +32,13 @@ def page_bg(c, doc):
     if doc.page == 1:
         c.setFillColor(HexColor('#0B1B33')); c.rect(0, 0, A4[0], A4[1], stroke=0, fill=1)
         c.setFillColor(HexColor('#12345A')); c.rect(0, A4[1]-10*mm, A4[0], 10*mm, stroke=0, fill=1)
-        c.setFillColor(HexColor('#56C8FF')); c.setFont('YH', 8.5); c.drawString(16*mm, A4[1]-7*mm, '星盒 StarBox 17.0.3 正式版 · 使用说明书')
+        c.setFillColor(HexColor('#56C8FF')); c.setFont('YH', 8.5); c.drawString(16*mm, A4[1]-7*mm, '星盒 StarBox 17.0.5 正式版 · 使用说明书')
         c.setFillColor(HexColor('#8FA6C4')); c.drawRightString(A4[0]-16*mm, 10*mm, '作者游戏内 ID：Fuyoo')
     else:
         c.setFillColor(HexColor('#F5F8FC')); c.rect(0, 0, A4[0], A4[1], stroke=0, fill=1)
         c.setFillColor(HexColor('#0B1B33')); c.rect(0, A4[1]-11*mm, A4[0], 11*mm, stroke=0, fill=1)
         c.setFillColor(HexColor('#56C8FF')); c.rect(0, A4[1]-12*mm, A4[0], 1.2*mm, stroke=0, fill=1)
-        c.setFillColor(HexColor('#E8F0F8')); c.setFont('YH', 8.5); c.drawString(16*mm, A4[1]-7.2*mm, '星盒 StarBox 17.0.3 正式版 · 使用说明书')
+        c.setFillColor(HexColor('#E8F0F8')); c.setFont('YH', 8.5); c.drawString(16*mm, A4[1]-7.2*mm, '星盒 StarBox 17.0.5 正式版 · 使用说明书')
         c.setFillColor(HexColor('#7C91A8')); c.drawRightString(A4[0]-16*mm, 10*mm, '第 %d 页 · 作者游戏内 ID：Fuyoo' % doc.page)
     c.restoreState()
 
@@ -72,7 +72,7 @@ def table(rows, widths, font=9.0, lead=13.5):
 # ---------- cover ----------
 S.append(Spacer(1, 10*mm))
 S.append(Paragraph('星盒 <font color="#56C8FF">StarBox</font>', st('t', 34, 42, white, True, TA_CENTER, 4)))
-S.append(Paragraph('17.0.3 正式版 使用说明书', st('t2', 16, 22, HexColor('#56C8FF'), False, TA_CENTER, 4)))
+S.append(Paragraph('17.0.5 正式版 使用说明书', st('t2', 16, 22, HexColor('#56C8FF'), False, TA_CENTER, 4)))
 S.append(Paragraph('星际公民 · 手机 / 平板遥测仪表盘 ｜ 电脑端 · 桥接程序 · 移动端', st('t3', 10.5, 16, HexColor('#8FA6C4'), False, TA_CENTER, 8)))
 picture('cover.png', 162, 92)
 S.append(Spacer(1, 8*mm))
@@ -177,6 +177,8 @@ table([
     ['诱饵余量提醒', '1–10 发，每档 1 发', '热诱弹 / 诱饵余量不高于该值时提醒。'],
 ], [36*mm, 58*mm, 74*mm])
 P('17.0.2 语音播报修复：收紧全局播报间隔、同一语音短时间去重与持续告警复播间隔；水分、饥饿、燃料等低量提醒首次进入阈值立即播报一次，之后按设定频率提示，数值恢复后重新计数，解决低水分时反复刷屏。此改动同步电脑端、Android、iOS / Web 与 HarmonyOS。', body)
+P('17.0.5 更新：补齐页面 / 模式过渡动效、等待页直接预览、连接页密码显示与光标定位；修复设置页滚动后点击命中偏移；新增五种预置音效之外的「自定义音效」与「此设备 / 游戏电脑」播放源；AI 语音改为低延迟链路并抑制护盾恢复误报；更新 PWA 图标与 web 缓存。桥接窗口加入原生无边框标题栏和「退出 / 最小化至托盘 / 每次询问」关闭策略；Android 7.0 / 7.1 修复按键音效 API 兼容问题；所有 17.0.3 / 17.0.4 功能保留。')
+P('17.0.4 更新：Windows 电脑端游戏连接页重构为与移动端一致的斜切面板，并跟随非载具模式主题色；桌面端默认无边框窗口，自绘标题栏（左侧 StarBox 图标、最小化 / 最大化 / 关闭）支持拖动与四边缩放；跨电脑连接改为在游戏电脑运行 StarBoxBridge，另一台电脑只需填写游戏电脑 IP:8787 与 6 位配对码，游戏内保持「本地服务访问=仅本地」即可，无需开启外部 / 局域网访问。Android、Web / iOS、HarmonyOS 与桥接运行时同步。')
 P('17.0.3 修复：登机动画自动清洗官方遥测附带的 SeatDashboard / Pilot_SeatDashboard 内部后缀，船名与副标题保持干净醒目（如 AURORA MK2 / RSI_Aurora_Mk2、GALAXY / RSI_Galaxy）；修复无电源飞船入座（含刚叫出、默认关电的飞船）、按 U 断电以及断电后下座再上座时面板未回到一键启动、一键启动未完整打开主电源与引擎的问题；Windows 端一键启动图标旋转动效速度与移动端对齐。以上同步 Windows 电脑端、Android、Web / iOS、HarmonyOS 与桥接程序。', body)
 PB()
 
@@ -190,9 +192,8 @@ table([
     ['中央雷达圈 / 配对码', '直接显示 6 位配对码（内含中央动态雷达效果）；点圈内可复制配对码。'],
     ['左上「复制网络地址」', '复制手机 / 平板访问地址（电脑IP:8787），不直接显示网址。'],
     ['右上「复制网页版链接」', '复制网页版完整连接链接，便于发给 iPhone / 鸿蒙等设备。'],
-    ['底部「复制配对码」', '复制 6 位配对码；仅该按钮自身有按压动效。'],
-    ['底部「隐藏至托盘」', '隐藏到系统托盘并降低后台刷新；托盘图标右键可「查看配对码」或「停止桥接并退出」。'],
-    ['右上角 X', '彻底结束桥接程序并关闭 8787 服务；不会残留后台。'],
+    ['底部三段按钮', '「退出」「最小化至托盘」「每次询问」：设置点击右上角 X 时的行为，当前选择高亮并跨重启保存。'],
+    ['右上角 X', '按底部所选关闭策略执行（直接退出 / 最小化至托盘 / 每次询问）；选择直接退出时结束桥接程序并关闭 8787 服务。'],
     ['内嵌运行时', '首次运行自动解压 app / proto / voice（含语音引擎与 Python 运行时）到本机用户目录；升级时自动更新并保留配对与设备令牌。'],
 ], [46*mm, 122*mm])
 PB()
@@ -200,10 +201,12 @@ PB()
 # ---------- 7 ----------
 P('七、Windows 桌面端 StarBox.exe', h1)
 picture('06-mobile-player.png', 130, 58, '▲ 手机端玩家模式与桌面端共用同一套界面和交互')
-P('桌面端与移动端共用同一套星盒驾驶舱引擎、界面、动效与设置页；窗口自适应缩放，支持全屏、多开与记忆配对码。启动时只保留网页第二段进场动画，动画中心圈与界面中心圈同心对齐。', body)
+P('桌面端与移动端共用同一套星盒驾驶舱引擎、界面、动效与设置页；17.0.4 起默认无边框窗口，自绘深色标题栏（左侧 StarBox 标识、右侧最小化 / 最大化 / 关闭），支持拖动、双击最大化、四边四角缩放与全屏 / 多开，并记忆配对码；17.0.5 保留网页中心圈启动动画，并在首帧合成后再显示窗口，避免启动闪烁。', body)
 table([
     ['操作', '说明'],
-    ['首次启动', '自动从桥接目录读取配对码并连接 127.0.0.1:8787；也可在连接页手动输入地址。'],
+    ['首次启动', '自动从桥接目录读取配对码并连接 127.0.0.1:8787；未找到本机配对信息时弹出「游戏连接」页，填写另一台游戏电脑的 IP:8787 与桥接窗口 6 位配对码即可（本机连接时地址可留空），遥测口令可留空。'],
+    ['游戏连接页', '与移动端同一套斜切面板，跟随非载具模式主题色；另一台电脑只需运行 StarBox.exe 连接游戏电脑的 StarBoxBridge，游戏内保持本地服务访问=仅本地。'],
+    ['无边框窗口', '标题栏左侧为 StarBox 图标与版本号；拖动空白处移动窗口，双击最大化 / 还原，右侧按钮最小化 / 最大化 / 关闭，窗口四边与四角可缩放。'],
     ['窗口 / 全屏', '按 F11 切换全屏、Esc 退出全屏，也可用窗口按钮；可再开一端并自动偏移窗口位置。'],
     ['页面切换键', '左右切换键与移动端相同：切角斜边 + 偏白浅色箭头；切换时只滑动侧键与信息面板。'],
     ['预览模式', '桥接在线但游戏未启动时也可直接进入飞船 / 玩家模式预览；不会发送游戏输入。'],
@@ -234,7 +237,7 @@ table([
     ['设置标签', '功能'],
     ['语言', '16 种界面 / 语音语言切换。'],
     ['配色', '船厂主题色、黑白灰、跟随飞船配色与整体告警配色；拖动可调整主题色。'],
-    ['声音与反馈', '语音播报总开关、音色、试听、触感 / 反馈设置等；详细音量、语速、告警频率也可在中心圈语音环中调整。'],
+    ['声音与反馈', '键盘按键音效（五种预置 / 自定义、音量、此设备 / 游戏电脑播放源）、震动反馈与语音播报设置；详细音量、语速、告警频率也可在中心圈语音环中调整。'],
     ['关于星盒', '版本信息、检查更新、作者的话与支持作者按钮。'],
 ], [34*mm, 134*mm])
 P('「作者的话」位于「关于星盒」底部：蓝色标题 + 橙色正文，字号与原橙色字相同且末尾无句号；附爱发电 / Ko-fi 支持按钮、官方 QQ 群与开源非商用声明，并注明：作者游戏内ID为Fuyoo，可以添加作者好友一同进行游戏内星盒体验。', body)
@@ -256,9 +259,9 @@ P('6. 游戏内地面载具部分功能不可用？', h2)
 P('官方地面载具遥测数据存在缺失，星盒正持续适配；可能遇到小 bug，请以游戏实际反馈为准。IOS 及鸿蒙端未经逐机测试，请结合压缩包内说明尝试。')
 SP(3)
 P('温馨提示', h2)
-P('星盒制作非常不易，17.0.3 由作者一个人连续和豆包鏖战数天熬大夜做出，希望能带给您不错的星际公民移动遥测体验。若使用满意，欢迎在设置页通过爱发电或 ko-fi 支持作者。')
+P('星盒制作非常不易，星盒由作者一个人连续和豆包鏖战数天熬大夜做出，希望能带给您不错的星际公民移动遥测体验。若使用满意，欢迎在设置页通过爱发电或 ko-fi 支持作者。')
 SP(4)
-P('星盒 StarBox 17.0.3 正式版（第 48 版 / Android versionCode 48 / HarmonyOS versionCode 170003）  ·  非官方粉丝工具，与 Roberts Space Industries / Cloud Imperium Games 无关。', st('foot',9.2,14.5,DIM,False,TA_CENTER,2))
+P('星盒 StarBox 17.0.5 正式版（第 51 版 / Android versionCode 51 / HarmonyOS versionCode 170005）  ·  非官方粉丝工具，与 Roberts Space Industries / Cloud Imperium Games 无关。', st('foot',9.2,14.5,DIM,False,TA_CENTER,2))
 P('项目地址：https://github.com/Fuyoo-SC/StarBox  ·  作者游戏内 ID：Fuyoo', st('foot2',9.2,14.5,DIM,False,TA_CENTER,2))
 doc.build(S)
 print('PDF ok', os.path.getsize(OUT))

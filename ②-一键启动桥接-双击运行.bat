@@ -1,6 +1,9 @@
 @echo off
-rem StarBox one-click bridge launcher - bridge 1.6.1
-rem Works both in the unpacked StarBox.zip (program lives in core\) and in the source repo.
+chcp 65001 >nul
+if exist "%~dp0StarBoxBridge.exe" (
+  start "" "%~dp0StarBoxBridge.exe"
+  exit /b 0
+)
 if exist "%~dp0core\start-mfd.bat" (
   call "%~dp0core\start-mfd.bat"
 ) else (

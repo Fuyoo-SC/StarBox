@@ -6,6 +6,9 @@ import android.media.AudioAttributes;
 import android.media.AudioFormat;
 import android.media.AudioManager;
 import android.media.AudioTrack;
+import android.media.MediaPlayer;
+import android.media.SoundPool;
+import android.util.Base64;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.content.BroadcastReceiver;
@@ -14,7 +17,15 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.provider.Settings;
+import android.provider.OpenableColumns;
 import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import android.content.res.Configuration;
 import android.graphics.Rect;
 import android.net.Uri;
@@ -70,7 +81,18 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
     private long offeredAt = 0;
     /** True while an explicit (manually requested) update check is in flight. */
     private boolean updateChecking = false;
-    private AudioTrack keyTrack;
+    private final AudioTrack[] presetTracks = new AudioTrack[5];
+    private AudioTrack activeTrack;
+    private MediaPlayer customPlayer;
+    private SoundPool customPool;
+    private int customSoundId = 0, customStreamId = 0;
+    private boolean customPoolLoaded = false;
+    private String customSoundPath = "";
+    private String customSoundLabel = "";
+    private boolean customUploaded = false;
+    private int fbSource = 1;               // 0 = bridge PC, 1 = this device, -1 = off
+    private static final int REQ_CUSTOM_SOUND = 1705;
+    private final ExecutorService audioExec = Executors.newSingleThreadExecutor();
     private int fbSound = 1, fbHapticLevel = 60, fbVolume = 80;
     private boolean fbHaptic = true;
 
@@ -134,7 +156,9 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
             @Override public void onTextChanged(CharSequence s, int a, int b, int c) {
                 if (!inputInternal) view.setInputText(s.toString());
             }
-            @Override public void afterTextChanged(Editable e) {}
+            @Override public void afterTextChanged(Editable e) {
+                if (!inputInternal) view.setInputCursor(input.getSelectionStart());
+            }
         });
         input.setOnEditorActionListener((v, actionId, event) -> {
             boolean done = actionId == EditorInfo.IME_ACTION_DONE
@@ -190,7 +214,21 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
         fbHapticLevel = prefs.getInt("key_haptic_str", oldLv <= 2 ? (oldLv == 0 ? 35 : oldLv == 1 ? 60 : 90) : Math.max(0, Math.min(100, oldLv)));
         fbVolume = Math.max(0, Math.min(100, prefs.getInt("key_volume", 80)));
         view.setKeyFeedback(fbSound, fbHaptic, fbHapticLevel, fbVolume);
+        fbSource = prefs.getInt("key_sound_source", 1);
+        if (fbSource < -1 || fbSource > 1) fbSource = 1;
+        customSoundPath = prefs.getString("key_custom_path", "");
+        customSoundLabel = prefs.getString("key_custom_name", "");
+        if (customSoundPath.isEmpty() || !new File(customSoundPath).isFile()) { customSoundPath = ""; customSoundLabel = ""; }
+        else prepareCustomPlayer();
+        view.setKeySoundSource(fbSource);
+        view.setCustomSoundName(customSoundLabel);
         view.setVoicePending(VoiceClient.pendingFromJson(prefs.getString("voice_pending", "")));
+        // 后台预热 4 个预置音轨，避免首次点击时临时分配 AudioTrack 产生延迟
+        new Thread(() -> {
+            for (int k = 1; k <= 4; k++) {
+                synchronized (presetTracks) { if (presetTracks[k] == null) presetTracks[k] = buildPresetTrack(k); }
+            }
+        }, "sb-audio-warm").start();
 
         client = new TelemetryClient(host, this);
         client.setToken(savedToken);
@@ -317,6 +355,7 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
                         prefs.edit().putString("token", nt).commit();
                         client.setToken(nt);
                     }
+                    customUploaded = false; // 桥接地址 / 令牌已切换，下次自定义音效需重新上传
                     view.setLinkValues(first, pass0, nt != null ? nt : token0);
                     view.setHost(first);
                     client.setHost(first);
@@ -495,10 +534,18 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
 
     @Override
     public void onInputRequested(String field, String current) {
+        onInputRequested(field, current, current == null ? 0 : current.length());
+    }
+
+    @Override
+    public void onInputRequested(String field, String current, int cursor) {
         inputInternal = true;
         input.setText(current == null ? "" : current);
-        input.setSelection(input.getText().length());
+        int n = input.getText().length();
+        int pos = Math.max(0, Math.min(cursor, n));
+        input.setSelection(pos);
         inputInternal = false;
+        view.setInputCursor(pos);
         showKeyboard();
     }
 
@@ -510,6 +557,7 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
         while (h.endsWith("/")) h = h.substring(0, h.length() - 1);
         if (!h.isEmpty() && !h.equals(view.getHost())) {
             prefs.edit().putString("host", h).commit();
+            customUploaded = false; // 换桥接后旧上传状态失效
             view.setHost(h);
             client.setHost(h);
             lastShipClass = "";
@@ -545,7 +593,7 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
         onKeyFeedback(sound, haptic, level, fbVolume);
     }
     @Override public void onKeyFeedback(int sound, boolean haptic, int level, int volume) {
-        int ns = sound >= 0 ? Math.max(0, Math.min(4, sound)) : fbSound;
+        int ns = sound >= 0 ? Math.max(0, Math.min(5, sound)) : fbSound;
         int nv = sound >= 0 ? Math.max(0, Math.min(100, volume)) : fbVolume;
         boolean nh = haptic;
         int nl = Math.max(0, Math.min(100, level));
@@ -556,65 +604,304 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
             prefs.edit().putInt("key_sound", fbSound).putInt("key_volume", fbVolume)
                     .putBoolean("key_haptic", fbHaptic).putInt("key_haptic_str", fbHapticLevel).commit();
         }
-        if (sound >= 0 && fbSound > 0 && fbVolume > 0) playKeySound(fbSound, fbVolume);
+        if (sound >= 0) playKeySound(fbSound, fbVolume);
         if (fbHaptic && fbHapticLevel > 0) vibrateKey(fbHapticLevel);
     }
     @Override public void onKeySound(int sound, int volume) {
-        int s = Math.max(0, Math.min(4, sound));
+        int s = Math.max(0, Math.min(5, sound));
         int v = Math.max(0, Math.min(100, volume));
         if (s > 0 && v > 0) playKeySound(s, v);
     }
 
-    /** 17.0.0: four clearly different synthesized key tones driven by the in-app volume slider. */
-    private void playKeySound(int kind, int volPct) {
+    @Override public void onKeySoundSourceChanged(int source) {
+        fbSource = (source == 0 || source == 1 || source == -1) ? source : 1;
+        prefs.edit().putInt("key_sound_source", fbSource).commit();
+        if (fbSource != 1) stopActiveAudio();
+    }
+
+    /** 17.0.4-r3: long-press "自定义音效" → system document picker restricted to audio files. */
+    @Override public void onPickCustomSound() {
+        try {
+            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            i.addCategory(Intent.CATEGORY_OPENABLE);
+            i.setType("audio/*");
+            startActivityForResult(i, REQ_CUSTOM_SOUND);
+        } catch (Exception e) {
+            try {
+                Intent j = new Intent(Intent.ACTION_GET_CONTENT);
+                j.addCategory(Intent.CATEGORY_OPENABLE);
+                j.setType("audio/*");
+                startActivityForResult(Intent.createChooser(j, "选择音频文件"), REQ_CUSTOM_SOUND);
+            } catch (Exception e2) {
+                view.notify(Lang.t("无法打开文件管理器"), false);
+            }
+        }
+    }
+
+    @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQ_CUSTOM_SOUND || resultCode != RESULT_OK || data == null || data.getData() == null) return;
+        final Uri uri = data.getData();
+        String mime = null;
+        try { mime = getContentResolver().getType(uri); } catch (Exception ignored) {}
+        final String disp = queryDisplayName(uri);
+        String lower = disp.toLowerCase();
+        boolean audioMime = mime != null && mime.startsWith("audio/");
+        boolean audioExt = lower.matches(".*\\.(mp3|wav|ogg|oga|m4a|aac|flac|opus|amr|mid|midi|wma)$");
+        if (!audioMime && !audioExt) {
+            view.notify(Lang.t("仅支持音频文件"), false);
+            return;
+        }
+        final String m = mime;
+        new Thread(() -> {
+            try (InputStream in = getContentResolver().openInputStream(uri)) {
+                if (in == null) throw new Exception("stream");
+                String ext = ".audio";
+                int dot = disp.lastIndexOf('.');
+                if (dot > 0 && disp.substring(dot).toLowerCase().matches("\\.[a-z0-9]{1,5}")) ext = disp.substring(dot).toLowerCase();
+                else if (m != null) { if (m.contains("mpeg")) ext = ".mp3"; else if (m.contains("wav")) ext = ".wav"; else if (m.contains("ogg")) ext = ".ogg"; else if (m.contains("mp4") || m.contains("m4a")) ext = ".m4a"; else if (m.contains("flac")) ext = ".flac"; }
+                File f = new File(getFilesDir(), "key_custom" + ext);
+                try (FileOutputStream fo = new FileOutputStream(f)) {
+                    byte[] buf = new byte[8192]; int n;
+                    while ((n = in.read(buf)) > 0) fo.write(buf, 0, n);
+                }
+                final String path = f.getAbsolutePath();
+                final String label = disp.isEmpty() ? ("custom" + ext) : disp;
+                runOnUiThread(() -> {
+                    String oldPath = customSoundPath;
+                    customSoundPath = path; customSoundLabel = label; customUploaded = false;
+                    prefs.edit().putString("key_custom_path", path).putString("key_custom_name", label).commit();
+                    if (!oldPath.isEmpty() && !oldPath.equals(path)) { try { new File(oldPath).delete(); } catch (Exception ignored) {} }
+                    prepareCustomPlayer();
+                    view.setCustomSoundName(label);
+                    view.notify(Lang.t("自定义音效已设置 · 长按更换，点按播放"), true);
+                });
+            } catch (Exception ex) {
+                runOnUiThread(() -> view.notify(Lang.t("读取音频文件失败"), false));
+            }
+        }, "sb-custom-sound").start();
+    }
+
+    private String queryDisplayName(Uri uri) {
+        String name = "";
+        try (android.database.Cursor c = getContentResolver().query(uri, null, null, null, null)) {
+            if (c != null) {
+                int idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                if (idx >= 0 && c.moveToFirst()) name = c.getString(idx);
+            }
+        } catch (Exception ignored) {}
+        if (name == null || name.isEmpty()) {
+            String last = uri.getLastPathSegment();
+            name = last == null ? "" : last.substring(last.lastIndexOf('/') + 1);
+        }
+        return name;
+    }
+
+    /** Build one cached static AudioTrack per preset — no per-click allocation, zero audible lag. */
+    private AudioTrack buildPresetTrack(int kind) {
         final int sr = 44100;
-        float dur; float[] freqs; float decay; int wave = 0;
+        float dur; float decay; int wave;
         switch (kind) {
-            case 1: dur = 0.055f; freqs = new float[]{1900f, 2800f}; decay = 55f; wave = 1; break;       // crisp click
-            case 2: dur = 0.085f; freqs = new float[]{520f}; decay = 22f; wave = 2; break;                // bubble pop (chirp)
-            case 3: dur = 0.060f; freqs = new float[]{420f, 840f}; decay = 62f; wave = 3; break;          // mechanical tick
-            default: dur = 0.280f; freqs = new float[]{880f, 1109f, 1319f}; decay = 11f; wave = 4; break; // warm chord
+            case 1: dur = 0.055f; decay = 55f; wave = 1; break;
+            case 2: dur = 0.085f; decay = 22f; wave = 2; break;
+            case 3: dur = 0.060f; decay = 62f; wave = 3; break;
+            default: dur = 0.280f; decay = 11f; wave = 4; break;
         }
         int n = (int) (sr * dur);
         short[] buf = new short[n];
-        float amp = 0.55f * volPct / 100f;
+        float amp = 0.55f;
         double phase = 0;
         for (int i = 0; i < n; i++) {
-            float t = i / (float) sr;
+            // 去掉开头 120 采样(约 2.7ms)的静音斜坡并从第 0.25 采样起振：按键按下第一帧就有声
+            float t = (i + 0.25f) / (float) sr;
             float env = (float) Math.exp(-decay * t);
-            if (i < 120) env *= i / 120f;                       // tiny attack to avoid clicks
             if (i > n - 240) env *= (n - i) / 240f;
-            float v = 0;
+            float v;
             if (wave == 1) {
                 v = (float) (Math.sin(2 * Math.PI * 1900f * t) * 0.7 + Math.sin(2 * Math.PI * 2800f * t) * 0.3);
             } else if (wave == 2) {
-                double f = 360 + (1080 - 360) * (t / dur);      // rising chirp
+                double f = 360 + (1080 - 360) * (t / dur);
                 phase += 2 * Math.PI * f / sr;
                 v = (float) Math.sin(phase);
             } else if (wave == 3) {
-                v = (float) (Math.signum(Math.sin(2 * Math.PI * 420f * t)) * 0.35 + Math.sin(2 * Math.PI * 840f * t) * 0.45 + Math.sin(2 * Math.PI * 2100f * t) * 0.2);
+                double sq = Math.sin(2 * Math.PI * 420f * t);
+                v = (float) ((sq >= 0 ? 1.0 : -1.0) * 0.35 + Math.sin(2 * Math.PI * 840f * t) * 0.45 + Math.sin(2 * Math.PI * 2100f * t) * 0.2);
             } else {
                 v = (float) ((Math.sin(2 * Math.PI * 880f * t) + Math.sin(2 * Math.PI * 1109f * t) + Math.sin(2 * Math.PI * 1319f * t)) / 3f);
             }
             buf[i] = (short) (Math.max(-1f, Math.min(1f, v * amp * env)) * 32767f);
         }
         try {
-            if (keyTrack != null) { try { keyTrack.stop(); keyTrack.release(); } catch (Exception ignored) {} keyTrack = null; }
-            AudioTrack tr = new AudioTrack.Builder()
-                    .setAudioAttributes(new AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_GAME)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
+            AudioAttributes.Builder attrs = new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_GAME)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION);
+            // FLAG_LOW_LATENCY 是 API 29 才加入的常量；低版本直接跳过，避免传递未知 flag
+            if (Build.VERSION.SDK_INT >= 29) attrs.setFlags(AudioAttributes.FLAG_LOW_LATENCY);
+            AudioTrack.Builder builder = new AudioTrack.Builder()
+                    .setAudioAttributes(attrs.build())
                     .setAudioFormat(new AudioFormat.Builder()
                             .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                             .setSampleRate(sr).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
                     .setBufferSizeInBytes(buf.length * 2)
-                    .setTransferMode(AudioTrack.MODE_STATIC).build();
+                    .setTransferMode(AudioTrack.MODE_STATIC);
+            // setPerformanceMode 是 API 26 才加入的方法；minSdk 24/25 直接调用会抛 NoSuchMethodError
+            if (Build.VERSION.SDK_INT >= 26) {
+                try { builder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY); } catch (Throwable ignored) {}
+            }
+            AudioTrack tr = builder.build();
             tr.write(buf, 0, buf.length);
+            return tr;
+        } catch (Throwable e) {
+            return null;
+        }
+    }
+
+    private void prepareCustomPlayer() {
+        if (customPlayer != null) { try { customPlayer.release(); } catch (Exception ignored) {} customPlayer = null; }
+        if (customPool != null) { try { customPool.release(); } catch (Exception ignored) {} customPool = null; }
+        customSoundId = 0; customStreamId = 0; customPoolLoaded = false;
+        if (customSoundPath.isEmpty() || !new File(customSoundPath).isFile()) return;
+        // 首选预加载 SoundPool：首次点击即出声，从头播放且单流互斥
+        try {
+            SoundPool sp = new SoundPool.Builder().setMaxStreams(1)
+                    .setAudioAttributes(new AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_GAME)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
+                    .build();
+            sp.setOnLoadCompleteListener((pool, sampleId, status) -> {
+                if (status == 0 && pool == customPool) { customSoundId = sampleId; customPoolLoaded = true; }
+            });
+            customPool = sp;
+            customSoundId = sp.load(customSoundPath, 1);
+        } catch (Exception ignored) { customPool = null; customSoundId = 0; customPoolLoaded = false; }
+        try {
+            MediaPlayer mp = new MediaPlayer();
+            mp.setAudioAttributes(new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_GAME)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build());
+            mp.setDataSource(customSoundPath);
+            mp.prepare();
+            customPlayer = mp;
+        } catch (Exception e) {
+            customPlayer = null;
+        }
+    }
+
+    /** Hard-stop whatever key sound is playing so two sounds can never overlap. */
+    private void stopActiveAudio() {
+        if (activeTrack != null) {
+            try { activeTrack.stop(); } catch (Exception ignored) {}
+            activeTrack = null;
+        }
+        if (customPool != null && customStreamId != 0) {
+            try { customPool.stop(customStreamId); } catch (Exception ignored) {}
+            customStreamId = 0;
+        }
+        if (customPlayer != null) {
+            try { if (customPlayer.isPlaying()) customPlayer.pause(); } catch (Exception ignored) {}
+            try { customPlayer.seekTo(0); } catch (Exception ignored) {}
+        }
+    }
+
+    private void playLocalPreset(int kind, int volPct) {
+        stopActiveAudio();
+        AudioTrack tr;
+        synchronized (presetTracks) {
+            tr = presetTracks[kind];
+            if (tr == null) { tr = buildPresetTrack(kind); presetTracks[kind] = tr; }
+        }
+        if (tr == null) return;
+        try { if (tr.getPlayState() != AudioTrack.PLAYSTATE_STOPPED) tr.stop(); } catch (Exception ignored) {}
+        try { tr.setPlaybackHeadPosition(0); } catch (Exception ignored) { try { tr.reloadStaticData(); } catch (Exception ignored2) {} }
+        try {
+            tr.setVolume(Math.max(0f, Math.min(1f, volPct / 100f)));
             tr.play();
-            keyTrack = tr;
-            final AudioTrack old = tr;
-            main.postDelayed(() -> { try { if (keyTrack == old) keyTrack = null; old.stop(); old.release(); } catch (Exception ignored) {} }, (long) (dur * 1000) + 260);
+            activeTrack = tr;
         } catch (Exception ignored) {}
+    }
+
+    private void playLocalCustom(int volPct) {
+        stopActiveAudio();
+        float g = Math.max(0f, Math.min(1f, volPct / 100f));
+        if (customPool != null && customPoolLoaded && customSoundId != 0) {
+            try {
+                customStreamId = customPool.play(customSoundId, g, g, 1, 0, 1f);
+                if (customStreamId != 0) return;
+            } catch (Exception ignored) {}
+        }
+        if (customPlayer == null) prepareCustomPlayer();
+        if (customPlayer == null) return;
+        try {
+            customPlayer.setVolume(g, g);
+            customPlayer.seekTo(0);
+            customPlayer.start();
+        } catch (Exception ignored) {}
+    }
+
+    /** 17.0.4-r3: key tone routed to the connected bridge PC via POST /api/key-sound. */
+    private void playKeySound(int kind, int volPct) {
+        if (kind <= 0 || volPct <= 0) { stopActiveAudio(); return; }
+        if (fbSource == -1) { stopActiveAudio(); return; }
+        if (fbSource == 0) {
+            stopActiveAudio();
+            sendComputerKeySound(kind, volPct);
+            return;
+        }
+        if (kind <= 4) playLocalPreset(kind, volPct);
+        else if (kind == 5) {
+            if (customSoundPath.isEmpty()) return;
+            playLocalCustom(volPct);
+        }
+    }
+
+    private void sendComputerKeySound(final int kind, final int volPct) {
+        final String token = prefs.getString("token", "");
+        final String filePath = customSoundPath;
+        audioExec.execute(() -> {
+            HttpURLConnection c = null;
+            try {
+                String host = prefs.getString("host", "").trim();
+                if (host.startsWith("http://")) host = host.substring(7);
+                else if (host.startsWith("https://")) host = host.substring(8);
+                int slash = host.indexOf('/');
+                if (slash >= 0) host = host.substring(0, slash);
+                if (host.isEmpty()) return;
+                JSONObject o = new JSONObject();
+                o.put("kind", kind);
+                o.put("volume", volPct);
+                boolean withData = false;
+                if (kind == 5) {
+                    File f = new File(filePath);
+                    if (!f.isFile()) return;
+                    if (!customUploaded) {
+                        byte[] raw = new byte[(int) f.length()];
+                        try (InputStream in = new java.io.FileInputStream(f)) {
+                            int off = 0, n;
+                            while (off < raw.length && (n = in.read(raw, off, raw.length - off)) > 0) off += n;
+                        }
+                        o.put("data", Base64.encodeToString(raw, Base64.NO_WRAP));
+                        o.put("name", f.getName());
+                        withData = true;
+                    }
+                }
+                byte[] body = o.toString().getBytes("UTF-8");
+                c = (HttpURLConnection) new URL("http://" + host + "/api/key-sound").openConnection();
+                c.setConnectTimeout(1500);
+                c.setReadTimeout(6000);
+                c.setRequestMethod("POST");
+                c.setDoOutput(true);
+                c.setRequestProperty("Content-Type", "application/json");
+                if (token != null && !token.isEmpty()) c.setRequestProperty("X-MFD-Token", token);
+                c.setFixedLengthStreamingMode(body.length);
+                try (OutputStream os = c.getOutputStream()) { os.write(body); }
+                int code = c.getResponseCode();
+                if (withData && code >= 200 && code < 300) customUploaded = true;
+            } catch (Exception ignored) {
+                // keep quiet: a brief bridge outage must not spam the cockpit
+            } finally {
+                if (c != null) c.disconnect();
+            }
+        });
     }
 
     private void vibrateKey(int level) {
@@ -631,6 +918,16 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
                 v.vibrate(dur);
             }
         } catch (Exception ignored) {}
+    }
+
+    @Override public void onOpenFeedback() {
+        try {
+            Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse("https://docs.qq.com/form/page/DWExXTFZoYUdOWVNQ"));
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+        } catch (Exception e) {
+            view.notify(Lang.t("无法打开浏览器"), false);
+        }
     }
 
     @Override public void onOpenKofi() {
@@ -690,6 +987,7 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
     /** Store the link credentials, hand them to the client and re-connect the game session. */
     private void applyLink(final String h, final String pw, final String tk) {
         prefs.edit().putString("passphrase", pw).putString("token", tk).commit();
+        customUploaded = false; // 令牌已更新，下次自定义音效重新上传到当前桥接
         view.setLinkValues(h, pw, tk);
         client.setToken(tk);
         client.setSession(pw, (ok, msg) -> {

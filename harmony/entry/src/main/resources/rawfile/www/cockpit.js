@@ -8,7 +8,7 @@
 const DATA = window.SB_DATA, LANG = window.SB_LANG;
 const $ = (id) => document.getElementById(id);
 const canvas = $('cockpit'), ctx = canvas.getContext('2d', { alpha: false });
-const VERSION = '17.0.3';
+const VERSION = '17.0.5';
 const HARMONY = typeof window.StarBoxNative !== 'undefined' || /ArkWeb|HarmonyOS/i.test(navigator.userAgent || '') || /[?&]platform=harmony/.test(location.search);
 const DESKTOP = typeof window.StarBoxDesktop !== 'undefined' || /[?&]desktop=1/.test(location.search);
 const BASE_H = 900, MIN_W = 1500;
@@ -330,6 +330,7 @@ const S = {
   setTab: 0, setScroll: 0, setAt: 0, setTabAt: 0,
   fb: { sound: 1, haptic: true, level: 60, volume: 80 }, sliderDrag: null, sliderRects: {},
   custMode: 'ship', custTab: 0, custSel: null, custDrag: null, custHover: null,
+  mouse: null, closeAsk: true, closeRemember: '',
   emoteDrag: null, notifExpand: false, notifAnimAt: 0, notifSettingsAt: 0,
   ringOpen: false, ringView: 'root', ringPage: 0, ringMode: 'ship', ringAt: 0, ringCloseAt: 0,
   voice: initVoiceLocal(),
@@ -345,7 +346,7 @@ const S = {
   hits: [], langRects: [], themeRects: [],
   hold: null, drag: null, lastTouchAt: 0,
   doorAnim: { target: '', at: 0 }, holdPress: null, deskFull: false,
-  lastNow: 0, bootStart: 0, bootSignaled: false, bootDone: false,
+  lastNow: 0, bootStart: 0, bootSignaled: false, bootDone: false, bootStarted: false, lastRaf: 0,
   fx: { press: {}, rowPrev: {}, rowFlash: {}, pageAt: 0, pageDir: 1, pageSlide: 0, modeSlide: 0, shield: [], shieldAt: [], hull: null, hullHitAt: 0, rippleAt: 0, paletteAt: 0,
     board: { at: 0, hold: false, doneAt: 0, progAtDone: 1, name: '', maker: '', cls: '', key: 'RSI', pendingAt: 0, pending: false, enterAt: 0, leaveAt: 0, leaveByVeh: false, fromPlayer: false, prevSeated: false, prevOnFoot: false, preVeh: false }, lastShip: { name: '', maker: '', cls: '' }, skipTitle: false, bootAt: 0,
     star: { state: 'idle', prev: 'idle', at: 0, qAt: 0, qTotal: 0, qDest: '', shieldHitAt: 0, hullHitAt: 0, boost: 0, gear: 0, prog: 0, landedAt: 0 }
@@ -666,6 +667,20 @@ function shieldBroken(s) {
 }
 function onFoot(s) { return !!(s && (s.locomotion.includes('ON_FOOT') || s.locomotion.includes('EVA'))); }
 function seated(s) { return !!(s && s.locomotion.includes('SEATED')); }
+function shieldAvgWeb(s) {
+  if (s.shieldFaces && s.shieldFaces.length) {
+    let sum = 0; for (const v of s.shieldFaces) sum += clamp01(Number(v) || 0);
+    return sum / s.shieldFaces.length;
+  }
+  return clamp01(Number(s.shieldLevel) || 0);
+}
+function trackShieldRecoveryWeb(s, now) {
+  if (!s || !s.hasShield) { S._shieldPrev = undefined; S.shieldRecoverUntil = 0; return; }
+  const cur = shieldAvgWeb(s);
+  if (S._shieldPrev !== undefined && cur > S._shieldPrev + 0.0005) S.shieldRecoverUntil = now + 700;
+  else if (S._shieldPrev !== undefined && cur < S._shieldPrev - 0.002) S.shieldRecoverUntil = 0;
+  S._shieldPrev = cur;
+}
 function shipAlertLevel(s) {
   if (!s || !s.hasVehicle || !powerOn(s)) return 0;
   let lvl = 0;
@@ -676,7 +691,8 @@ function shipAlertLevel(s) {
   const cruise = mm.includes('NAV') || (!mm.includes('SCM') && !mm.includes('STEALTH') && !s.hasShield);
   if (!cruise) {
     if (s.hasHealth && s.health <= 0.50) lvl = Math.max(lvl, 3);
-    if (s.hasShield) {
+    // 护盾正在恢复（数值持续上升）时不再持续低盾/破盾告警；恢复停止后再按当前值判定
+    if (s.hasShield && Date.now() >= (S.shieldRecoverUntil || 0)) {
       if (shieldBroken(s) || s.shieldLevel <= 0.001) lvl = Math.max(lvl, 2);
       else if (s.shieldLevel <= 0.30) lvl = Math.max(lvl, 1);
     }
@@ -1023,6 +1039,7 @@ function doDisconnect(reason) {
   S.reconnectTimer = setTimeout(connectStream, 2000);
 }
 function handlePayloadData(data) {
+  S.lastStreamAt = Date.now();
   let payload; try { payload = JSON.parse(data); } catch (_) { return; }
   // SSE `event: status` (and the very first message on connect) carries only {now, status} with NO
   // frame. It is a link-health heartbeat: it must NEVER replace S.snap or feed the seat / boarding
@@ -1073,7 +1090,7 @@ function handlePayloadData(data) {
     if (portOptWeb.lock && !isGroundVehicleWeb(snap)) { snap.hasPortLock = true; snap.portLock = portOptWeb.lock; }
   }
   clearTimeout(S.disconnectGraceTimer);
-  S.snap = snap; S.lastSnapAt = Date.now(); S.connected = true; S.linkLost = false; S.status = snap.bridgeStatus || 'live'; S.liveStatus = S.status; S.statusAt = Date.now();
+  S.snap = snap; S.lastSnapAt = Date.now(); S.lastStreamAt = S.lastSnapAt; S.connected = true; S.linkLost = false; S.status = snap.bridgeStatus || 'live'; S.liveStatus = S.status; S.statusAt = Date.now();
   trackStarBarWeb(prevSnap, snap);
   trackPilotPowerMemoryWeb(snap, prevSnap);
   if (!S.everConnected || !wasConnected) {
@@ -1312,16 +1329,87 @@ function sendAction(act, holdMs) {
     .then(j => { if (j && j.ok === false) notify(T(label) + ' · ' + (j.error || '失败'), false); })
     .catch(e => notify(T(label) + ' · ' + e.message, false));
 }
-function saveLink(host, token, pass) {
-  host = (host || '').trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
-  token = (token || '').trim(); pass = (pass || '').trim();
-  if (host) localStorage.setItem('scmfd.host', host); else localStorage.removeItem('scmfd.host');
-  if (token) localStorage.setItem('scmfd.token', token); else localStorage.removeItem('scmfd.token');
+function normalizeLinkHost(host) {
+  let h = String(host || '').trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+  const slash = h.indexOf('/');
+  if (slash >= 0) h = h.slice(0, slash);
+  return h.trim();
+}
+function linkBase(host) {
+  const b = String(host || '').replace(/\/+$/, '');
+  return /^https?:\/\//i.test(b) ? b : 'http://' + b;
+}
+function fetchLink(url, opts, ms) {
+  const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = ctl ? setTimeout(() => { try { ctl.abort(); } catch (_) {} }, ms || 6000) : 0;
+  const o = Object.assign({}, opts || {});
+  if (ctl) o.signal = ctl.signal;
+  return fetch(url, o).finally(() => { if (timer) clearTimeout(timer); });
+}
+async function verifyBridgeLink(base, token) {
+  let r;
+  try { r = await fetchLink(base + '/api/ping', { headers: { 'X-MFD-Token': token } }, 6000); }
+  catch (_) { throw new Error('unreachable'); }
+  if (r.status === 401 || r.status === 403) throw new Error('pair');
+  if (r.ok) return;
+  if (r.status === 404) {
+    // 兼容 17.0.3 及更早桥接：没有 /api/ping 时用需要鉴权的 /api/actions 探活
+    try { r = await fetchLink(base + '/api/actions', { headers: { 'X-MFD-Token': token } }, 8000); }
+    catch (_) { throw new Error('unreachable'); }
+    if (r.status === 401 || r.status === 403) throw new Error('pair');
+    if (r.ok) return;
+  }
+  throw new Error('unreachable');
+}
+const FEEDBACK_URL = 'https://docs.qq.com/form/page/DWExXTFZoYUdOWVNQ';
+function openExternalUrl(u) {
+  if (!u) return;
+  try {
+    if (DESKTOP && window.StarBoxDesktop && typeof window.StarBoxDesktop.openExternal === 'function') { window.StarBoxDesktop.openExternal(u); return; }
+    if (window.StarBoxNative && typeof window.StarBoxNative.openExternal === 'function') { window.StarBoxNative.openExternal(u); return; }
+    if (window.StarBoxAndroid && typeof window.StarBoxAndroid.openExternal === 'function') { window.StarBoxAndroid.openExternal(u); return; }
+  } catch (_) {}
+  try { window.open(u, '_blank', 'noopener'); } catch (_) {}
+}
+async function saveLink(host, token, pass) {
+  host = normalizeLinkHost(host);
+  token = String(token || '').trim(); pass = String(pass || '').trim();
+  if (!host) {
+    // 桌面端默认连接本机桥接；连接页说明也要求本机只需填配对码即可连接
+    if (DESKTOP) host = '127.0.0.1:8787';
+    else host = location.host;
+  }
+  if (!token) throw new Error('pair');
+  const base = linkBase(host);
+  let resolved = token;
+  // 6 位配对码先换取长期设备令牌，与 Android / 桥接配对接口保持一致
+  if (/^\d{6}$/.test(token)) {
+    let pr;
+    try {
+      pr = await fetchLink(base + '/api/pair', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: token }) }, 7000);
+    } catch (_) { throw new Error('unreachable'); }
+    if (pr.status === 401 || pr.status === 403 || pr.status === 400 || pr.status === 429) throw new Error('pair');
+    if (!pr.ok) throw new Error('unreachable');
+    let pj = {};
+    try { pj = await pr.json(); } catch (_) {}
+    if (!pj || !pj.token) throw new Error('unreachable');
+    resolved = String(pj.token).trim();
+  }
+  await verifyBridgeLink(base, resolved);
+  localStorage.setItem('scmfd.host', host);
+  localStorage.setItem('scmfd.token', resolved);
   if (pass) localStorage.setItem('scmfd.pass', pass); else localStorage.removeItem('scmfd.pass');
-  S.host = host; S.token = token; S.pass = pass;
-  S.everConnected = false; S.introShown = false; S.linkLost = false; S.status = 'connecting';
+  S.host = host; S.token = resolved; S.pass = pass;
+  S.everConnected = false; S.introShown = false; S.linkLost = false; S.status = 'connecting'; S.liveStatus = '';
+  S._linkFeedback = null;
   connectStream(); refreshActions(true);
-  if (pass) fetch(getBase() + '/api/session', { method: 'POST', headers: authHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify({ passphrase: pass }) }).catch(() => {});
+  try {
+    await fetchLink(base + '/api/session', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-MFD-Token': resolved },
+      body: JSON.stringify({ passphrase: pass }),
+    }, 7000);
+  } catch (_) {}
 }
 function restoreLink() {
   try {
@@ -1387,10 +1475,37 @@ function checkUpdate(manual) {
 }
 
 // ------------------------------------------------------------------ theme switching
-function effectiveMode() { return S.preview ? S.previewMode : S.mode; }
+function effectiveMode() { return S._sceneMode || (S.preview ? S.previewMode : S.mode); }
 function playerThemePalette() {
   if (S.playerThemeKey && BRAND_MAP[S.playerThemeKey]) return Object.assign(paletteFromBrand(BRAND_MAP[S.playerThemeKey]), { key: 'PLAYER:' + S.playerThemeKey });
   return playerPalette();
+}
+/** 17.0.4 游戏连接页跟随「非载具模式（玩家 / 等待 / 设置）」主题色，而不是当前飞船配色。 */
+function applyLinkTheme(force) {
+  const el = $('linkModal');
+  if (!el) return;
+  const p = playerThemePalette();
+  const key = [p.key, p.bg, p.panel2, p.line, p.line2, p.mint, p.cream, p.dim, p.hot].join('|');
+  if (!force && S.linkThemeKey === key) return;
+  S.linkThemeKey = key;
+  const tri = c => { const [r, g, b] = hexToRgb(c); return r + ',' + g + ',' + b; };
+  const set = (name, c) => el.style.setProperty(name, tri(c));
+  set('--lk-bg', p.bg); set('--lk-panel', p.panel); set('--lk-p2', p.panel2);
+  set('--lk-line', p.line); set('--lk-line2', p.line2);
+  set('--lk-accent', p.mint); set('--lk-cream', p.cream); set('--lk-dim', p.dim); set('--lk-hot', p.hot);
+  set('--lk-top', mixColor(p.panel2, p.bg, 0.58));
+  set('--lk-mid', mixColor(p.panel2, p.bg, 0.80));
+  set('--lk-bot', mixColor(p.bg, 0x000000, 0.32));
+  set('--lk-veil', mixColor(p.bg, 0x000000, 0.25));
+  set('--lk-field1', mixColor(p.panel2, p.mint, 0.14));
+  set('--lk-field2', mixColor(p.panel2, p.bg, 0.35));
+  set('--lk-field1f', mixColor(p.panel2, p.mint, 0.26));
+  set('--lk-field2f', mixColor(p.panel2, p.mint, 0.10));
+  set('--lk-input', mixColor(p.mint, p.cream, 0.55));
+  set('--lk-btn1', mixColor(p.panel2, p.mint, 0.48));
+  set('--lk-btn2', mixColor(p.panel2, p.mint, 0.34));
+  set('--lk-btn1h', mixColor(p.panel2, p.mint, 0.58));
+  set('--lk-btn2h', mixColor(p.panel2, p.mint, 0.44));
 }
 /** 17.0.0 final: the non-driving (non-pilot) palette covers the player screen, waiting / disconnected
  *  pages, boarding-wait stages and the settings overlays — the colour dropped on the right tile in
@@ -1407,6 +1522,31 @@ function nonDriveContextWeb() {
   if (leavingWaitWeb(now) || idleWaitingWeb() || boardWaitingWeb(now)) return true;
   return false;
 }
+function applyDeskTitlebarTheme(pal) {
+  if (!DESKTOP || !pal) return;
+  try {
+    const bg1 = pal.bg, bg2 = pal.bg;
+    const fg = pal.cream;
+    const mute = pal.light ? mixColor(pal.dim, pal.cream, 0.35) : mixColor(pal.dim, pal.cream, 0.25);
+    const sig = [pal.key, bg1, fg, mute, pal.mint, pal.light ? 1 : 0].join('|');
+    if (applyDeskTitlebarTheme._sig === sig) return;
+    applyDeskTitlebarTheme._sig = sig;
+    const el = document.documentElement;
+    const hx = c => hexToRgb(c);
+    const rgba = (c, a) => { const [r, g, b] = hx(c); return 'rgba(' + r + ',' + g + ',' + b + ',' + a + ')'; };
+    // 上框颜色与当前界面背景使用同一调色板值：纯色、无渐变、无色差
+    el.style.setProperty('--dtb-bg1', rgbToCss(...hx(bg1)));
+    el.style.setProperty('--dtb-fg', rgbToCss(...hx(fg)));
+    el.style.setProperty('--dtb-mute', rgbToCss(...hx(mute)));
+    el.style.setProperty('--dtb-border', rgbToCss(...hx(pal.bg)));
+    el.style.setProperty('--dtb-hover', rgba(pal.mint, pal.light ? 0.16 : 0.18));
+    el.style.setProperty('--dtb-active', rgba(pal.mint, pal.light ? 0.26 : 0.28));
+    const hex = c => '#' + [16, 8, 0].map(sh => ((c >>> sh) & 255).toString(16).padStart(2, '0')).join('');
+    if (window.StarBoxDesktop && typeof window.StarBoxDesktop.setTitlebarTheme === 'function') {
+      window.StarBoxDesktop.setTitlebarTheme({ bg1: hex(bg1 & 0xFFFFFF), fg: hex(fg & 0xFFFFFF), mute: hex(mute & 0xFFFFFF), border: hex(pal.bg & 0xFFFFFF), hover: hex(pal.mint & 0xFFFFFF), light: !!pal.light });
+    }
+  } catch (_) {}
+}
 function applyCurrentTheme(force) {
   let pal;
   if (nonDriveContextWeb()) pal = playerThemePalette();
@@ -1417,6 +1557,8 @@ function applyCurrentTheme(force) {
   }
   const changed = !force && S.pal && S.pal.key !== pal.key;
   S.pal = pal;
+  applyLinkTheme();
+  applyDeskTitlebarTheme(pal);
   const tm = document.querySelector('meta[name="theme-color"]');
   if (tm) tm.setAttribute('content', rgbToCss(...hexToRgb(pal.bg)));
   if (changed) { S.xfadeAt = Date.now(); S.fx.paletteAt = Date.now() + 480; }
@@ -1646,9 +1788,11 @@ function sideIds(mode, page) {
 function switchMode(md, force) {
   if (!force && S.mode === md) return;
   if (S.ringOpen) closeRing(false);
-  S.xfadeAt = Date.now(); S.xfadePrevMode = S.mode; S.mode = md;
-  S.fx.pageAt = Date.now(); S.fx.pageSlide = 0; S.fx.modeSlide = 1;
+  const fx = S.fx, pm = effectiveMode();
+  fx.prevMode = pm; fx.prevPage = S.page; fx.prevPpage = S.playerPage; fx.prevPal = S.pal;
+  S.xfadeAt = Date.now(); S.xfadePrevMode = pm; S.mode = md;
   applyCurrentTheme(false);
+  fx.pageAt = Date.now(); fx.pageSlide = 0; fx.modeSlide = 1; fx.ghost = false;
 }
 function cyclePage(dir) {
   // StarBoxVM / Android parity: only the page-bound part (side grid + info panels) slides; chrome stays fixed
@@ -1797,7 +1941,7 @@ function brackets(x, y, w, h, len, color, sw) {
   ctx.moveTo(x + len, y2); ctx.lineTo(x, y2); ctx.lineTo(x, y2 - len);
   ctx.stroke();
 }
-function addHit(key, r, extra) { if (S.fx && S.fx.ghost) return; S.hits.push(Object.assign({ key, l: r.x, t: r.y, r: r.x + r.w, b: r.y + r.h }, extra || {})); }
+function addHit(key, r, extra) { if (S.fx && S.fx.ghost) return; const dy = S.hitDy || 0; S.hits.push(Object.assign({ key, l: r.x, t: r.y + dy, r: r.x + r.w, b: r.y + r.h + dy }, extra || {})); }
 function hitInCircle(h, x, y) { const dx = x - h.cx, dy = y - h.cy; return dx * dx + dy * dy <= h.r * h.r; }
 function hitInSector(s, x, y) {
   const dx = x - s.cx, dy = y - s.cy, rr = Math.hypot(dx, dy);
@@ -1822,7 +1966,8 @@ function inkCss(alpha) { return argb(ink(), alpha === undefined ? 1 : alpha); }
 function updateAlert(now) {
   let target = 0;
   if (!S.preview && S.connected && S.snap) {
-    target = effectiveMode() === 'player' ? trackPlayerAlert(S.snap, now) : shipAlertLevel(S.snap);
+    if (effectiveMode() === 'player') target = trackPlayerAlert(S.snap, now);
+    else { trackShieldRecoveryWeb(S.snap, now); target = shipAlertLevel(S.snap); }
   }
   const A = S.alert;
   if (target !== A.target) {
@@ -1916,6 +2061,9 @@ function backdropStatic() {
   }
   c.strokeStyle = col2; c.lineWidth = 1.4; c.beginPath();
   c.moveTo(cx - 26, cy); c.lineTo(cx + 26, cy); c.moveTo(cx, cy - 26); c.lineTo(cx, cy + 26); c.stroke();
+  // 顶部与原生上框衔接的窄条保持纯背景色（不叠加径向渐变/网格），保证上框与页面颜色完全一致
+  c.fillStyle = rgbToCss(...hexToRgb(pal.bg));
+  c.fillRect(0, 0, W, Math.min(DH, 56));
   BG.key = key;
   return cv;
 }
@@ -2529,7 +2677,7 @@ function drawIntro(now) {
   ctx.globalAlpha = alpha * appear;
   const brandKey = S.followTheme ? detectBrand(S.snap && S.snap.shipMaker, S.snap && S.snap.shipClass) : S.themeKey;
   const brand = BRAND_MAP[brandKey] || BRAND_MAP.RSI;
-  txt('星盒StarBox 17.0.3', cx, cy - 22, 56, argb(pal.cream, 0.96), 'center', true, true);
+  txt('星盒StarBox 17.0.5', cx, cy - 22, 56, argb(pal.cream, 0.96), 'center', true, true);
   txt(T(brand.cn) + ' · ' + brand.en, cx, cy + 34, 20, argb(pal.mint, 0.92), 'center', true, false);
   const dots = '.'.repeat(1 + Math.floor((el % 1200) / 300));
   txt(T('正在连接桥接') + dots, cx, DH - 80, 16, argb(pal.dim, 0.9), 'center', false, false);
@@ -2655,8 +2803,8 @@ function drawWaitingWeb(t, live, leaveStage) {
     : (ls === 'auth_error' ? '遥测口令被拒绝' : (ls === 'stale' ? '遥测数据停更' : (ls === 'offline' ? '游戏未运行或遥测未开启' : '未连接电脑桥接')));
   fitTxt(T(why), cx, infoY + 40, 26, 16, argb(pal.cream, 238 / 255), 'center', true, false, W * 0.8);
   fitTxt(T('点击中心雷达呼出语音播报 · 右上角「游戏连接」可填写桥接地址与遥测口令'), cx, infoY + 66, 13.5, 9.5, argb(pal.dim, 232 / 255), 'center', false, false, W * 0.86);
-  if (!live) {
-    // preview mode button (Android drawPreviewBtn: light tint of the page background, 340 × 88, centred)
+  // preview mode button: 断线页与等待页均显示，点击进入预览模式
+  {
     const r = L.splash.preview, pr = S.pressed === '__preview', cut = 16;
     const fill = lighten(pal.bg, pr ? 0.72 : 0.62), stroke = lighten(pal.bg, 0.82);
     bevelBox(r.x - 3, r.y - 3, r.w + 6, r.h + 6, cut + 2, null, argb(stroke, (pr ? 80 : 52) / 255), 5);
@@ -2666,11 +2814,14 @@ function drawWaitingWeb(t, live, leaveStage) {
     txt(T('预览模式'), r.x + r.w / 2, r.y + r.h * 0.48, 31, inkCss(1), 'center', true, false);
     txt('PREVIEW MODE', r.x + r.w / 2, r.y + r.h - 13, 12.5, inkCss(185 / 255), 'center', true, true);
     addHit('__preview', r);
-    return;
   }
-  // waiting keeps its audio-spectrum waveform under the radar (Android: min(DH - M - 44, logoCy + size/2 + 122))
-  const sy = Math.min(DH - M - 44, cy + size * 0.5 + 122);
-  drawSpectrumWeb(cx, sy, Math.min(W * 0.62, 920), t);
+  if (live) {
+    // waiting keeps its audio-spectrum waveform below the preview button when there is room
+    const r = L.splash.preview;
+    let sy = Math.min(DH - M - 44, cy + size * 0.5 + 122);
+    if (sy - 66 < r.y + r.h + 8) sy = r.y + r.h + 76;
+    if (sy - 66 >= r.y + r.h + 8 && sy + 24 <= DH - 2) drawSpectrumWeb(cx, sy, Math.min(W * 0.62, 920), t);
+  }
 }
 function drawDisconnected(t) { drawWaitingWeb(t, false); }
 
@@ -3536,6 +3687,16 @@ function drawShieldsAndroid(cx, cy, size, t, s, pal) {
 }
 /** Ship centre: hull value + labels + shields — Android drawHull(). */
 function drawEmblemShip(cx, cy, size, t, s, pal) {
+  const bootAt = S.fx.bootAt || 0, BOOT_MS = 1300;
+  if (bootAt > 0 && t - bootAt >= 0 && t - bootAt < BOOT_MS) {
+    // 与移动端 drawHull 一致：一键启动时中心圈显示进度环 + 启动中 + 百分比
+    const p = clamp01((t - bootAt) / BOOT_MS);
+    arcDeg(cx, cy, size * 0.36, -90, 360 * p, argb(pal.hot, 240 / 255), 7);
+    arcDeg(cx, cy, size * 0.36, -90, 360, argb(pal.line2, 90 / 255), 7);
+    txt('启动中', cx, cy + size * 0.03, size * 0.115, argb(pal.cream, 1), 'center', true, false, 'alphabetic');
+    txt(Math.round(p * 100) + '%', cx, cy + size * 0.13, size * 0.055, argb(pal.hot, 240 / 255), 'center', true, true, 'alphabetic');
+    return;
+  }
   if (!s || !powerOn(s)) {
     txt('主电源关闭', cx, cy - size * 0.01, size * 0.105, argb(pal.cream, 235 / 255), 'center', true, false, 'alphabetic');
     txt('POWER OFF', cx, cy + size * 0.085, size * 0.048, argb(pal.dim, 235 / 255), 'center', true, true, 'alphabetic');
@@ -4642,8 +4803,10 @@ function drawRingMenu(s, t) {
     const a0 = RIN - 12, a1 = ROUT + 16;
     g.addColorStop(0, 'rgba(0,0,0,0)');
     g.addColorStop(Math.max(0.01, (a0 - 10) / HALO), 'rgba(0,0,0,0)');
-    g.addColorStop(Math.max(0.02, a0 / HALO), 'rgba(0,0,0,0.60)');
-    g.addColorStop(Math.min(0.99, a1 / HALO), 'rgba(0,0,0,0.62)');
+    g.addColorStop(Math.max(0.02, (a0 - 4) / HALO), 'rgba(0,0,0,0.26)');
+    g.addColorStop(Math.max(0.03, (a0 + 6) / HALO), 'rgba(0,0,0,0.30)');
+    g.addColorStop(Math.min(0.98, (a1 - 4) / HALO), 'rgba(0,0,0,0.30)');
+    g.addColorStop(Math.min(0.99, (a1 + 8) / HALO), 'rgba(0,0,0,0.24)');
     g.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.fillStyle = g; ctx.fillRect(cx - HALO, cy - HALO, HALO * 2, HALO * 2);
   } catch (_) {}
@@ -4731,7 +4894,7 @@ function drawSettingsWeb(t) {
   const pal = P(), W = S.W, DH = S.DH, M = 16;
   const a = clamp01((t - (S.setAt || 0)) / 240);
   ctx.save(); ctx.globalAlpha *= a;
-  ctx.fillStyle = argb(pal.bg, 0.985); ctx.fillRect(0, 0, W, DH);
+  ctx.fillStyle = argb(pal.bg, 1); ctx.fillRect(0, 0, W, DH); // 不透明纯色：与原生上框颜色完全一致，避免色差
   // Meridian-style intro sweep lines
   for (let i = 0; i < 5; i++) { const x = -W * 0.1 + W * 1.25 * fxSmooth(clamp01((t - (S.setAt || 0)) / 520)) + i * 90; line(x, 0, x - 120, DH, argb(pal.line2, 0.10), 1); }
   brackets(M - 2, M - 2, W - 2 * M + 4, DH - 2 * M + 4, 22, argb(pal.mint, 0.58), 1.6);
@@ -4783,6 +4946,7 @@ function drawSettingsWeb(t) {
     });
   } else if (S.setTab === 1) {
     txt(T('配色'), cx + 12, cy + 30, 27, argb(pal.cream, 0.97), 'left', true, false);
+    txt(T('点按为载具模式配色'), cx + 12, cy + 55, 12.5, argb(pal.dim, 0.92), 'left', false, false);
     const cols = 7, gap = 14, bw = (C.w - 24 - (cols - 1) * gap) / cols, bh = 84;
     const brandFill = (b) => b.key === 'BLACK' ? 0xFF0E1013 : (b.key === 'WHITE' ? 0xFFF4F6F9 : (b.key === 'GRAY' ? 0xFF5B626C : lift(b.cols[2], 118)));
     const dragNow = S.themeDrag && S.themeDrag.moved ? S.themeDrag : null;
@@ -4838,22 +5002,56 @@ function drawSettingsWeb(t) {
     fitTxt('DROP COLOUR · NON-PILOT THEME', pt.x + pt.w / 2, pt.y + pt.h - 13, 11, 8, argb(pb ? pAcc : pal.dim, 0.9), 'center', true, true, pt.w - 26);
   } else if (S.setTab === 2) {
     txt(T('声音与反馈'), cx + 12, cy + 30, 27, argb(pal.cream, 0.97), 'left', true, false);
-    const names = ['关闭音效', '清脆', '气泡', '机械', '和弦'];
-    const bw = Math.min(200, (C.w - 24 - 4 * 12) / 5);
-    for (let i = 0; i < 5; i++) {
-      const r = { x: cx + 12 + i * (bw + 12), y: cy + 96, w: bw, h: 78 };
-      const on = S.fb.sound === i, pr = S.pressed === '__setsnd:' + i;
-      bevelBox(r.x, r.y, r.w, r.h, 12, argb(on ? mixColor(pal.panel2, pal.mint, 0.22) : (i === 0 ? mixColor(pal.panel, pal.red, 0.16) : (pr ? pal.panel2 : pal.panel)), 0.94), argb(on ? pal.mint : (i === 0 ? pal.red : pal.line2), on ? 0.95 : 0.6), on ? 2.2 : 1.3);
-      txt(T(names[i]), r.x + r.w / 2, r.y + 34, 21, argb(pal.cream, 0.96), 'center', true, false);
-      txt(i === 0 ? 'SILENT' : ['', 'CLICK', 'POP', 'TICK', 'CHIME'][i], r.x + r.w / 2, r.y + 60, 10, argb(pal.dim, 0.86), 'center', true, true);
-      addHit('__setsnd:' + i, r);
+    // 移动全端：音效播放源（由桥接电脑播放 / 由此设备播放）
+    if (!DESKTOP) {
+      const src = S.fb.source || 'device';
+      const sy = cy + 52, sh = 30;
+      txt(T('音效播放源：'), cx + 12, sy + sh / 2, 15, argb(pal.cream, 0.94), 'left', true, false);
+      const lx = cx + 12 + measureT(T('音效播放源：'), 15, true, false) + 10;
+      const mkSrc = (key, val, label, bx, bw) => {
+        const on = src === val, pr = S.pressed === key;
+        bevelBox(bx, sy, bw, sh, 9, argb(on ? mixColor(pal.panel2, pal.mint, 0.24) : (pr ? pal.panel2 : pal.panel), 0.94), argb(on ? pal.mint : pal.line2, on ? 0.95 : 0.62), on ? 2.0 : 1.3);
+        txt(T(label), bx + bw / 2, sy + sh / 2, 15.5, argb(pal.cream, 0.96), 'center', true, false);
+        addHit(key, { x: bx, y: sy, w: bw, h: sh });
+      };
+      mkSrc('__sound_src:pc', 'pc', '电脑', lx, 84);
+      mkSrc('__sound_src:device', 'device', '此设备', lx + 84 + 10, 96);
     }
-    txt(T('震动反馈'), cx + 12, cy + 206, 17, argb(pal.mint, 0.92), 'left', true, false);
-    const h = { x: cx + 12, y: cy + 224, w: 240, h: 70 };
+    const names = ['关闭音效', '清脆', '气泡', '机械', '和弦', '自定义音效'];
+    const gapS = 12, cwRatio = 1.36;
+    const bw = Math.min(170, (C.w - 24 - 5 * gapS) / (5 + cwRatio));
+    const cw = bw * cwRatio;
+    let sx = cx + 12;
+    const customHold = !!(S.down && S.down.hit && S.down.hit.key === '__setcustom' && !S.down.moved);
+    const customProg = customHold ? clamp01((Date.now() - (S.down.at || Date.now())) / 480) : 0;
+    for (let i = 0; i < 6; i++) {
+      const w = i === 5 ? cw : bw;
+      const r = { x: sx, y: cy + 96, w, h: 78 };
+      sx += w + gapS;
+      const on = S.fb.sound === i, pr = S.pressed === (i === 5 ? '__setcustom' : '__setsnd:' + i);
+      bevelBox(r.x, r.y, r.w, r.h, 12, argb(on ? mixColor(pal.panel2, pal.mint, 0.22) : (i === 0 ? mixColor(pal.panel, pal.red, 0.16) : (pr ? pal.panel2 : pal.panel)), 0.94), argb(on ? pal.mint : (i === 0 ? pal.red : pal.line2), on ? 0.95 : 0.6), on ? 2.2 : 1.3);
+      const fs = i === 5 ? Math.min(19, Math.max(14, r.w / 7.2)) : 21;
+      txt(T(names[i]), r.x + r.w / 2, r.y + 34, fs, argb(pal.cream, 0.96), 'center', true, false);
+      const sub = i === 0 ? 'SILENT' : ['', 'CLICK', 'POP', 'TICK', 'CHIME', 'CUSTOM'][i];
+      txt(sub, r.x + r.w / 2, r.y + 60, 10, argb(pal.dim, 0.86), 'center', true, true);
+      addHit(i === 5 ? '__setcustom' : '__setsnd:' + i, r);
+      if (i === 5) {
+        // 长按进度条：按住时在按钮底部逐步填充，满格提示松手打开文件选择器
+        if (customHold) {
+          const bx = r.x + 14, by = r.y + r.h - 11, bwid = r.w - 28;
+          rr(bx, by, bwid, 4, 2, argb(pal.panel2, 0.92));
+          if (customProg > 0) rr(bx, by, Math.max(2, bwid * customProg), 4, 2, argb(lighten(pal.mint, 0.35), 0.98));
+        }
+        const hint = customHold && customProg >= 1 ? T('松开选择音频文件') : T('长按设置，点按播放');
+        txt(hint, r.x + r.w / 2, r.y + r.h + 14, 11.5, argb(customHold ? lighten(pal.mint, 0.3) : pal.dim, 0.92), 'center', false, false);
+      }
+    }
+    txt(T('震动反馈'), cx + 12, cy + 214, 17, argb(pal.mint, 0.92), 'left', true, false);
+    const h = { x: cx + 12, y: cy + 230, w: 240, h: 70 };
     bevelBox(h.x, h.y, h.w, h.h, 12, argb(S.fb.haptic ? mixColor(pal.panel2, pal.mint, 0.22) : pal.panel, 0.94), argb(S.fb.haptic ? pal.mint : pal.line2, S.fb.haptic ? 0.95 : 0.6), S.fb.haptic ? 2.2 : 1.3);
     txt(T('震动反馈') + '  ' + T(S.fb.haptic ? '开' : '关'), h.x + h.w / 2, h.y + h.h / 2, 21, argb(pal.cream, 0.96), 'center', true, false);
     addHit('__sethap', h);
-    const sv = { x: cx + 272, y: cy + 224, w: 360, h: 70 };
+    const sv = { x: cx + 272, y: cy + 230, w: 360, h: 70 };
     bevelBox(sv.x, sv.y, sv.w, sv.h, 12, argb(pal.panel, 0.92), argb(pal.line2, 0.7), 1.3);
     txt(T('系统震动被关闭？前往系统震动设置'), sv.x + sv.w / 2, sv.y + sv.h / 2, 17, argb(pal.cream, 0.94), 'center', true, false);
     addHit('__setsysvib', sv);
@@ -4876,9 +5074,10 @@ function drawSettingsWeb(t) {
     txt(T('滑动调节 · 按键音效与震动仅作用于星盒界面按钮，不影响游戏内声音。'), cx + 12, cy + 540, 12.5, argb(pal.dim, 0.88), 'left', false, false);
   } else {
     ctx.save(); ctx.beginPath(); ctx.rect(C.x, C.y, C.w, C.h); ctx.clip(); ctx.translate(0, -(S.setScroll || 0));
+    S.hitDy = -(S.setScroll || 0);
     const ax = cx + 12, ay = cy;
     txt(T('关于星盒'), ax, ay + 30, 27, argb(pal.cream, 0.97), 'left', true, false);
-    txt('STARBOX 17.0.0  ·  FOR STAR CITIZEN', ax + 120, ay + 28, 12.5, argb(pal.dim, 0.9), 'left', false, true);
+    txt('STARBOX 17.0.5  ·  FOR STAR CITIZEN', ax + 120, ay + 28, 12.5, argb(pal.dim, 0.9), 'left', false, true);
     txt(T('当前版本'), ax, ay + 82, 17, argb(pal.mint, 0.92), 'left', true, false);
     txt('v' + VERSION + '  ·  Android / iOS PWA / HarmonyOS NEXT', ax + 96, ay + 82, 18, argb(pal.cream, 0.96), 'left', true, false);
     const ub = { x: ax, y: ay + 112, w: 250, h: 70 };
@@ -4922,7 +5121,35 @@ function drawSettingsWeb(t) {
     txt(T('点击投喂作者，加速星盒开发（和让作者熬更多的夜）！'), sp.x + sp.w / 2, sp.y + sp.h + 24, 13, argb(pal.dim, 0.9), 'center', false, false);
     addHit('__setsupport', sp);
     addHit('__setkofi', kp);
-    S.setScrollMax = Math.max(0, sp.y + sp.h + 70 - C.h);
+    S.setScrollMax = Math.max(0, sp.y + sp.h + 150 - C.h);
+    if (DESKTOP && window.StarBoxDesktop) {
+      // 17.0.4-r2 关闭策略：位于「关于星盒」右上角红色退出键下方空白处
+      const pw = 312, ph = 148, px = Math.max(cx + 12, C.x + C.w - pw - 24), py = ay + 14;
+      bevelBox(px, py, pw, ph, 12, argb(pal.panel, 0.78), argb(pal.line2, 0.55), 1.4);
+      txt(T('点击关闭时：'), px + 16, py + 22, 14.5, argb(pal.cream, 0.94), 'left', true, false);
+      const mkBtn = (key, label, bx, by, bw, bh, active) => {
+        const pr = S.pressed === key;
+        bevelBox(bx, by, bw, bh, 8, argb(active ? mixColor(pal.panel2, pal.mint, 0.30) : (pr ? pal.panel2 : pal.panel), 0.96), argb(active ? pal.mint : pal.line2, active ? 0.95 : 0.70), active ? 2.1 : 1.3);
+        txt(T(label), bx + bw / 2, by + bh / 2, 14.5, argb(pal.cream, 0.97), 'center', true, false);
+        addHit(key, { x: bx, y: by, w: bw, h: bh });
+      };
+      const b1 = { x: px + 16, y: py + 42, w: 116, h: 38 };
+      const b2 = { x: px + 16, y: py + 88, w: 116, h: 38 };
+      mkBtn('__setclose_exit', '退出星盒', b1.x, b1.y, b1.w, b1.h, !S.closeAsk && S.closeRemember === 'exit');
+      mkBtn('__setclose_tray', '最小化至托盘', b2.x, b2.y, b2.w, b2.h, !S.closeAsk && S.closeRemember === 'tray');
+      // 右下：每次点击时询问我 [复选框]（方框紧跟在“我”字后面）
+      const lab = T('每次点击时询问我'), fs = 13.5;
+      const lw = measureT(lab, fs, true, false);
+      const askX = px + pw - 18 - (lw + 6 + 16), askY = py + ph - 28;
+      txt(lab, askX, askY, fs, argb(pal.cream, 0.92), 'left', true, false);
+      const cb = { x: askX + lw + 6, y: askY - 8, w: 16, h: 16 };
+      const cbp = S.pressed === '__setclose_ask';
+      rr(cb.x, cb.y, cb.w, cb.h, 3, argb(S.closeAsk ? pal.mint : pal.panel, 0.96), argb(S.closeAsk ? lighten(pal.mint, 0.25) : pal.line2, 0.95), 1.6);
+      if (S.closeAsk) { line(cb.x + 3.5, cb.y + 8.2, cb.x + 6.6, cb.y + 11.4, argb(pal.bg, 0.96), 2); line(cb.x + 6.6, cb.y + 11.4, cb.x + 12.6, cb.y + 4.6, argb(pal.bg, 0.96), 2); }
+      if (cbp) { /* pressed feedback via bevel */ }
+      addHit('__setclose_ask', { x: askX - 8, y: askY - 16, w: lw + 34, h: 32 });
+    }
+    S.hitDy = 0;
     ctx.restore();
   }
   ctx.restore();
@@ -4941,11 +5168,26 @@ function drawSettingsWeb(t) {
     });
   }
   ctx.restore();
-  // 作者署名：无论停留在设置页哪个栏目，右下角空白处常驻显示（仅文字，无底框与圆点）
+  // 17.0.4-r2：作者署名整体上移；原位置放金色「反馈」按钮，点击打开反馈表单（全端一致）
   {
-    const aw = measureT('作者: FUYOO', 21, true, true);
-    const ax0 = W - M - 22 - aw, ay0 = DH - M - 22;
-    txt('作者: FUYOO', ax0, ay0, 21, argb(lighten(mixColor(pal.mint, pal.cream, 0.5), 0.22), 0.98), 'left', true, true);
+    // 与正上方红色退出键左右对齐（退出键 EX_X=W-M-274，宽 176），整体向左移动
+    const AL_X = W - M - 274;
+    const fb = { x: AL_X, y: DH - M - 22 - 46, w: 176, h: 46 };
+    const fpr = S.pressed === '__setfeedback';
+    const aw = measureT('作者: FUYOO', 19, true, true);
+    txt('作者: FUYOO', AL_X + fb.w - aw, fb.y - 24, 20, argb(lighten(mixColor(pal.mint, pal.cream, 0.5), 0.28), 1), 'left', true, true);
+    const g1 = mixColor(0xFFF6C95A, pal.panel, fpr ? 0.32 : 0.16), g2 = mixColor(0xFFC46A1E, pal.panel, fpr ? 0.38 : 0.22);
+    bevelBox(fb.x, fb.y, fb.w, fb.h, 11, argb(g1, 0.96), argb(0xFFFFE08A, 0.96), fpr ? 2.2 : 1.6);
+    bevelBox(fb.x + 2, fb.y + 2, fb.w - 4, fb.h - 4, 9, null, argb(g2, 0.48), 1.1);
+    // 反馈图标（简洁对话气泡）+ 文字，金色底上用深色字保证可读
+    const inkC = 0xFF3A2404;
+    const ix = fb.x + 26, iy = fb.y + fb.h / 2;
+    ctx.save(); ctx.strokeStyle = argb(inkC, 0.92); ctx.lineWidth = 2; ctx.lineJoin = 'round';
+    ctx.beginPath(); ctx.moveTo(ix - 8, iy - 7); ctx.lineTo(ix + 8, iy - 7); ctx.lineTo(ix + 8, iy + 4); ctx.lineTo(ix - 1, iy + 4); ctx.lineTo(ix - 6, iy + 8); ctx.lineTo(ix - 6, iy + 4); ctx.lineTo(ix - 8, iy + 4); ctx.closePath(); ctx.stroke();
+    for (const dx of [-3, 0, 3]) { ctx.beginPath(); ctx.arc(ix + dx, iy - 1.5, 1.1, 0, Math.PI * 2); ctx.fillStyle = argb(inkC, 0.9); ctx.fill(); }
+    ctx.restore();
+    txt(T('反馈'), fb.x + fb.w / 2 + 16, fb.y + fb.h / 2, 21, argb(inkC, 0.96), 'center', true, false);
+    addHit('__setfeedback', fb);
   }
   if (S.themeDrag && S.themeDrag.moved) drawThemeGhostWeb(t);
 }
@@ -5135,7 +5377,12 @@ function drawCustSlotLayer(s, t) {
 
 // ------------------------------------------------------------------ main frame
 function resizeCanvas() {
-  const cssW = window.innerWidth, cssH = window.innerHeight;
+  // 17.0.4：桌面端顶部有 32px 自绘无边框标题栏，画布不再从 y=0 开始，尺寸取画布自身矩形
+  const cr = canvas.getBoundingClientRect();
+  const cssW = Math.max(1, Math.round(cr.width || window.innerWidth));
+  const cssH = Math.max(1, Math.round(cr.height || window.innerHeight));
+  S.cvL = cr.left || 0; S.cvT = cr.top || 0;
+  fitLinkPanelScale();
   let dpr = Math.min(2.5, window.devicePixelRatio || 1);
   if (DESKTOP) {
     // The static backdrop is cached and every shadow blur is gone, so the desktop can afford a
@@ -5158,7 +5405,7 @@ function resizeCanvas() {
 function drawBootSplash(now, el, reveal) {
   const pal = P(), W = S.W, DH = S.DH;
   const t = now;
-  const p = clamp01(el / 2600);
+  const p = clamp01(el / 1800);
   const fade = reveal > 0 ? (1 - fxSmooth(reveal)) : 1;
   ctx.save();
   ctx.globalAlpha = fade;
@@ -5220,26 +5467,34 @@ function draw(now) {
   const k0 = S.dpr * S.scale;
   ctx.setTransform(k0, 0, 0, k0, S.tx * S.dpr, S.ty * S.dpr);
   S.hits = [];
-  const el = now - (S.bootStart || now);
-  if (el < 2740) {
+  // 恢复正式版开场流程：Web 首帧先画中心圈第 0 帧并通知原生壳，等窗口真正显示后由 __sbStartBoot 从 0ms 完整播放
+  if (!S.bootStarted) {
     if (ctx.reset) { try { ctx.reset(); } catch (_) {} ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.setTransform(k0, 0, 0, k0, S.tx * S.dpr, S.ty * S.dpr); }
-    drawBootSplash(now, el, 0);
+    drawBootSplash(now, 0, 0);
     if (!S.bootSignaled) {
       S.bootSignaled = true;
       try { if (window.chrome && window.chrome.webview) window.chrome.webview.postMessage('page-ready'); } catch (_) {}
     }
     return;
   }
+  const el = now - (S.bootStart || now);
+  if (el < 2740) {
+    if (ctx.reset) { try { ctx.reset(); } catch (_) {} ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.setTransform(k0, 0, 0, k0, S.tx * S.dpr, S.ty * S.dpr); }
+    drawBootSplash(now, el, 0);
+    return;
+  }
   drawScene(now);
+  // 17.0.4-r6: exe 端不再叠加通用白色鼠标悬停矩形框（会与切角按钮形成多余白框）；按压反馈由各控件自身绘制
   if (el < 3940) {
     S.hits = [];
     drawBootSplash(now, el, clamp01((el - 2740) / 1200));
   } else if (!S.bootDone) {
     S.bootDone = true;
-    try { if (window.chrome && window.chrome.webview) window.chrome.webview.postMessage('page-ready'); } catch (_) {}
     if (!S.token) { S.status = 'need_pair'; try { openLinkModal(); } catch (_) {} }
   }
 }
+// drawDesktopHover removed in 17.0.4-r6: the generic white hover rectangle around every hit box
+// was visually wrong on chamfered/rotated buttons (e.g. page arrows). Buttons keep press feedback.
 function drawScene(now) {
   S.lastNow = now;
   ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -5265,6 +5520,8 @@ function drawScene(now) {
     if (ringAllowed()) addHit('__ringcenter', { x: 0, y: 0, w: 0, h: 0 }, { circle: { cx: (S.ringC || {}).cx || L.cx, cy: (S.ringC || {}).cy || L.cy, r: ((S.ringC || {}).r || L.ringR) - 2 } });
     if (S.overlays.settings || S.overlays.theme || S.overlays.lang || S.overlays.cust) {
       if (S.ringOpen) closeRing(false);
+      // 叠层打开时只保留叠层自己的命中区，避免底层等待页的不可见命中区造成错误的悬停高亮
+      S.hits = [];
       if (S.overlays.settings) drawSettingsWeb(now);
       else if (S.overlays.theme) drawThemePanel(now);
       else if (S.overlays.lang) drawLangPanel(now);
@@ -5312,20 +5569,24 @@ function drawScene(now) {
   // from ahead; emblem, bottom bar, page-independent info and the top band (drawn later) stay untouched.
   // Mode switches keep their soft scale/fade pop on the body only.
   const fx = S.fx;
+  let drewTop = false;
   if (fx.pageAt && fx.pageSlide) {
-    const fadeT = clamp01((now - fx.pageAt) / 190);
+    // 与移动端完全一致：190ms / 30 位移，翻页只滑动页面绑定部分（侧键网格 + 信息面板）
+    const turnMs = 190, turnSlide = 30;
+    const fadeT = clamp01((now - fx.pageAt) / turnMs);
     const ke = fxSmooth(fadeT);
     if (fadeT < 0.999) {
-      const slide = 30, dir = fx.pageDir || 1;
+      const slide = turnSlide, dir = fx.pageDir || 1;
       const pm = fx.prevMode || md;
       const ppg = fx.prevPage === undefined ? S.page : fx.prevPage;
       const ppp = fx.prevPpage === undefined ? S.playerPage : fx.prevPpage;
+      const prevPal = fx.prevPal || S.pal, curPal = S.pal;
       ctx.save();
       ctx.translate(-dir * slide * ke, 0);
       ctx.globalAlpha *= (1 - ke);
-      fx.ghost = true;
+      fx.ghost = true; S._sceneMode = pm; S.pal = prevPal;
       drawPagePart(s, now, pm, ppg, ppp);
-      fx.ghost = false;
+      S.pal = curPal; S._sceneMode = null; fx.ghost = false;
       ctx.restore();
       ctx.save();
       ctx.translate(dir * slide * (1 - ke), 0);
@@ -5338,14 +5599,35 @@ function drawScene(now) {
       drawChrome(s, now, md);
     }
   } else if (fx.pageAt && fx.modeSlide) {
-    const mp = clamp01((now - fx.pageAt) / 200);
-    if (mp < 1) {
-      const e = fxOutCubic(mp), xa = 0.35 + 0.65 * mp, xk = 1 + 0.02 * (1 - e);
-      ctx.save(); ctx.globalAlpha *= xa;
-      ctx.translate(L.cx, L.cy); ctx.scale(xk, xk); ctx.translate(-L.cx, -L.cy);
-      if (md === 'ship') drawShipBody(s, now); else drawPlayerBody(s, now);
+    // 与移动端一致：模式切换整场景交叉淡入淡出（旧场景 1→1.035 放大淡出，新场景 0.965→1 淡入）
+    const fadeT = clamp01((now - fx.pageAt) / 190), ke = fxSmooth(fadeT);
+    const pm = fx.prevMode || md;
+    const ppg = fx.prevPage === undefined ? S.page : fx.prevPage;
+    const ppp = fx.prevPpage === undefined ? S.playerPage : fx.prevPpage;
+    if (fadeT < 0.999) {
+      const prevPal = fx.prevPal || S.pal, curPal = S.pal;
+      const so = 1 + 0.035 * ke, si = 0.965 + 0.035 * ke;
+      ctx.save();
+      ctx.translate(L.cx, L.cy); ctx.scale(so, so); ctx.translate(-L.cx, -L.cy);
+      ctx.globalAlpha *= (1 - ke);
+      fx.ghost = true; S._sceneMode = pm; S.pal = prevPal;
+      drawPagePart(s, now, pm, ppg, ppp);
+      drawChrome(s, now, pm);
+      drawTopBand(s, now);
+      S.pal = curPal; S._sceneMode = null; fx.ghost = false;
       ctx.restore();
-    } else if (md === 'ship') drawShipBody(s, now); else drawPlayerBody(s, now);
+      ctx.save();
+      ctx.translate(L.cx, L.cy); ctx.scale(si, si); ctx.translate(-L.cx, -L.cy);
+      ctx.globalAlpha *= ke;
+      drawPagePart(s, now, md, S.page, S.playerPage);
+      drawChrome(s, now, md);
+      drawTopBand(s, now);
+      ctx.restore();
+      drewTop = true;
+    } else {
+      drawPagePart(s, now, md, S.page, S.playerPage);
+      drawChrome(s, now, md);
+    }
   } else {
     drawPagePart(s, now, md, S.page, S.playerPage);
     drawChrome(s, now, md);
@@ -5355,7 +5637,7 @@ function drawScene(now) {
   if (ringAllowed()) {
     addHit('__ringcenter', { x: 0, y: 0, w: 0, h: 0 }, { circle: { cx: (S.ringC || {}).cx || L.cx, cy: (S.ringC || {}).cy || L.cy, r: ((S.ringC || {}).r || L.ringR) - 2 } });
   } else if (S.ringOpen) closeRing(false);
-  drawTopBand(s, now);
+  if (!drewTop) drawTopBand(s, now);
   // alert wash + edge band above UI
   if (S.alert.prevAlpha > 0.005) drawAlertLayer(alertColor(S.alert.prevLvl), S.alert.prevAlpha, S.alert.prevLvl, now, false);
   if (S.alert.alpha > 0.005) drawAlertLayer(alertColor(S.alert.lvl), S.alert.alpha, S.alert.lvl, now, false);
@@ -5363,10 +5645,10 @@ function drawScene(now) {
   else if (!ringAllowed() && S.ringOpen) closeRing(false);
   // overlays
   if (S.overlays.notifSettings) S.overlays.notifSettings = false;
-  else if (S.overlays.settings) drawSettingsWeb(now);
-  else if (S.overlays.theme) drawThemePanel(now);
-  else if (S.overlays.lang) drawLangPanel(now);
-  else if (S.overlays.cust) { drawCustPanel(now); drawCustSlotLayer(s, now); }
+  else if (S.overlays.settings) { S.hits = []; drawSettingsWeb(now); }
+  else if (S.overlays.theme) { S.hits = []; drawThemePanel(now); }
+  else if (S.overlays.lang) { S.hits = []; drawLangPanel(now); }
+  else if (S.overlays.cust) { S.hits = []; drawCustPanel(now); drawCustSlotLayer(s, now); }
   else if (S.emoteDrag && S.emoteDrag.moved) { drawEmoteDragGhost(now); }
   drawIntro(now);
   if (S.connected && !S.preview) drawBoardingWeb(now);
@@ -5375,33 +5657,201 @@ function drawScene(now) {
 }
 
 // ------------------------------------------------------------------ interactions
-function vxy(ev) { return { x: (ev.clientX - S.tx) / S.scale, y: (ev.clientY - S.ty) / S.scale }; }
-let _keyAudioCtx = null;
+function vxy(ev) { return { x: (ev.clientX - (S.cvL || 0) - S.tx) / S.scale, y: (ev.clientY - (S.cvT || 0) - S.ty) / S.scale }; }
+let _keyAudioCtx = null, _keySources = [], _keyCustomSource = null;
+let _keyCustomBuffer = null, _keyCustomName = '', _keyCustomDataUrl = '', _keyCustomSynced = false, _keyCustomStart = 0;
+let _keyPresetBuffers = {}, _keyPresetRate = 0;
 function saveFeedback() { saveStore(); }
-function playKeyTone(kind) {
+// 低延迟音频上下文：pre-render 预置音色为 AudioBuffer，按下即直接 start(0)，不做实时节点调度
+function warmKeyAudio() {
   try {
     const AC = window.AudioContext || window.webkitAudioContext;
-    if (!AC) return;
+    if (!AC) return null;
+    if (!_keyAudioCtx) {
+      try { _keyAudioCtx = new AC({ latencyHint: 'interactive' }); }
+      catch (_) { _keyAudioCtx = new AC(); }
+      ensureKeyPresetBuffers(_keyAudioCtx);
+    }
+    if (_keyAudioCtx.state === 'suspended') { try { _keyAudioCtx.resume(); } catch (_) {} }
+    return _keyAudioCtx;
+  } catch (_) { return null; }
+}
+function stopActiveKeySounds() {
+  for (const n of _keySources) { try { n.stop(); } catch (_) {} }
+  _keySources = [];
+  if (_keyCustomSource) { try { _keyCustomSource.stop(); } catch (_) {} _keyCustomSource = null; }
+}
+// 与旧 WebAudio oscillator 相同的音色参数，提前合成为 PCM 缓冲
+function buildKeyPresetBuffer(ac, kind) {
+  const sr = ac.sampleRate;
+  const dur = kind === 1 ? 0.060 : (kind === 2 ? 0.100 : (kind === 3 ? 0.070 : 0.290));
+  const n = Math.max(1, Math.ceil(sr * dur));
+  const buf = ac.createBuffer(1, n, sr), d = buf.getChannelData(0);
+  const add = (wave, f0, f1, D, gain) => {
+    const cnt = Math.min(n, Math.ceil(D * sr));
+    const logr = f1 && f1 !== f0 ? Math.log(f1 / f0) : 0;
+    for (let i = 0; i < cnt; i++) {
+      // 从第 0.25 个采样点起振并立即满幅：去掉起始静音/慢起音，按下第一帧即可出声
+      const tt = (i + 0.25) / sr, u = tt / D;
+      const ph = logr ? 2 * Math.PI * f0 * D / logr * (Math.pow(f1 / f0, u) - 1) : 2 * Math.PI * f0 * tt;
+      let s;
+      if (wave === 'sine') s = Math.sin(ph);
+      else if (wave === 'square') s = Math.sin(ph) >= 0 ? 1 : -1;
+      else { const p = ph / (2 * Math.PI); s = 2 * Math.abs(2 * (p - Math.floor(p + 0.5))) - 1; }
+      const env = Math.exp(Math.log(1e-4) * tt / Math.max(0.001, D));
+      d[i] += s * env * gain;
+    }
+  };
+  if (kind === 1) add('triangle', 1900, 1450, 0.055, 1.0);
+  else if (kind === 2) add('sine', 360, 1080, 0.095, 1.0);
+  else if (kind === 3) { add('square', 420, 420, 0.060, 0.45); add('triangle', 840, 840, 0.045, 0.55); }
+  else { add('sine', 880, 880, 0.28, 0.42); add('sine', 1109, 1109, 0.28, 0.34); add('sine', 1319, 1319, 0.28, 0.34); }
+  return buf;
+}
+function ensureKeyPresetBuffers(ac) {
+  if (!ac) return;
+  if (_keyPresetRate === ac.sampleRate && _keyPresetBuffers[1]) return;
+  _keyPresetRate = ac.sampleRate;
+  _keyPresetBuffers = {};
+  for (let k = 1; k <= 4; k++) { try { _keyPresetBuffers[k] = buildKeyPresetBuffer(ac, k); } catch (_) {} }
+}
+function sendComputerKeySound(kind, vol, includeCustom) {
+  try {
+    if (!S.token) return;
+    const body = { kind: kind | 0, volume: Math.round(vol || 0) };
+    if (kind === 5 && includeCustom && _keyCustomDataUrl) {
+      body.data = String(_keyCustomDataUrl).split(',')[1] || '';
+      body.name = _keyCustomName || 'custom';
+      _keyCustomSynced = true;
+    }
+    fetch(getBase() + '/api/key-sound', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-MFD-Token': S.token }, body: JSON.stringify(body), cache: 'no-store' }).catch(() => {});
+  } catch (_) {}
+}
+function playCustomKeySound(vol) {
+  const ac = warmKeyAudio(); if (!ac || !_keyCustomBuffer) return false;
+  stopActiveKeySounds();
+  try {
+    if (ac.state === 'suspended') { try { ac.resume(); } catch (_) {} }
+    const src = ac.createBufferSource(), g = ac.createGain();
+    src.buffer = _keyCustomBuffer;
+    g.gain.value = clamp(vol, 0, 1) * 0.9;
+    src.connect(g); g.connect(ac.destination);
+    src.onended = () => { if (_keyCustomSource === src) _keyCustomSource = null; };
+    src.start(0, _keyCustomStart || 0); // 跳过音频开头自带的静音段；旧音效已被 stopActiveKeySounds 打断
+    _keyCustomSource = src; _keySources.push(src);
+    return true;
+  } catch (_) { return false; }
+}
+function playKeyTone(kind) {
+  try {
     const vol = clamp((S.fb.volume === undefined ? 80 : S.fb.volume) / 100, 0, 1);
     if (kind <= 0 || vol <= 0) return;
-    if (!_keyAudioCtx) _keyAudioCtx = new AC();
-    const ac = _keyAudioCtx;
-    try { if (ac.state === 'suspended') ac.resume(); } catch (_) {}
-    const now = ac.currentTime, peak = 0.016 + 0.44 * vol;
-    const beep = (type, f0, f1, dur, gainMul, delay) => {
-      const o = ac.createOscillator(), g = ac.createGain();
-      const t0 = now + (delay || 0);
-      o.type = type; o.frequency.setValueAtTime(f0, t0);
-      if (f1 && f1 !== f0) o.frequency.exponentialRampToValueAtTime(f1, t0 + dur);
-      g.gain.setValueAtTime(0.0001, t0);
-      g.gain.exponentialRampToValueAtTime(Math.max(0.0002, peak * gainMul), t0 + 0.006);
-      g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
-      o.connect(g); g.connect(ac.destination); o.start(t0); o.stop(t0 + dur + 0.02);
-    };
-    if (kind === 1) { beep('triangle', 1900, 1450, 0.055, 1.0, 0); }                 // 清脆 click
-    else if (kind === 2) { beep('sine', 360, 1080, 0.095, 1.0, 0); }                // 气泡 pop
-    else if (kind === 3) { beep('square', 420, 420, 0.060, 0.45, 0); beep('triangle', 840, 840, 0.045, 0.55, 0); } // 机械 tick
-    else { beep('sine', 880, 880, 0.28, 0.42, 0); beep('sine', 1109, 1109, 0.28, 0.34, 0); beep('sine', 1319, 1319, 0.28, 0.34, 0); } // 和弦 chime
+    // 移动端可选由桥接电脑播放；电脑端始终本机播放
+    if (!DESKTOP && S.fb.source === 'pc') { sendComputerKeySound(kind, vol * 100, kind === 5 && !_keyCustomSynced); return; }
+    if (!DESKTOP && S.fb.source !== 'device') return; // 两个播放源都未激活：不发声
+    if (kind === 5) { playCustomKeySound(vol); return; }
+    const ac = warmKeyAudio();
+    if (!ac) return;
+    ensureKeyPresetBuffers(ac);
+    const buf = _keyPresetBuffers[kind | 0];
+    if (!buf) return;
+    if (ac.state === 'suspended') { try { ac.resume(); } catch (_) {} }
+    stopActiveKeySounds();
+    const src = ac.createBufferSource(), g = ac.createGain();
+    src.buffer = buf;
+    g.gain.value = 0.016 + 0.44 * vol;
+    src.connect(g); g.connect(ac.destination);
+    src.start(0); // 点击后立刻播放，同一时刻只允许一个按键音效
+    _keySources.push(src);
+  } catch (_) {}
+}
+// 自定义音效持久化（IndexedDB 保存原始文件，刷新/重开后仍可使用）
+function _customSoundDb() {
+  return new Promise((res, rej) => {
+    try {
+      const rq = indexedDB.open('starbox-audio', 1);
+      rq.onupgradeneeded = () => { try { rq.result.createObjectStore('files'); } catch (_) {} };
+      rq.onsuccess = () => res(rq.result); rq.onerror = () => rej(rq.error);
+    } catch (e) { rej(e); }
+  });
+}
+async function saveCustomSoundBlob(file) {
+  try {
+    const db = await _customSoundDb();
+    await new Promise((res, rej) => {
+      const tx = db.transaction('files', 'readwrite');
+      tx.objectStore('files').put({ name: file.name, type: file.type || 'audio/mpeg', data: file }, 'custom');
+      tx.oncomplete = res; tx.onerror = () => rej(tx.error);
+    });
+  } catch (_) {}
+}
+async function loadCustomSoundBlob() {
+  try {
+    const db = await _customSoundDb();
+    const rec = await new Promise((res) => {
+      const tx = db.transaction('files', 'readonly'); const rq = tx.objectStore('files').get('custom');
+      rq.onsuccess = () => res(rq.result || null); rq.onerror = () => res(null);
+    });
+    if (!rec || !rec.data) return;
+    const file = rec.data instanceof Blob ? rec.data : new Blob([rec.data], { type: rec.type || 'audio/mpeg' });
+    await setCustomSoundFromBlob(file, rec.name || 'custom');
+  } catch (_) {}
+}
+// 检测音频开头的静音/编码器预热段，返回应跳过的秒数（最多 2 秒；永远不会跳过整段音频）
+function leadingSilenceSec(buf) {
+  try {
+    if (!buf || !buf.length) return 0;
+    const sr = buf.sampleRate || 44100, ch = buf.numberOfChannels || 1;
+    const maxScan = Math.min(buf.length, Math.floor(sr * 2));
+    const data = [];
+    for (let c = 0; c < ch; c++) data.push(buf.getChannelData(c));
+    const th = 0.002; // -54 dBFS：低于此值视为静音
+    for (let i = 0; i < maxScan; i++) {
+      for (let c = 0; c < ch; c++) {
+        if (Math.abs(data[c][i]) > th) return Math.min(Math.max(0, i - 1) / sr, Math.max(0, buf.duration - 0.025));
+      }
+    }
+  } catch (_) {}
+  return 0;
+}
+async function setCustomSoundFromBlob(file, name) {
+  try {
+    const type = String(file.type || '').toLowerCase();
+    const isAudio = type.startsWith('audio/') || /\.(mp3|wav|ogg|m4a|aac|flac|opus|webm)$/i.test(String(name || file.name || ''));
+    if (!isAudio) { try { notify(T('仅支持音频文件'), false); } catch (_) {} return false; }
+    const buf = await file.arrayBuffer();
+    const ac = warmKeyAudio(); if (!ac) return false;
+    const audioBuf = await new Promise((res, rej) => { try { ac.decodeAudioData(buf.slice(0), res, rej); } catch (e) { rej(e); } });
+    _keyCustomBuffer = audioBuf;
+    _keyCustomStart = leadingSilenceSec(audioBuf);
+    _keyCustomName = name || file.name || '自定义音效';
+    S.fb.customName = _keyCustomName;
+    _keyCustomSynced = false;
+    try {
+      const dataUrl = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(file); });
+      _keyCustomDataUrl = String(dataUrl || '');
+    } catch (_) { _keyCustomDataUrl = ''; }
+    await saveCustomSoundBlob(new File([file], _keyCustomName, { type: file.type || 'audio/mpeg' }));
+    saveFeedback();
+    try { notify(T('自定义音效已更新'), true); } catch (_) {}
+    return true;
+  } catch (_) { try { notify(T('音频解码失败，请更换文件'), false); } catch (_) {} return false; }
+}
+function openCustomSoundPicker() {
+  try {
+    let inp = document.getElementById('sbCustomSoundInput');
+    if (!inp) {
+      inp = document.createElement('input');
+      inp.id = 'sbCustomSoundInput'; inp.type = 'file'; inp.accept = 'audio/*';
+      inp.style.position = 'fixed'; inp.style.left = '-9999px'; inp.style.width = '1px'; inp.style.height = '1px';
+      inp.addEventListener('change', async () => {
+        const f = inp.files && inp.files[0];
+        inp.value = '';
+        if (f) await setCustomSoundFromBlob(f, f.name);
+      });
+      document.body.appendChild(inp);
+    }
+    inp.click();
   } catch (_) {}
 }
 function haptic(ms) {
@@ -5421,14 +5871,71 @@ function updateWebSlider(key, x) {
   if (key === '__setvol') S.fb.volume = v;
   else S.fb.level = v;   // adjusting strength must never re-enable vibration by itself
 }
+function fitLinkPanelScale() {
+  const panel = document.querySelector('#linkModal .link-panel');
+  if (!panel) return;
+  const full = document.documentElement.classList.contains('desk-full');
+  const nativeTb = !!(window.StarBoxDesktop && window.StarBoxDesktop.nativeTitlebar);
+  const top = (DESKTOP && !full && !nativeTb) ? 32 : 0;
+  const availW = Math.max(180, window.innerWidth - 16);
+  const availH = Math.max(140, window.innerHeight - top - 16);
+  let ls = Math.min(1, availW / 1120, availH / 760);
+  // 17.0.4-r2：电脑屏幕大，exe 端连接页不再铺满整屏；移动端保持原有满尺寸自适应
+  if (DESKTOP) ls = Math.min(ls, 0.78) * 0.84;
+  ls = Math.max(0.18, ls);
+  panel.style.setProperty('--ls', String(Math.round(ls * 10000) / 10000));
+  panel.style.marginLeft = '0';
+}
+function refreshLinkModalStatus() {
+  const modal = $('linkModal');
+  if (!modal || modal.hidden) return;
+  const stEl = $('linkStatus'), dot = $('linkDot');
+  if (!stEl || !dot) return;
+  let text = T('等待连接'), cls = 'idle';
+  if (S._linkFeedback) {
+    text = S._linkFeedback.text; cls = S._linkFeedback.kind || 'err';
+  } else if (S.token) {
+    const ls = String(S.liveStatus || S.status || '').toLowerCase();
+    if (S.connected && ls === 'live') { text = T('已连接'); cls = 'live'; }
+    else if (S.connected && ls === 'stale') { text = T('遥测数据停更'); cls = 'warn'; }
+    else if (ls === 'auth_error') { text = T('遥测口令被拒绝'); cls = 'err'; }
+    else if (S.connected && ls === 'offline') { text = T('桥接已连接 · 游戏离线'); cls = 'warn'; }
+    else if (S.status === 'connecting' || S.es) { text = T('正在连接…'); cls = 'warn'; }
+    else if (S.linkLost || S.status === 'offline') { text = T('无法连接桥接'); cls = 'err'; }
+  }
+  stEl.textContent = T('状态') + ' ' + text;
+  dot.className = 'link-dot' + (cls === 'live' ? ' live' : cls === 'warn' ? ' warn' : cls === 'err' ? ' err' : '');
+  stEl.parentElement.className = 'link-status' + (cls === 'idle' ? '' : ' ' + cls);
+}
+function setLinkFeedback(text, kind) {
+  S._linkFeedback = text ? { text: String(text), kind: kind || 'err' } : null;
+  refreshLinkModalStatus();
+}
+function closeLinkModal() {
+  const m = $('linkModal'); if (m) m.hidden = true;
+  if (S._linkTimer) { clearInterval(S._linkTimer); S._linkTimer = 0; }
+  const b = $('linkOk'); if (b) b.disabled = false;
+}
 function openLinkModal() {
   if (S.ringOpen) closeRing(false);
   $('inHost').value = S.host || '';
   $('inToken').value = S.token || '';
   $('inPass').value = S.pass || '';
   $('linkErr').hidden = true;
+  S._linkFeedback = null;
+  applyLinkTheme(true);
   $('linkModal').hidden = false;
-  setTimeout(() => { try { $('inToken').focus(); } catch (_) {} }, 60);
+  fitLinkPanelScale();
+  refreshLinkModalStatus();
+  if (S._linkTimer) clearInterval(S._linkTimer);
+  S._linkTimer = setInterval(refreshLinkModalStatus, 500);
+  setTimeout(() => {
+    try {
+      if (!$('inHost').value.trim()) $('inHost').focus();
+      else if (!$('inToken').value.trim()) $('inToken').focus();
+      else $('inHost').focus();
+    } catch (_) {}
+  }, 60);
 }
 function enterPreview() {
   if (S.ringOpen) closeRing(false);
@@ -5458,9 +5965,13 @@ function exitPreview() {
 }
 function togglePreviewMode() {
   if (S.ringOpen) closeRing(false);
+  const fx = S.fx, pm = effectiveMode();
+  fx.prevMode = pm; fx.prevPage = S.page; fx.prevPpage = S.playerPage; fx.prevPal = S.pal;
+  S.xfadeAt = Date.now(); S.xfadePrevMode = pm;
   S.previewMode = S.previewMode === 'ship' ? 'player' : 'ship'; S.playerPage = Math.min(S.playerPage, playerPages() - 1);
-  S.xfadeAt = Date.now(); S.xfadePrevMode = S.previewMode === 'ship' ? 'player' : 'ship';
-  applyCurrentTheme(false); haptic(12);
+  applyCurrentTheme(false);
+  fx.pageAt = Date.now(); fx.pageSlide = 0; fx.modeSlide = 1; fx.ghost = false;
+  haptic(12);
 }
 function openCustomizer(mode) {
   S.overlays.cust = true; S.custMode = mode || effectiveMode(); S.custTab = 0; S.custScroll = 0; S.custDrag = null; S.custHover = null;
@@ -5723,7 +6234,7 @@ function fireClick(key, hit) {
     return;
   }
   haptic(10);
-  if (S.fb.sound > 0 && !key.startsWith('__setsnd:') && key !== '__setexit') playKeyTone(S.fb.sound);
+  if (S.fb.sound > 0 && !key.startsWith('__setsnd:') && !key.startsWith('__sound_src:') && key !== '__setcustom' && key !== '__setexit') playKeyTone(S.fb.sound);
   if (key === '__ringcenter') { toggleRing(); return; }
   if (key.indexOf('__ring:') === 0) { fireRing(key); return; }
   if (S.ringOpen) closeRing(true);
@@ -5740,12 +6251,25 @@ function fireClick(key, hit) {
     if (key === 'theme:follow') { followTheme(); return; }
     if (key.startsWith('theme:')) { chooseTheme(key.slice(6)); return; }
     if (key.startsWith('__setsnd:')) { S.fb.sound = clamp(parseInt(key.slice(9), 10) || 0, 0, 4); saveFeedback(); if (S.fb.sound > 0) playKeyTone(S.fb.sound); return; }
+    if (key === '__setcustom') {
+      if (!_keyCustomBuffer) { notify(T('长按选择自定义音频文件'), true); return; }
+      S.fb.sound = 5; saveFeedback(); playKeyTone(5); return;
+    }
+    if (key.startsWith('__sound_src:')) {
+      const want = key.slice(12), cur = S.fb.source || 'device';
+      S.fb.source = cur === want ? '' : want; saveFeedback();
+      return;
+    }
     if (key === '__sethap') { S.fb.haptic = !S.fb.haptic; saveFeedback(); haptic(16); return; }
     if (key.startsWith('__sethaplvl:')) { S.fb.level = clamp(parseInt(key.slice(12), 10) || 0, 0, 100); saveFeedback(); haptic(16); return; }
     if (key === '__setsysvib') { notify(T('请到手机系统设置中开启触感反馈或震动；星盒按钮震动会跟随系统开关。'), true); return; }
     if (key === '__checkupdate') { checkUpdate(true); return; }
-    if (key === '__setsupport') { try { window.open('https://ifdian.net/a/StarBoxSC/plan', '_blank', 'noopener'); } catch (_) {} return; }
-    if (key === '__setkofi') { try { window.open('https://ko-fi.com/fuyoosc', '_blank', 'noopener'); } catch (_) {} return; }
+    if (key === '__setsupport') { openExternalUrl('https://ifdian.net/a/StarBoxSC/plan'); return; }
+    if (key === '__setkofi') { openExternalUrl('https://ko-fi.com/fuyoosc'); return; }
+    if (key === '__setfeedback') { openExternalUrl(FEEDBACK_URL); return; }
+    if (key === '__setclose_exit') { setDeskClosePolicy('exit', false); return; }
+    if (key === '__setclose_tray') { setDeskClosePolicy('tray', false); return; }
+    if (key === '__setclose_ask') { setDeskClosePolicy(S.closeRemember, !S.closeAsk); return; }
     return;
   }
   if (S.overlays.theme) {
@@ -5797,6 +6321,7 @@ function longPressAction() {
     return;
   }
   if (key === '__notif') { S.lpFired = true; S.pressed = null; return; }
+  if (key === '__setcustom') { S.lpFired = true; S.pressed = null; haptic(28); openCustomSoundPicker(); return; }
   if (hit && hit.long === 'emote' && S.down) {
     const id = key.slice(6);
     if (!id) return;
@@ -5824,12 +6349,13 @@ function setCustomizerFromSlot(hit) {
 function onPointerDown(ev) {
   if (ev.button !== undefined && ev.button !== 0 && ev.pointerType === 'mouse') return;
   ev.preventDefault();
+  warmKeyAudio(); // 用户手势内立即唤醒音频，保证点击音效零延迟
   keepAwake();
   // boarding title card: swallow taps while it runs (no click-to-skip in 17.0.0 final)
   if (boardActiveWeb(Date.now())) { S.pressed = null; keepAwake(); return; }
   try { canvas.setPointerCapture(ev.pointerId); } catch (_) {}
   const p = vxy(ev), hit = hitAt(p.x, p.y);
-  S.down = { x: p.x, y: p.y, ox: p.x, oy: p.y, hit, moved: false, scroll: null };
+  S.down = { x: p.x, y: p.y, ox: p.x, oy: p.y, hit, moved: false, scroll: null, at: Date.now() };
   S.lpFired = false; S.holdFired = false;
   // scroll gesture inside customiser area
   if (S.overlays.cust && (!hit || !hit.key.startsWith('cust:'))) {
@@ -5947,6 +6473,10 @@ function onPointerUp(ev) {
     S.emoteDrag = null;   // 没拖动 → 走普通点击（播放表情），由下面的 fireClick 处理
   }
   const key = S.pressed; S.pressed = null;
+  // 自定义音效：必须在 pointerup 用户手势内触发文件选择器（长按 ≥480ms 设置；普通点按播放）
+  if (key === '__setcustom' && !d.moved && S.overlays.settings && S.setTab === 2 && Date.now() - (d.at || Date.now()) >= 480) {
+    S.lpFired = true; haptic(28); openCustomSoundPicker(); return;
+  }
   if (S.holdFired) { S.holdFired = false; return; }
   if (S.lpFired) return;
   if (key && !d.moved) {
@@ -6096,10 +6626,132 @@ function keepAwake() {
     }
   } catch (_) {}
 }
+function applyDesktopWindowChrome(full, max) {
+  const html = document.documentElement;
+  html.classList.toggle('desk-full', !!full);
+  html.classList.toggle('desk-max', !!max && !full);
+  try { fitLinkPanelScale(); } catch (_) {}
+  setTimeout(() => { try { resizeCanvas(); } catch (_) {} }, 0);
+  setTimeout(() => { try { resizeCanvas(); } catch (_) {} }, 220);
+}
+function deskEdgeDir(x, y) {
+  const w = window.innerWidth, h = window.innerHeight, t = 6;
+  const nativeTb = !!(window.StarBoxDesktop && window.StarBoxDesktop.nativeTitlebar);
+  // 原生标题栏负责上边/上角缩放；WebView 区域只负责左右与下边
+  if (nativeTb) {
+    const l = x <= t, r = x >= w - t, b = y >= h - t;
+    if (!(l || r || b)) return '';
+    let d = '';
+    if (b) d += 'bottom';
+    if (l) d += 'left'; else if (r) d += 'right';
+    return d;
+  }
+  const l = x <= t, r = x >= w - t, tp = y <= t, b = y >= h - t;
+  if (!(l || r || tp || b)) return '';
+  let d = '';
+  if (tp) d += 'top'; else if (b) d += 'bottom';
+  if (l) d += 'left'; else if (r) d += 'right';
+  return d;
+}
+function deskEdgeCursor(d) {
+  if (d === 'left' || d === 'right') return 'ew-resize';
+  if (d === 'top' || d === 'bottom') return 'ns-resize';
+  if (d === 'topleft' || d === 'bottomright') return 'nwse-resize';
+  if (d === 'topright' || d === 'bottomleft') return 'nesw-resize';
+  return '';
+}
+function syncDeskClosePolicy(cp) {
+  if (!cp) return;
+  if (typeof cp.ask === 'boolean') S.closeAsk = cp.ask;
+  if (cp.action === 'exit' || cp.action === 'tray') S.closeRemember = cp.action;
+  else if (cp.action === '') S.closeRemember = '';
+}
+function setDeskClosePolicy(action, ask) {
+  S.closeRemember = (action === 'exit' || action === 'tray') ? action : S.closeRemember;
+  S.closeAsk = !!ask;
+  applyCurrentTheme(false);
+  try { if (window.StarBoxDesktop && typeof window.StarBoxDesktop.setClosePolicy === 'function') window.StarBoxDesktop.setClosePolicy({ action: S.closeRemember || '', ask: S.closeAsk }); } catch (_) {}
+}
+function initDesktopChrome() {
+  if (!DESKTOP) return;
+  const api = window.StarBoxDesktop || null;
+  const html = document.documentElement;
+  if (api && api.nativeTitlebar) html.classList.add('desk-native');
+  try { syncDeskClosePolicy(api && api.closePolicy); } catch (_) {}
+  window.addEventListener('starbox-desktop-close-policy', e => { try { syncDeskClosePolicy(e.detail); applyCurrentTheme(true); } catch (_) {} });
+  applyDesktopWindowChrome(!!(api && api.fullscreen), !!(api && api.maximized));
+  const drag = $('dtbDrag');
+  if (drag) {
+    let lastDown = 0;
+    drag.addEventListener('pointerdown', e => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      const now = Date.now();
+      if (now - lastDown < 340) {
+        lastDown = 0;
+        try { api && api.toggleMaximize && api.toggleMaximize(); } catch (_) {}
+        return;
+      }
+      lastDown = now;
+      try { api && api.drag && api.drag(); } catch (_) {}
+    });
+  }
+  const bind = (id, fn) => { const el = $(id); if (el) el.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); try { if (api && api[fn]) api[fn](); } catch (_) {} }); };
+  bind('dtbMin', 'minimize');
+  bind('dtbMax', 'toggleMaximize');
+  bind('dtbClose', 'close');
+  // 无边框窗口：在画布 / 页面四边四角按下时，交给原生窗口缩放循环
+  window.addEventListener('pointerdown', e => {
+    if (!api || !api.resize || e.button !== 0 && e.pointerType === 'mouse') return;
+    if (S.deskFull || api.fullscreen || api.maximized) return;
+    if (e.target && e.target.closest && e.target.closest('.dtb-btns')) return;
+    const d = deskEdgeDir(e.clientX, e.clientY);
+    if (!d) return;
+    e.preventDefault(); e.stopPropagation();
+    try { api.resize(d); } catch (_) {}
+  }, true);
+  window.addEventListener('pointermove', e => {
+    if (!api || S.deskFull || api.fullscreen || api.maximized) { if (html.style.cursor) html.style.cursor = ''; return; }
+    if (e.target && e.target.closest && e.target.closest('.dtb-btns')) { if (html.style.cursor) html.style.cursor = ''; return; }
+    const cur = deskEdgeCursor(deskEdgeDir(e.clientX, e.clientY));
+    if (html.style.cursor !== cur) html.style.cursor = cur;
+  }, true);
+  window.addEventListener('starbox-desktop-window', e => {
+    const full = !!(e.detail && e.detail.full), max = !!(e.detail && e.detail.maximized);
+    S.deskFull = full;
+    applyDesktopWindowChrome(full, max);
+  });
+  // WebView2 内键盘事件不一定冒泡到 WinForms；F11 全屏 / Esc 退出全屏由页面直接转发
+  document.addEventListener('keydown', e => {
+    if (e.key === 'F11') {
+      e.preventDefault();
+      try { api && api.toggleFullscreen && api.toggleFullscreen(); } catch (_) {}
+    } else if (e.key === 'Escape' && S.deskFull && $('linkModal').hidden) {
+      e.preventDefault();
+      try { api && api.toggleFullscreen && api.toggleFullscreen(); } catch (_) {}
+    }
+  });
+}
 function init() {
   restoreLink();
-  S.bootStart = Date.now() - (window.__SB_BOOT_ELAPSED__ || 0);
-  S.bootSignaled = false; S.bootDone = false;
+  // 桥接心跳看门狗：SSE 在部分 WebView2 版本里不会及时触发 error，只要 6 秒收不到任何事件就判定桥接已关闭
+  try {
+    setInterval(() => {
+      if (S.connected && !S.preview && S.lastStreamAt && Date.now() - S.lastStreamAt > 6000) {
+        try { doDisconnect('heartbeat-timeout'); } catch (_) {}
+      }
+    }, 1000);
+  } catch (_) {}
+  S.bootStart = 0;
+  S.bootSignaled = false; S.bootDone = false; S.bootStarted = false;
+  // 原生桌面壳显示窗口后调用；普通网页/移动端没有原生壳，直接在首帧开始官方开场动画
+  if (!(window.chrome && window.chrome.webview && window.StarBoxDesktop)) {
+    S.bootStarted = true; S.bootStart = Date.now();
+  }
+  window.__sbStartBoot = function () {
+    S.bootStart = Date.now(); S.bootStarted = true; S.bootDone = false;
+    try { draw(Date.now()); } catch (_) {}
+  };
   // 再加一端：新实例优先读取命令行带过来的 spawncfg（跨 WebView2 进程可靠），旧 localStorage 标记作为兜底
   try {
     let cfg = null;
@@ -6118,7 +6770,10 @@ function init() {
       if (cfg.settings) { S.overlays.settings = true; S.setAt = Date.now(); S.setTabAt = Date.now(); S.setScroll = 0; S.setTab = Math.max(0, cfg.setTab | 0); }
     }
   } catch (_) {}
-  S.fb = Object.assign({ sound: 1, haptic: true, level: 60, volume: 80 }, stored.fb || {});
+  S.fb = Object.assign({ sound: 1, haptic: true, level: 60, volume: 80, source: 'device', customName: '' }, stored.fb || {});
+  if (S.fb.sound !== 5) S.fb.sound = clamp(S.fb.sound | 0, 0, 4);
+  if (S.fb.source !== 'pc' && S.fb.source !== 'device' && S.fb.source !== '') S.fb.source = 'device';
+  if (typeof loadCustomSoundBlob === 'function') setTimeout(() => { try { loadCustomSoundBlob(); } catch (_) {} }, 60);
 S.fb.level = S.fb.level <= 2 ? (S.fb.level === 0 ? 35 : S.fb.level === 1 ? 60 : 90) : clamp(Math.round(S.fb.level), 0, 100);
 S.fb.volume = clamp(Math.round(S.fb.volume === undefined ? 80 : S.fb.volume), 0, 100);
   refreshActions(true);
@@ -6135,6 +6790,12 @@ S.fb.volume = clamp(Math.round(S.fb.volume === undefined ? 80 : S.fb.volume), 0,
   canvas.addEventListener('pointermove', onPointerMove, { passive: false });
   canvas.addEventListener('pointerup', onPointerUp, { passive: false });
   canvas.addEventListener('pointercancel', onPointerCancel, { passive: false });
+  // 17.0.4-r2 exe 桌面鼠标悬停：记录指针位置，统一绘制“待点击”边框高亮
+  canvas.addEventListener('pointermove', ev => {
+    if (ev.pointerType !== 'mouse') { if (S.mouse && S.mouse.inside) S.mouse.inside = false; return; }
+    const p = vxy(ev); S.mouse = { x: p.x, y: p.y, inside: true };
+  }, { passive: true });
+  canvas.addEventListener('pointerleave', () => { if (S.mouse) S.mouse.inside = false; });
   canvas.addEventListener('contextmenu', e => e.preventDefault());
   canvas.addEventListener('wheel', (e) => {
     if (S.overlays.settings) {
@@ -6151,18 +6812,91 @@ S.fb.volume = clamp(Math.round(S.fb.volume === undefined ? 80 : S.fb.volume), 0,
     S.custScroll = clamp((S.custScroll || 0) + dy / Math.max(0.35, S.scale || 1), 0, Math.max(0, S.custScrollMax || 0));
   }, { passive: false });
   // DOM modals
-  $('linkCancel').onclick = () => { $('linkModal').hidden = true; };
-  $('linkOk').onclick = () => {
+  $('linkCancel').onclick = closeLinkModal;
+  $('linkModal').onclick = e => { if (e.target === $('linkModal')) closeLinkModal(); };
+  $('linkOk').onclick = async () => {
+    const host = normalizeLinkHost($('inHost').value);
     const token = $('inToken').value.trim();
-    if (!token) { $('linkErr').textContent = T('请输入配对码'); $('linkErr').hidden = false; return; }
-    $('linkModal').hidden = true;
+    const pass = $('inPass').value.trim();
+    if (!token) { setLinkFeedback(T('请输入配对码'), 'err'); try { $('inToken').focus(); } catch (_) {} return; }
+    const btn = $('linkOk'); btn.disabled = true; setLinkFeedback(T('正在连接…'), 'warn');
     S.introShown = false;
-    saveLink($('inHost').value, token, $('inPass').value);
-    notify(T('正在连接桥接…'), true);
+    try {
+      await saveLink(host, token, pass);
+      closeLinkModal();
+      notify(T('正在连接桥接…'), true);
+    } catch (err) {
+      const code = String((err && err.message) || '');
+      const msg = code === 'pair' ? T('配对码无效，请核对游戏电脑桥接窗口里的 6 位配对码')
+        : code === 'host' ? T('请填写游戏电脑的桥接地址，例如 192.168.1.20:8787')
+        : code === 'unreachable' ? T('无法连接桥接，请检查桥接地址、同一 Wi‑Fi 与防火墙')
+        : T('连接失败') + '：' + code;
+      setLinkFeedback(msg, 'err');
+    } finally {
+      btn.disabled = false;
+    }
   };
-  $('linkCheckUpdate').onclick = () => { $('linkModal').hidden = true; checkUpdate(true); };
-  $('linkInstall').onclick = () => { $('linkModal').hidden = true; openInstallHelp(); };
-  $('inToken').addEventListener('keydown', e => { if (e.key === 'Enter') $('linkOk').click(); });
+  ['inHost', 'inPass', 'inToken'].forEach(id => {
+    $(id).addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); $('linkOk').click(); } });
+  });
+  // 17.0.4-r2 小眼睛：显示 / 隐藏遥测口令与配对码
+  document.querySelectorAll('.link-eye').forEach(btn => {
+    const stop = e => { try { e.preventDefault(); e.stopPropagation(); } catch (_) {} };
+    btn.addEventListener('pointerdown', stop);
+    btn.addEventListener('mousedown', stop);
+    btn.addEventListener('click', e => {
+      stop(e);
+      const id = btn.getAttribute('data-target'), inp = id && $(id);
+      if (!inp) return;
+      const show = inp.type === 'password';
+      inp.type = show ? 'text' : 'password';
+      btn.classList.toggle('on', show);
+      try { inp.focus({ preventScroll: true }); const p = inp.value.length; inp.setSelectionRange(p, p); } catch (_) {}
+    });
+  });
+  // 17.0.4-r2 点击已输入内容的中间即可定位光标（触屏 WebView 默认常把光标放到末尾）
+  const caretFromPoint = (inp, clientX) => {
+    try {
+      const cs = getComputedStyle(inp), rect = inp.getBoundingClientRect();
+      const span = document.createElement('span');
+      span.style.cssText = 'position:fixed;left:-9999px;top:0;visibility:hidden;white-space:pre;font-family:' + cs.fontFamily + ';font-size:' + cs.fontSize + ';font-weight:' + cs.fontWeight + ';letter-spacing:' + cs.letterSpacing + ';';
+      document.body.appendChild(span);
+      const text = inp.type === 'password' ? '\u2022'.repeat(inp.value.length) : inp.value;
+      const x = clientX - rect.left - (parseFloat(cs.paddingLeft) || 0);
+      let idx = 0;
+      if (x > 0) {
+        let prev = 0; idx = text.length;
+        for (let i = 1; i <= text.length; i++) {
+          span.textContent = text.slice(0, i);
+          const w = span.getBoundingClientRect().width;
+          if (w >= x) { idx = (w - x <= x - prev) ? i : i - 1; break; }
+          prev = w;
+        }
+      }
+      span.remove();
+      return Math.max(0, Math.min(text.length, idx));
+    } catch (_) { return null; }
+  };
+  ['inHost', 'inPass', 'inToken'].forEach(id => {
+    const inp = $(id); if (!inp) return;
+    inp.addEventListener('pointerdown', e => {
+      if (e.pointerType === 'mouse') return; // 桌面鼠标由浏览器原生定位/拖选，保持完整选择能力
+      if (e.button !== 0) return;
+      const idx = caretFromPoint(inp, e.clientX);
+      if (idx === null) return;
+      e.preventDefault();
+      try { inp.focus({ preventScroll: true }); inp.setSelectionRange(idx, idx); } catch (_) {}
+    }, true);
+    // 点击文字区域而不是输入框内部时，也按点击位置放置光标
+    inp.addEventListener('click', e => {
+      if (e.pointerType === 'mouse') return;
+      const idx = caretFromPoint(inp, e.clientX);
+      if (idx !== null) { try { inp.focus({ preventScroll: true }); inp.setSelectionRange(idx, idx); } catch (_) {} }
+    });
+  });
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && !$('linkModal').hidden) { e.preventDefault(); closeLinkModal(); }
+  });
   // AI 大脑（VerseCopilot）弹层
   $('aiCancel').onclick = closeAiModal;
   $('aiModal').onclick = e => { if (e.target === $('aiModal')) closeAiModal(); };
@@ -6178,17 +6912,17 @@ S.fb.volume = clamp(Math.round(S.fb.volume === undefined ? 80 : S.fb.volume), 0,
     if (info && info.reload) { location.reload(); return; }
     const u = info && info.url;
     if (!u) { checkUpdate(true); return; }
-    if (HARMONY && window.StarBoxNative && typeof window.StarBoxNative.openExternal === 'function') {
-      try { window.StarBoxNative.openExternal(u); return; } catch (_) {}
-    }
-    window.open(u, '_blank', 'noopener');
+    openExternalUrl(u);
   };
   $('updateNo').onclick = () => { if (S.updateInfo) localStorage.setItem('update_skip_version', S.updateInfo.version); $('updateModal').hidden = true; };
   window.addEventListener('appinstalled', () => { notify(T('已安装到桌面'), true); });
   if (DESKTOP) {
     try { if (window.StarBoxDesktop) S.deskFull = !!window.StarBoxDesktop.fullscreen; } catch (_) {}
+    initDesktopChrome();
     window.addEventListener('starbox-desktop-fullscreen', (e) => {
       try { S.deskFull = !!(e.detail && e.detail.full); } catch (_) {}
+      const mx = !!(e.detail && e.detail.maximized);
+      applyDesktopWindowChrome(S.deskFull, mx);
       try { notifyEssential(S.deskFull ? T('已进入全屏') : T('已退出全屏'), false); } catch (_) {}
       // fullscreen changes the canvas size/DPR: re-layout and repaint immediately so the UI never blanks
       setTimeout(() => { try { resizeCanvas(); } catch (_) {} }, 30);
@@ -6224,6 +6958,7 @@ if ('serviceWorker' in navigator && !/[?&]nosw=1/.test(location.search) && (loca
     if (frameAcc < FRAME_MS * 0.9) return;            // not due yet → skip this vsync tick
     frameAcc = Math.min(frameAcc - FRAME_MS, FRAME_MS); // consume one frame, cap the backlog
     if (typeof document !== 'undefined' && document.hidden) return;
+    S.lastRaf = Date.now();
     const t0 = performance.now();
     try { draw(Date.now()); }
     catch (e) {
@@ -6240,12 +6975,21 @@ if ('serviceWorker' in navigator && !/[?&]nosw=1/.test(location.search) && (loca
       else if (costAvg < 6 && q < 1) { S.quality = Math.min(1, q + 0.1); qualityAt = now; resizeCanvas(); }
     }
   };
+  // WebView2 在窗口隐藏期间可能暂停 requestAnimationFrame；开场动画用 16ms 定时器兜底驱动，确保窗口显示后中心圈动画必定正常推进
+  const bootFallback = setInterval(() => {
+    if (!S.bootStarted) return;
+    if (Date.now() - (S.lastRaf || 0) > 50) { try { draw(Date.now()); } catch (_) {} }
+  }, 16);
+  // 提前创建 AudioContext 并合成按键音缓冲，首次按下时无需临时分配/合成
+  try { warmKeyAudio(); } catch (_) {}
+  // 首帧同步绘制中心圈第 0 帧并通知原生壳（等待窗口显示后再由 __sbStartBoot 开始计时播放）
+  try { draw(Date.now()); } catch (_) {}
   requestAnimationFrame(loop);
   connectStream();
   if (!S.token) S.status = 'need_pair'; // modal opens after the boot splash finishes (see draw wrapper)
 }
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
 // 调试/自动化预览钩子（仅在 ?debug=1 时暴露，不影响正常使用）
-if (/[?&]debug=1/.test(location.search)) window.__SBVM = { parseSnapshot, S, L, computeLayout, enterPreview, togglePreviewMode, trackStarBarWeb, demoSnapshot, powerOn, bottomShowsStartWeb, applySeatIdentityWeb, leavingWaitWeb, tickLeavingWeb, seatLabelIdentityWeb, classToModelNameWeb, boardingIdentityWeb, refreshBoardWeb, isGroundVehicleWeb, isAvail, boardInfoReadyWeb, normalizeGroundSnapWeb, prepareGroundSnapWeb, groundSimWebAction, resolveGroundActionWeb, btnInfo, heartStoppedWeb, tickBoardClock, cancelBoardWeb, playerPages, playerPageIds, drawGiantMarqueeWeb, drawSpectrumWeb, handlePayloadData, boardWaitingWeb, draw, drawWaitingWeb, drawActionButton, backdropStatic, chevronsFlowWeb, normalizeVehicleClassWeb, normalizeVehicleNameWeb, oneKeyStartWeb, cancelShipStartWeb, beginShipStartWeb, pickPowerStartActionWeb, startBoardWeb, drawBoardingWeb, trackPilotPowerMemoryWeb, seatPowerHeldWeb, pilotShipKeyWeb, shipPowerSigWeb };
+if (/[?&]debug=1/.test(location.search)) window.__SBVM = { parseSnapshot, S, L, computeLayout, enterPreview, togglePreviewMode, trackStarBarWeb, demoSnapshot, powerOn, bottomShowsStartWeb, applySeatIdentityWeb, leavingWaitWeb, tickLeavingWeb, seatLabelIdentityWeb, classToModelNameWeb, boardingIdentityWeb, refreshBoardWeb, isGroundVehicleWeb, isAvail, boardInfoReadyWeb, normalizeGroundSnapWeb, prepareGroundSnapWeb, groundSimWebAction, resolveGroundActionWeb, btnInfo, heartStoppedWeb, tickBoardClock, cancelBoardWeb, playerPages, playerPageIds, drawGiantMarqueeWeb, drawSpectrumWeb, handlePayloadData, boardWaitingWeb, draw, drawWaitingWeb, drawActionButton, backdropStatic, chevronsFlowWeb, normalizeVehicleClassWeb, normalizeVehicleNameWeb, oneKeyStartWeb, cancelShipStartWeb, beginShipStartWeb, pickPowerStartActionWeb, startBoardWeb, drawBoardingWeb, trackPilotPowerMemoryWeb, seatPowerHeldWeb, pilotShipKeyWeb, shipPowerSigWeb, openLinkModal, closeLinkModal, fitLinkPanelScale, saveLink, restoreLink, applyLinkTheme, setPlayerThemeWeb, applyCurrentTheme, initDesktopChrome };
 })();
 

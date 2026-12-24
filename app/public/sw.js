@@ -1,6 +1,6 @@
 /* 星盒 StarBox PWA: caches the app shell so the cockpit opens instantly
  * (and offline) like a native app. Live endpoints (/events, /api/*) always go to the network. */
-const CACHE = 'starbox-web-v17.0.3-r2';
+const CACHE = 'starbox-web-v17.0.5';
 const SHELL = [
   './',
   './index.html',
@@ -10,8 +10,11 @@ const SHELL = [
   './cockpit.js',
   './manifest.webmanifest',
   './icons/icon.svg',
+  './icons/favicon.ico',
+  './icons/apple-touch-icon.png',
   './icons/icon-192.png',
   './icons/icon-512.png',
+  './icons/title-mark.png',
 ];
 
 self.addEventListener('install', (event) => {
@@ -37,6 +40,17 @@ self.addEventListener('fetch', (event) => {
   // live data & ship silhouettes: network only (don't cache telemetry)
   if (url.pathname === '/events' || url.pathname.startsWith('/api/')) return;
 
+  // 图标：网络优先（避免用户一直看到旧缓存里的旧图标），离线时回退缓存
+  if (url.pathname.startsWith('/icons/') || url.pathname === '/favicon.ico') {
+    event.respondWith(
+      fetch(req, { cache: 'no-store' }).then((res) => {
+        if (res && res.ok && res.type === 'basic') { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(req, copy)).catch(() => {}); }
+        return res;
+      }).catch(() => caches.match(req, { ignoreSearch: true }))
+    );
+    return;
+  }
+
   // app shell: cache-first, refresh in background
   event.respondWith(
     caches.match(req, { ignoreSearch: true }).then((cached) => {
@@ -51,3 +65,5 @@ self.addEventListener('fetch', (event) => {
     })
   );
 });
+
+

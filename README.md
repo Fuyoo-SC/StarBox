@@ -1,10 +1,10 @@
-**简体中文**　·　**[下载 17.0.3 正式版](https://github.com/Fuyoo-SC/StarBox/releases/download/v17.0.3/StarBox.zip)**　·　[快速开始](#第一次使用)　·　[更新记录](https://github.com/Fuyoo-SC/StarBox/releases/tag/v17.0.3)
+**简体中文**　·　**[下载 17.0.5 正式版](https://github.com/Fuyoo-SC/StarBox/releases/download/v17.0.5/StarBox.zip)**　·　[快速开始](#第一次使用)　·　[更新记录](https://github.com/Fuyoo-SC/StarBox/releases/tag/v17.0.5)
 
-![星盒 StarBox 17.0.3 正式版](docs/release/cover.png)
+![星盒 StarBox 正式版](docs/release/cover.png)
 
 **把《星际公民》的遥测仪表装进口袋。** 星盒 StarBox 是一套开源、免费的《星际公民》移动 / 桌面遥测仪表盘：电脑端桥接程序读取游戏遥测，手机、平板与桌面端实时显示飞船和玩家状态，并可将触控按键发回游戏。
 
-17.0.2 已带来语音播报与语音环形菜单、星动栏状态联动、每艘飞船专属登机动画、全面视效与震感音效、Windows 电脑端和桥接程序。**17.0.3 正式版（第 48 版）**重点修复实测问题：登机动画不再把 `SeatDashboard` / `Pilot_SeatDashboard` 当作船名显示；无电源飞船入座（含刚叫出、默认关电的飞船）或按 U 断电后，面板正确回到「一键启动」；飞船一键启动改为先通主电源、等待遥测确认后再启动引擎，补全包括引擎在内的应启动组件；Windows 端一键启动图标旋转动效与移动端速度对齐。
+17.0.2 已带来语音播报与语音环形菜单、星动栏状态联动、每艘飞船专属登机动画、全面视效与震感音效、Windows 电脑端和桥接程序。**17.0.5 正式版（第 51 版）**在 17.0.4 斜切连接页、无边框窗口与跨电脑连接的基础上，补齐页面 / 模式过渡动效、等待页预览、设置页滚动点击命中修复、自定义按键音效与电脑声源、低延迟语音、护盾恢复告警抑制、PWA 图标与缓存版本更新；桥接程序改为原生无边框标题栏、关闭行为可选（退出 / 最小化至托盘 / 每次询问），并修复 Android 7.0 / 7.1 按键音效兼容问题，保留 17.0.3 全部修复。
 
 ## 遥测接口与封号风险说明
 
@@ -66,7 +66,7 @@
 - **全面视效**　切角组件、动态雷达中心圈、星动栏、主题配色与转场动效统一重做；飞船 / 玩家模式切换仅左右侧键和信息面板滑出 / 滑入，顶栏、中心圈与底栏保持静止。
 - **左右切换键**　与移动端一致的切角斜边外形 + 偏白浅色流动箭头。
 - **启动动画**　去掉原生第一段启动画面，只保留第二段进场动画；动画中心圈与进入界面后的中心圈同心对齐。
-- **音效**　提供关闭 / 清脆 / 气泡 / 机械 / 和弦五种按键音效与音量调节。
+- **音效**　提供关闭 / 清脆 / 气泡 / 机械 / 和弦五种预置按键音效、自定义音效与音量调节，并可选择由手机本机或游戏电脑播放。
 - **震感反馈**　支持震动开关与 0–100 强度调节；开关与强度可跨重启保存，拖动强度不会自动重新开启震动。
 - **多屏适配**　手机、平板、折叠屏横竖屏自适应，竖屏统一提示「请横屏使用」。
 
@@ -77,7 +77,9 @@
 <p align="center"><img width="48%" src="docs/release/02-desktop-ship.png" alt="桌面端飞船模式">
 <img width="48%" src="docs/release/03-desktop-player.png" alt="桌面端玩家模式"></p>
 
-- 支持全屏、多开、记忆配对码与桌面按键音效。
+- **17.0.4 无边框窗口**　默认无边框，自绘深色标题栏（左侧 StarBox 图标 + 版本号，右侧最小化 / 最大化 / 关闭）；支持拖动、双击最大化 / 还原、窗口四边与四角缩放；F11 全屏、Esc 退出全屏。17.0.5 保留网页中心圈启动动画，并在首帧合成后再显示窗口，避免启动闪烁。
+- **17.0.4 游戏连接页**　与移动端统一的斜切三栏面板（桥接地址 / 遥测口令 / 配对码），跟随非载具模式主题色；支持跨电脑连接游戏电脑上的 `StarBoxBridge.exe`，游戏内无需开启外部 / 局域网访问。17.0.5 修正桌面端本机连接时可只填配对码（地址留空默认连接 `127.0.0.1:8787`）。
+- 支持全屏、多开、记忆配对码与桌面按键音效（含自定义音效与电脑声源播放）。
 - 桥接在线但游戏未启动时也可直接进入飞船 / 玩家预览。
 - 离线冷启动预览不再因遥测快照为空而闪退。
 - 17.0.3 修复登机动画船名后缀与无电源 / U 断电后一键启动状态、组件启动不完整问题。
@@ -90,10 +92,10 @@
 <img width="48%" src="docs/release/09-bridge-starting.png" alt="桥接未连接"></p>
 
 - **状态主题**　已连接为青绿主题并滚动粗体 **LINK**；未连接平滑切换橙色主题、红色高亮并滚动 **NONE**，中心圈显示 **ERROR** 与原因气泡。
-- **中央配对码**　6 位配对码直接显示在动态雷达中心圈内。
-- **四角组件**　顶栏中心显示语音播报连接状态；左上「复制网络地址」、右上「复制网页版链接」、底部「复制配对码」「隐藏至托盘」。
+- **中央配对码**　6 位配对码直接显示在动态雷达中心圈内，点击中心圈即可复制配对码。
+- **四角组件**　顶栏中心显示语音播报连接状态；左上「复制网络地址」、右上「复制网页版链接」、底部三段按钮选择右上角 X 的行为（退出 / 最小化至托盘 / 每次询问）。
 - **内嵌运行时**　单文件内嵌 `app`、`proto`、`voice`（含 Python 运行库），首次启动自动解压到 `%LOCALAPPDATA%\StarBox\core`，保留配对与设备令牌；版本升级自动替换旧运行时。
-- **彻底退出**　右上角 X 直接结束桥接程序与 8787 服务。
+- **关闭策略**　默认每次询问；可在窗口底部选择直接退出、最小化至托盘或每次询问，选择会跨重启保存。
 
 ## 移动端：Android / iOS / HarmonyOS
 
@@ -105,7 +107,7 @@
 <p align="center"><img width="48%" src="docs/release/07-tablet-ship.png" alt="平板横屏自适应">
 <img width="22%" src="docs/release/08-portrait-hint.png" alt="竖屏提示"></p>
 
-- 同步包含 17.0.3 登机名称清洗、无电源面板回到一键启动与飞船全组件启动修复。
+- 同步包含 17.0.5 等待页预览、连接页密码显示 / 光标定位、设置页滚动点击修复、自定义音效与音效播放源、护盾恢复告警抑制，并保留 17.0.3 登机名称清洗、无电源面板回到一键启动与飞船全组件启动修复。
 - 自定义按键、主题色、语言、音效、震动与连接信息跨重启保留。
 
 ## 设置页与作者的话
@@ -116,7 +118,7 @@
 
 ## 第一次使用
 
-1. 从 [v17.0.3 Release](https://github.com/Fuyoo-SC/StarBox/releases/tag/v17.0.3) 下载 `StarBox.zip` 并完整解压，`StarBox/` 下只有 7 个文件。
+1. 从 [v17.0.5 Release](https://github.com/Fuyoo-SC/StarBox/releases/tag/v17.0.5) 下载 `StarBox.zip` 并完整解压，`StarBox/` 下只有 7 个文件。
 2. 电脑安装 **Node.js 18+**；双击 **`StarBoxBridge.exe`**，等待窗口中央显示 6 位配对码。
 3. 在《星际公民》内开启 **Telemetry** 遥测；手机 / 平板与电脑连接**同一 Wi-Fi**。
 4. 选择设备：
@@ -127,7 +129,7 @@
 | HarmonyOS 4 / EMUI | 安装 `StarBox.apk`，连接方式同安卓。 |
 | iPhone / iPad | Safari 打开 `http://电脑IP:8787/` → 添加到主屏幕 → 填配对码，详见 `IOS用户看这里.txt`。 |
 | HarmonyOS NEXT | 浏览器访问 `http://电脑IP:8787/`，或按 `鸿蒙用户看这里.txt` 使用 `harmony/` 工程。 |
-| Windows 电脑 | 双击 `StarBox.exe`，自动读取配对码并连接桥接。 |
+| Windows 电脑 | 本机：双击 `StarBox.exe`，自动读取配对码并连接桥接。另一台电脑：在游戏电脑运行 `StarBoxBridge.exe`，另一台电脑打开 `StarBox.exe`，在「游戏连接」填 `游戏电脑IP:8787` + 6 位配对码，遥测口令留空；游戏内保持「本地服务访问 = 仅本地」即可。 |
 
 > 配对码请只在可信局域网内使用；不要把 8787 端口暴露到公网，也不要在直播或公开截图中展示配对码与局域网地址。
 
@@ -144,7 +146,7 @@
 | `使用步骤.txt` | 快速上手步骤 |
 | `星盒说明书.pdf` | 图文说明书 |
 
-- **打不开网页 / 连不上？** 确认同一 Wi-Fi、防火墙放行 `StarBoxBridge.exe` 与 Node.js，并保持桥接运行。
+- **打不开网页 / 连不上？** 确认同一 Wi-Fi、Windows 防火墙放行 `StarBoxBridge.exe` 的 8787 端口，并保持桥接运行；另一台电脑连接时游戏本体无需开启外部 / 局域网访问。
 - **提示未找到 Node.js？** 安装 Node.js 18+ 后重新启动桥接。
 - **语音没声音？** 确认桥接顶部显示「已就绪 · 引擎在线」，在星盒中开启语音播报并检查语音环内音量与语速。
 
@@ -158,6 +160,6 @@
 
 ## English Overview
 
-StarBox 17.0.3 is the official release (build 48, Android versionCode 48, HarmonyOS 170003) of an open-source, free Star Citizen telemetry dashboard for Windows, Android, iOS and HarmonyOS. Its voice broadcast system is built on the open-source **VerseCopilot** project by **是小黑咯** on Bilibili (original project: https://github.com/fuchunqing/VerseCopilot), integrated into a voice ring menu for speech rate, volume, alert frequency, cooldown and fuel/shield/hydration/hunger/countermeasure thresholds, with strict rate limiting and duplicate suppression. The top Star Bar visualizes landing, quantum travel, missile warnings, incoming-hit reactions and afterburner status. Every ship has its own dedicated boarding animation. This release also includes a comprehensive visual upgrade, configurable haptic feedback and key sound effects, the Windows desktop cockpit (StarBox.exe), and an upgraded single-file bridge console (StarBoxBridge.exe) with an embedded runtime. Android, Web/iOS and HarmonyOS share the same cockpit, persistence and voice settings. 17.0.3 fixes the boarding title/class suffix (`SeatDashboard` / `Pilot_SeatDashboard`), restores the one-key-start panel when a ship is unpowered or main power is cut with U, and makes ship one-key start bring main power up first, then engines after telemetry confirmation (with one idempotent retry, covering SCM and NAV modes) across Windows, Android, Web/iOS, HarmonyOS and the bridge. Known issues: minor ground-vehicle telemetry gaps remain because official telemetry is incomplete; iOS and HarmonyOS have not been tested on real devices and should be tried using the included instructions.
+StarBox 17.0.5 is the official release (build 51, Android versionCode 51, HarmonyOS 170005) of an open-source, free Star Citizen telemetry dashboard for Windows, Android, iOS and HarmonyOS. Its voice broadcast system is built on the open-source **VerseCopilot** project by **是小黑咯** on Bilibili (original project: https://github.com/fuchunqing/VerseCopilot), integrated into a voice ring menu for speech rate, volume, alert frequency, cooldown and fuel/shield/hydration/hunger/countermeasure thresholds, with strict rate limiting, duplicate suppression and lower-latency playback. 17.0.5 adds page/mode transitions, waiting-page preview, settings scroll hit fixes, custom key sounds with device/PC playback source, shield-recovery alert suppression, PWA icons and cache refresh, a native borderless bridge titlebar with selectable close policy, WebView2 first-frame anti-flicker startup, multi-instance tray ownership, LAN connection handling, and an Android 7.0/7.1 key-sound compatibility fix. The top Star Bar visualizes landing, quantum travel, missile warnings, incoming-hit reactions and afterburner status. Every ship has its own dedicated boarding animation. Android, Web/iOS and HarmonyOS share the same cockpit, persistence and voice settings. 17.0.3 fixes the boarding title/class suffix (`SeatDashboard` / `Pilot_SeatDashboard`), restores the one-key-start panel when a ship is unpowered or main power is cut with U, and makes ship one-key start bring main power up first, then engines after telemetry confirmation (with one idempotent retry, covering SCM and NAV modes) across Windows, Android, Web/iOS, HarmonyOS and the bridge. Known issues: minor ground-vehicle telemetry gaps remain because official telemetry is incomplete; iOS and HarmonyOS have not been tested on real devices and should be tried using the included instructions.
 
 **Telemetry & Fair-Play Notice:** All in-game inputs from StarBox are sent exclusively through Star Citizen Alpha 5.0's official local Telemetry API (gRPC, `127.0.0.1:2942`, `ListTriggerableActions` / `TriggerGameAction`). StarBox does not read game memory, inject code, modify game files, simulate keyboard/mouse input, or tamper with network traffic. Manual use carries a very low practical ban risk, but there is no absolute zero-risk guarantee: CIG/RSI terms and EAC include broad anti-cheat and anti-automation rules, and the official Telemetry acceptable-use policy prohibits gameplay automation and loop/timer triggers. The optional auto-landing assist can automatically trigger landing gear deployment and engine shutdown after manual activation; disable it for the lowest-risk manual-only setup.
