@@ -105,6 +105,18 @@ class VoiceManager {
     this.launchNote = '';
     this.lastLinkKey = '';
     this.workerLog = [];
+    // v2 对讲机：worker 音频引擎状态缓存（GET /api/squad/state 同步读取，不阻塞）
+    this.onRadioAudio = null;
+    this.radio = {
+      available: false, captureOk: false, playbackOk: false, capturing: false,
+      message: '对讲机音频引擎尚未启动', device: '',
+      micDevice: '', speakerDevice: '', micDeviceName: '', speakerDeviceName: '',
+      txFrames: 0, txBytes: 0, rxFrames: 0, rxBytes: 0, dropFrames: 0,
+      txFirstHex: '', rxFirstHex: '', probed: false,
+    };
+    this._radioProbing = false;
+    this._radioDesired = { capture: false, micVolume: 100, speakerVolume: 100, micDevice: '', speakerDevice: '' };
+    this._radioDevicesCache = null; // v4：{ at, data } 设备枚举缓存
   }
 
   _log(line) {
@@ -173,6 +185,19 @@ class VoiceManager {
           this.readyInfo = msg;
           this.lastError = '';
           if (!settled) { settled = true; clearTimeout(bootTimer); resolve(); }
+          // 预热对讲机音频状态（异步，不阻塞调用方）
+          this.radioStatus().catch(() => {});
+          return;
+        }
+        // v2 对讲机：采集线程异步推来的音频帧 / 音频设备错误（不打印、不落盘）
+        if (msg && msg.event === 'radio_audio' && msg.pcm) {
+          this._handleRadioPcm(msg.pcm);
+          return;
+        }
+        if (msg && msg.event === 'radio_error') {
+          this.radio.available = false;
+          this.radio.capturing = false;
+          this.radio.message = String(msg.message || '音频设备不可用');
           return;
         }
         if (msg && msg.id == null && msg.ok === false) {
@@ -209,6 +234,12 @@ class VoiceManager {
     if (this.child !== child) return;
     this.child = null;
     this.ready = false;
+    this.radio.available = false;
+    this.radio.captureOk = false;
+    this.radio.playbackOk = false;
+    this.radio.capturing = false;
+    this.radio.probed = false;
+    this.radio.message = '语音内核未运行';
     for (const [, p] of this.pending) { clearTimeout(p.timer); p.reject(new Error('voice worker stopped: ' + reason)); }
     this.pending.clear();
     if (!this.closing) this._log(`worker exited: ${reason}`);
@@ -341,6 +372,222 @@ class VoiceManager {
       return { ok: true, ...this._wrapState(data), message: (data && data.message) || '', test_ok: data && data.test_ok, speak_ok: data && data.speak_ok };
     } catch (e) {
       return { ok: false, error: e.message || String(e), ...this._fallbackState() };
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 17.0.6Beta 小队语音：按住说话（PTT，本机电脑麦克风；绝不启用全局热键监听）与通用播报
+  // 结构化错误透传：无麦克风 / 缺依赖 / 未配 AI 大脑时返回可读 message，不抛异常、不崩溃
+  // -------------------------------------------------------------------------
+  async pttPress() {
+    try {
+      await this.ensureReadyAndConnected();
+      const d = (await this.rpc('ptt_press', {}, 5000)) || {};
+      const status = String(d.status || (d.ok ? 'listening' : 'unavailable'));
+      return { ok: !!d.ok && status === 'listening', status, message: String(d.message || '') };
+    } catch (e) {
+      return { ok: false, status: 'unavailable', message: '语音内核不可用：' + (e.message || String(e)) };
+    }
+  }
+
+  async pttRelease() {
+    try {
+      await this.ensureReadyAndConnected();
+      const d = (await this.rpc('ptt_release', {}, 45000)) || {};
+      return {
+        ok: !!d.ok,
+        text: String(d.text || ''),
+        reply: String(d.reply || ''),
+        status: String(d.status || 'ready'),
+        message: String(d.message || ''),
+      };
+    } catch (e) {
+      return { ok: false, text: '', reply: '', status: 'unavailable', message: '语音识别失败：' + (e.message || String(e)) };
+    }
+  }
+
+  async speak(text, opts = {}) {
+    const clean = String(text == null ? '' : text).trim().slice(0, 300);
+    if (!clean) return { ok: false, message: '缺少播报文本' };
+    try {
+      await this.ensureReadyAndConnected();
+      const args = { text: clean };
+      const ttl = Number(opts.ttl);
+      if (Number.isFinite(ttl) && ttl > 0) args.ttl = Math.min(120, ttl);
+      const pr = Number(opts.priority);
+      if (Number.isFinite(pr)) args.priority = Math.max(0, Math.min(2, Math.round(pr)));
+      const d = (await this.rpc('speak', args, 8000)) || {};
+      return { ok: d.ok !== false && d.speak_ok !== false, message: String(d.message || (d.ok === false ? '语音已静音、设备不可用或队列已满。' : '已加入语音队列')) };
+    } catch (e) {
+      return { ok: false, message: '语音内核不可用：' + (e.message || String(e)) };
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 17.0.6Beta v2 对讲机（Radio）：音频引擎状态 / 采集与音量配置 / 收帧播放 / 发帧回调
+  // 与语音识别（/api/voice/ptt）互斥由 squad-room 统一门控：挂起时 capture=false。
+  // -------------------------------------------------------------------------
+  _applyRadio(d) {
+    const r = d && d.radio && typeof d.radio === 'object' ? d.radio : (d && typeof d === 'object' ? d : null);
+    if (!r) return;
+    const cur = this.radio;
+    for (const k of ['available', 'captureOk', 'playbackOk', 'capturing']) {
+      if (typeof r[k] === 'boolean') cur[k] = r[k];
+    }
+    for (const k of ['txFrames', 'txBytes', 'rxFrames', 'rxBytes', 'dropFrames']) {
+      if (r[k] !== undefined && Number.isFinite(Number(r[k]))) cur[k] = Number(r[k]);
+    }
+    for (const k of ['message', 'device', 'txFirstHex', 'rxFirstHex']) {
+      if (typeof r[k] === 'string') cur[k] = r[k];
+    }
+    for (const k of ['micDevice', 'speakerDevice', 'micDeviceName', 'speakerDeviceName']) {
+      if (typeof r[k] === 'string') cur[k] = r[k];
+    }
+    cur.probed = true;
+  }
+
+  radioSnapshot() {
+    const r = this.radio;
+    return {
+      available: !!r.available,
+      captureOk: !!r.captureOk,
+      playbackOk: !!r.playbackOk,
+      capturing: !!r.capturing,
+      message: String(r.message || ''),
+      device: String(r.device || ''),
+      micDevice: String(r.micDevice || ''),
+      speakerDevice: String(r.speakerDevice || ''),
+      micDeviceName: String(r.micDeviceName || ''),
+      speakerDeviceName: String(r.speakerDeviceName || ''),
+      txFrames: Number(r.txFrames) || 0,
+      txBytes: Number(r.txBytes) || 0,
+      rxFrames: Number(r.rxFrames) || 0,
+      rxBytes: Number(r.rxBytes) || 0,
+      dropFrames: Number(r.dropFrames) || 0,
+      txFirstHex: String(r.txFirstHex || ''),
+      rxFirstHex: String(r.rxFirstHex || ''),
+    };
+  }
+
+  setRadioAudioHandler(fn) { this.onRadioAudio = typeof fn === 'function' ? fn : null; }
+
+  _handleRadioPcm(pcm) {
+    const cb = this.onRadioAudio;
+    if (!cb) return;
+    try { cb(pcm); } catch (_) {}
+  }
+
+  async radioStatus() {
+    try {
+      await this.ensureStarted();
+      const d = (await this.rpc('radio_status', {}, 5000)) || {};
+      this._applyRadio(d);
+      return { ok: true, status: this.radioSnapshot() };
+    } catch (e) {
+      this.radio.available = false;
+      this.radio.captureOk = false;
+      this.radio.playbackOk = false;
+      this.radio.capturing = false;
+      this.radio.probed = true;
+      this.radio.message = '语音内核不可用：' + (e.message || String(e));
+      return { ok: false, message: this.radio.message, status: this.radioSnapshot() };
+    }
+  }
+
+  /** 首次访问 /api/squad/state 时异步探测一次（不阻塞响应）。 */
+  probeRadio() {
+    if (this._radioProbing || this.radio.probed) return;
+    this._radioProbing = true;
+    this.radioStatus().catch(() => {}).finally(() => { this._radioProbing = false; });
+  }
+
+  /**
+   * 拉取最新对讲机状态（worker 已就绪时由 GET /api/squad/state 调用；合并并发请求，超时很短）。
+   * worker 未就绪时直接返回缓存，不阻塞状态查询。
+   */
+  refreshRadio(timeoutMs = 900) {
+    if (!this.ready || !this.child || this.child.killed) return Promise.resolve(this.radioSnapshot());
+    if (this._radioRefresh) return this._radioRefresh;
+    this._radioRefresh = (async () => {
+      try {
+        const d = (await this.rpc('radio_status', {}, timeoutMs)) || {};
+        this._applyRadio(d);
+      } catch (_) {}
+      return this.radioSnapshot();
+    })().finally(() => { this._radioRefresh = null; });
+    return this._radioRefresh;
+  }
+
+  /** 把采集开关与音量同步给 worker 音频模块（capture 由 squad-room 按房间/mode/ptt/互斥计算）。 */
+  async radioSet(cfg = {}) {
+    const micVolume = Number.isFinite(Number(cfg.micVolume)) ? Math.max(0, Math.min(200, Math.round(Number(cfg.micVolume)))) : 100;
+    const speakerVolume = Number.isFinite(Number(cfg.speakerVolume)) ? Math.max(0, Math.min(200, Math.round(Number(cfg.speakerVolume)))) : 100;
+    const cleanDev = (v) => {
+      if (v === null || v === undefined) return '';
+      const s = String(v).trim();
+      if (!s || s.toLowerCase() === 'auto' || s === '-1') return '';
+      return /^\d{1,4}$/.test(s) || /^lb-(in|out)$/.test(s) ? s : '';
+    };
+    const d0 = this._radioDesired || {};
+    const micDevice = Object.prototype.hasOwnProperty.call(cfg, 'micDevice') ? cleanDev(cfg.micDevice) : cleanDev(d0.micDevice);
+    const speakerDevice = Object.prototype.hasOwnProperty.call(cfg, 'speakerDevice') ? cleanDev(cfg.speakerDevice) : cleanDev(d0.speakerDevice);
+    this._radioDesired = { capture: !!cfg.capture, micVolume, speakerVolume, micDevice, speakerDevice };
+    try {
+      await this.ensureStarted();
+      const d = (await this.rpc('radio_set', {
+        capture: this._radioDesired.capture,
+        micVolume: this._radioDesired.micVolume,
+        speakerVolume: this._radioDesired.speakerVolume,
+        micDevice: this._radioDesired.micDevice,
+        speakerDevice: this._radioDesired.speakerDevice,
+      }, 5000)) || {};
+      this._applyRadio(d);
+      if (this._radioDevicesCache) this._radioDevicesCache.at = 0; // 选择可能被系统纠正，让下次枚举刷新
+      return { ok: true, status: this.radioSnapshot() };
+    } catch (e) {
+      this.radio.available = false;
+      this.radio.capturing = false;
+      this.radio.probed = true;
+      this.radio.message = '语音内核不可用：' + (e.message || String(e));
+      return { ok: false, message: this.radio.message, status: this.radioSnapshot() };
+    }
+  }
+
+  /** v4：枚举系统音频设备（麦克风 / 扬声器），自动识别；结果缓存 8 秒。 */
+  async radioDevices(force = false) {
+    const cache = this._radioDevicesCache;
+    if (!force && cache && cache.at && Date.now() - cache.at < 8000) return cache.data;
+    try {
+      await this.ensureStarted();
+      const d = (await this.rpc('radio_devices', {}, 5000)) || {};
+      const data = {
+        ok: d.ok !== false,
+        devices: Array.isArray(d.devices) ? d.devices : [],
+        micDevice: String(d.micDevice || ''),
+        speakerDevice: String(d.speakerDevice || ''),
+        defaultMic: String(d.defaultMic || ''),
+        defaultSpeaker: String(d.defaultSpeaker || ''),
+        micDeviceName: String(d.micDeviceName || ''),
+        speakerDeviceName: String(d.speakerDeviceName || ''),
+        message: String(d.message || ''),
+      };
+      this._radioDevicesCache = { at: Date.now(), data };
+      return data;
+    } catch (e) {
+      return { ok: false, devices: [], micDevice: '', speakerDevice: '', message: '语音内核不可用：' + (e.message || String(e)) };
+    }
+  }
+
+  /** 收到对端音频帧 → 交给 worker 播放队列（fire-and-forget，不等待响应）。 */
+  radioPlay(pcm) {
+    if (typeof pcm !== 'string' || !pcm || pcm.length > 700) return false;
+    const child = this.child;
+    if (!child || !child.stdin || child.killed || !this.ready) return false;
+    try {
+      child.stdin.write(JSON.stringify({ id: 0, cmd: 'radio_play', args: { pcm } }) + '\n');
+      return true;
+    } catch (_) {
+      return false;
     }
   }
 

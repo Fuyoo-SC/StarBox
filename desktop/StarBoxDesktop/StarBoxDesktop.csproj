@@ -8,10 +8,10 @@
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <AssemblyName>StarBox</AssemblyName>
     <RootNamespace>StarBoxDesktop</RootNamespace>
-    <Version>17.0.5</Version>
+    <Version>17.0.6-beta</Version>
     <ApplicationIcon>Resources\StarBox.ico</ApplicationIcon>
-    <AssemblyVersion>17.0.5.0</AssemblyVersion>
-    <FileVersion>17.0.5.0</FileVersion>
+    <AssemblyVersion>17.0.6.0</AssemblyVersion>
+    <FileVersion>17.0.6.0</FileVersion>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
     <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
     <PublishSingleFile>true</PublishSingleFile>

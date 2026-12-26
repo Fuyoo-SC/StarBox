@@ -37,7 +37,7 @@
   <div class="dtb-brand">
     <img class="dtb-mark" src="icons/title-mark.png" alt="" aria-hidden="true">
     <span class="dtb-name">星盒 STARBOX</span>
-    <span class="dtb-ver">17.0.5</span>
+    <span class="dtb-ver">17.0.6Beta</span>
   </div>
   <div class="dtb-drag" id="dtbDrag" title="拖动窗口 / 双击最大化"></div>
   <div class="dtb-btns">
@@ -55,6 +55,13 @@
 </div>
 <div id="safeProbe" aria-hidden="true"></div>
 <canvas id="cockpit" aria-label="星盒 StarBox V 驾驶舱" tabindex="0"></canvas>
+<!-- 17.0.6Beta 小队屏输入层：真实 input 精确叠在画布字段上（原生键盘 / 光标 / 选中） -->
+<div id="sqInputs" hidden>
+  <input id="sq_room" class="sq-input" type="text" maxlength="24" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="小队房间名">
+  <input id="sq_host" class="sq-input" type="text" maxlength="64" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" inputmode="url" aria-label="房主地址">
+  <input id="sq_code" class="sq-input sq-mono" type="text" maxlength="6" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" inputmode="numeric" aria-label="6 位小队码">
+  <input id="sq_invite" class="sq-input sq-mono" type="text" maxlength="2048" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="邀请码">
+</div>
 <div id="rotateHint"><svg viewBox="0 0 24 24"><rect x="7" y="3" width="10" height="18" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M2 10a10 10 0 0 1 5-5M22 14a10 10 0 0 1-5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><span>请横屏使用</span></div>
 
 <!-- 游戏连接弹窗（与移动端同一套视觉：紫色斜切面板 / 三栏输入 / 大号连接按钮） -->

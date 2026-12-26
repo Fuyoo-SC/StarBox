@@ -1,6 +1,7 @@
 package com.fuyoo.starbox;
 
 import org.json.JSONObject;
+import android.Manifest;
 import android.app.Activity;
 import android.media.AudioAttributes;
 import android.media.AudioFormat;
@@ -12,10 +13,13 @@ import android.util.Base64;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.content.BroadcastReceiver;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.provider.Settings;
 import android.provider.OpenableColumns;
 import java.io.File;
@@ -75,6 +79,7 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
     // bridge auto-discovery: the PC address changes with the network (hotspot vs. shared Wi-Fi)
     private final Handler main = new Handler(Looper.getMainLooper());
     private boolean scanning = false;
+    private boolean repairingAuth = false;
     private long lastScanAt = 0;
     /** Last discovered-but-unconfirmed bridge address and when it was offered, for notification throttling. */
     private String offeredHost = "";
@@ -95,6 +100,7 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
     private final ExecutorService audioExec = Executors.newSingleThreadExecutor();
     private int fbSound = 1, fbHapticLevel = 60, fbVolume = 80;
     private boolean fbHaptic = true;
+    private boolean squadVoiceAlerts = true;   // 17.0.6Beta: 小队队友告警语音（只在电脑端桥接播报）
 
     // ---- VerseCopilot voice ring: single bridge /api/voice/* + offline preview queue
     private volatile boolean bridgeLive = false;
@@ -106,6 +112,40 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
             refreshVoice();
             if (bridgeLive) main.postDelayed(this, 2400);
             else voicePollArmed = false;
+        }
+    };
+
+    // ---- 离线语音指令（17.0.6-beta）
+    private static final int REQ_MIC = 1740;
+    private int micPendingKind = 0;       // 0 无 · 1 按住说话 · 2 语音唤醒
+    private boolean vcEnabled = true, vcDebug = false, vcConfirm = true, vcPinyin = false;
+    private String vcModel = "zh14m";
+    private VoiceCommandController vc;
+
+    // ---- 识别设置：语音助手扩展包 / 热词 / 声纹
+    private final BridgeAssistantClient asstClient = new BridgeAssistantClient();
+    private String vcAsrSource = "local";
+    private boolean vcHotOn = true;
+    private String vcHotCustom = "";
+    private int vcVpMode = 0, vcVpLoc = 0, vcVpThr = 1;
+    private int asstPollTicks = 0;
+
+    // ---- 语音唤醒（默认关；只在主驾驶舱页前台监听）
+    private boolean vcWake = false;
+    private String vcWakePresets = "星盒";
+    private String vcWakeCustom = "";
+    private int vcWakeSens = 1;
+    private boolean appForeground = false;
+    private final Runnable wakeGateTask = new Runnable() {
+        @Override public void run() {
+            if (!appForeground || vc == null) return;
+            if (client != null) {
+                String h = client.getHost(), tk = client.getToken();
+                asstClient.setEndpoint(h, tk);
+                vc.setAsstEndpoint(h, tk);
+            }
+            vc.setWakeAllowed(vcWake && view != null && view.isWakeAllowed());
+            main.postDelayed(this, 250);
         }
     };
 
@@ -222,6 +262,56 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
         else prepareCustomPlayer();
         view.setKeySoundSource(fbSource);
         view.setCustomSoundName(customSoundLabel);
+        squadVoiceAlerts = prefs.getBoolean("squad_voice_alerts", true);
+        view.setSquadVoiceAlerts(squadVoiceAlerts);
+        // 离线语音指令：恢复开关和模型选择、挂上识别控制器（模型等进「语音指令」页再后台预热）
+        vcEnabled = prefs.getBoolean("vc_enabled", true);
+        vcDebug = prefs.getBoolean("vc_debug", false);
+        vcConfirm = prefs.getBoolean("vc_confirm", true);
+        vcPinyin = prefs.getBoolean("vc_pinyin", false);
+        vcModel = prefs.getString("vc_model", "zh14m");
+        if (!"smallctc".equals(vcModel)) vcModel = "zh14m";
+        view.setVoiceCmdPrefs(vcEnabled, vcDebug, vcConfirm, vcPinyin);
+        view.setVoiceCmdModel(vcModel);
+        vc = new VoiceCommandController(this, new VoiceCommandController.Listener() {
+            @Override public void onVcState(int state, String note) { view.setVoiceCmdState(state, note); }
+            @Override public void onVcPartial(String text) { view.setVoiceCmdPartial(text); }
+            @Override public void onVcFinal(String text, long ms) { view.onVoiceCmdFinal(text, ms); }
+            @Override public void onVcError(String message) { view.setVoiceCmdError(message); }
+            @Override public void onWakeState(int state, String note) { view.setWakeState(state, note); }
+            @Override public void onWakePartial(String text) { view.setWakePartial(text); }
+            @Override public void onWakeCommand(String wake, String raw, String command, long ms) { view.onWakeCommand(wake, raw, command, ms); }
+            @Override public void onWakeIdle(String raw, boolean timeout) { view.onWakeIdle(raw, timeout); }
+            @Override public void onWakeError(String message) { view.setWakeError(message); }
+            @Override public void onVpEnrollState(int state, String note) { view.setVpEnrollState(state, note); }
+            @Override public void onVpEnrollResult(int pass, boolean ok, float score, boolean saved, String message) {
+                view.onVpEnrollResult(pass, ok, score, saved, message);
+                if (saved) refreshVpStatus();
+            }
+            @Override public void onVpRejected(boolean wake, float score, float threshold) { view.onVpRejected(wake, score, threshold); }
+            @Override public void onAsrNote(String message) { view.onAsrNote(message); }
+        });
+        vc.setModelKey(vcModel);
+        // 语音唤醒配置（默认关）
+        vcWake = prefs.getBoolean("vc_wake", false);
+        vcWakePresets = WakeWords.normalizePresets(prefs.getString("vc_wake_presets", "星盒"));
+        vcWakeCustom = prefs.getString("vc_wake_custom", "");
+        if (!WakeWords.validateCustom(vcWakeCustom).isEmpty()) vcWakeCustom = "";
+        vcWakeSens = Math.max(0, Math.min(2, prefs.getInt("vc_wake_sens", 1)));
+        view.setVoiceWakePrefs(vcWake, vcWakePresets, vcWakeCustom, vcWakeSens);
+        vc.setWakeConfig(vcWake, vcWakePresets, vcWakeCustom, vcWakeSens);
+        // 识别设置：识别方式 / 热词 / 声纹（默认全部保守：本地离线 + 热词开 + 声纹关闭 + 手机本地）
+        vcAsrSource = prefs.getString("vc_asr_source", "local");
+        vcHotOn = prefs.getBoolean("vc_hot_on", true);
+        vcHotCustom = prefs.getString("vc_hot_custom", "");
+        vcVpMode = Math.max(0, Math.min(2, prefs.getInt("vc_vp_mode", 0)));
+        vcVpLoc = prefs.getInt("vc_vp_loc", 0) == 1 ? 1 : 0;
+        vcVpThr = Math.max(0, Math.min(2, prefs.getInt("vc_vp_thr", 1)));
+        view.setRecogPrefs(vcAsrSource, vcHotOn, vcHotCustom);
+        view.setVpPrefs(vcVpMode, vcVpLoc, vcVpThr);
+        vc.setAsrSource(vcAsrSource);
+        vc.setVoiceprintConfig(vcVpMode, vcVpLoc, vcVpThr);
+        updateBridgePrompt();
         view.setVoicePending(VoiceClient.pendingFromJson(prefs.getString("voice_pending", "")));
         // 后台预热 4 个预置音轨，避免首次点击时临时分配 AudioTrack 产生延迟
         new Thread(() -> {
@@ -233,6 +323,11 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
         client = new TelemetryClient(host, this);
         client.setToken(savedToken);
         client.start();
+        asstClient.setEndpoint(client.getHost(), client.getToken());
+        vc.setAsstEndpoint(client.getHost(), client.getToken());
+        main.postDelayed(new Runnable() {
+            @Override public void run() { onAsstRefresh(); refreshVpStatus(); }
+        }, 900L);
         refreshActions();
         if (!savedPass.isEmpty()) {
             // the bridge may have been restarted since this phone last saved its passphrase
@@ -263,13 +358,15 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
      * version before. Any failure stays silent.
      */
     private void silentUpdateCheck() {
-        UpdateChecker.check(view.getHost(), info -> main.post(() -> {
+        // 丢到后台线程：UpdateChecker 里串着好几个网络超时，放主线程会把启动卡住，开屏进度条直接播不上
+        final String host0 = view.getHost();
+        new Thread(() -> UpdateChecker.check(host0, info -> main.post(() -> {
             if (info == null || !UpdateChecker.isNewer(info.version, BuildInfo.VERSION)) return;
             String skip = prefs.getString("update_skip_version", "");
             if (!skip.isEmpty() && UpdateChecker.sameVersion(skip, info.version)) return;
             if (view.isUpdateOpen() || updateChecking) return;
             view.notifyEssential(Lang.f("发现新版本 v{0} · 点击「检测新版本」查看更新", info.version), false);
-        }));
+        })), "sb-update-check").start();
     }
 
     /** Explicit check from the language panel button: always reports the outcome. */
@@ -277,7 +374,8 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
         if (updateChecking) return;
         updateChecking = true;
         view.notifyEssential(Lang.t("正在检测新版本…"), false);
-        UpdateChecker.check(view.getHost(), info -> main.post(() -> {
+        final String host0 = view.getHost();
+        new Thread(() -> UpdateChecker.check(host0, info -> main.post(() -> {
             updateChecking = false;
             if (info == null) {
                 view.notify(Lang.t("检测新版本失败 · 请检查网络"), false);
@@ -289,7 +387,7 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
             } else {
                 view.notifyEssential(Lang.f("已是最新版本 v{0}", BuildInfo.VERSION), false);
             }
-        }));
+        })), "sb-update-check").start();
     }
 
     /**
@@ -310,7 +408,40 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
         final String pass0 = view.getLinkPass() == null ? "" : view.getLinkPass().trim();
         new Thread(() -> {
             if (!current.isEmpty() && BridgeFinder.isBridge(current)) {
-                main.post(() -> scanning = false);
+                // 17.0.6 修复：地址能连上但设备令牌已失效（桥接重建运行时/换了目录）时，
+                // 旧逻辑直接 return 卡在「无法连接桥接」；现在用保存的 6 位配对码自动重新配对自愈。
+                String nt = null;
+                boolean needNotify = false;
+                if (!token0.isEmpty()) {
+                    if (token0.matches("\\d{6}")) {
+                        String t2 = BridgeFinder.pair(current, token0);
+                        if (t2 != null && BridgeFinder.proves(current, t2)) nt = t2;
+                    } else if (!BridgeFinder.proves(current, token0)) {
+                        String savedCode = prefs.getString("pair_code", "");
+                        if (savedCode != null && savedCode.matches("\\d{6}")) {
+                            String t2 = BridgeFinder.pair(current, savedCode);
+                            if (t2 != null && BridgeFinder.proves(current, t2)) nt = t2;
+                        }
+                        if (nt == null) needNotify = true;
+                    }
+                }
+                final String fnt = nt;
+                final boolean notifyStale = needNotify;
+                final boolean codeInField = token0.matches("\\d{6}");
+                main.post(() -> {
+                    scanning = false;
+                    if (fnt != null) {
+                        prefs.edit().putString("token", fnt).commit();
+                        if (codeInField) prefs.edit().putString("pair_code", token0).commit();
+                        client.setToken(fnt);
+                        view.setLinkValues(current, pass0, fnt);
+                        lastShipClass = "";
+                        lastMode = -1;
+                        refreshActions();
+                    } else if (notifyStale) {
+                        view.notify(Lang.t("配对码无效或缺失"), false);
+                    }
+                });
                 return;
             }
             BridgeFinder.find(current, hosts -> new Thread(() -> {
@@ -532,6 +663,100 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
     }
 
 
+    // ----------------------------------------------------------- 17.0.6Beta 小队远程信息共享
+    @Override public void onSquadApi(final String action, JSONObject body) {
+        final TelemetryClient c = client;
+        if (c == null) { view.onSquadApiResult(action, false, null, "no-client"); return; }
+        if ("state".equals(action)) {
+            c.apiGet("/api/squad/state", 6000, (ok, json, err) -> view.onSquadApiResult("state", ok, json, err));
+            return;
+        }
+        if ("invite".equals(action)) { onSquadInvite(); return; }
+        if ("devices".equals(action)) {
+            // 17.0.6Beta v4: 音频设备枚举（麦克风 / 扬声器）
+            JSONObject db = body == null ? new JSONObject() : body;
+            boolean force = db.optBoolean("force", false);
+            c.apiGet("/api/squad/audio/devices" + (force ? "?force=1" : ""), 9000, (ok, json, err) -> view.onSquadApiResult("devices", ok, json, err));
+            return;
+        }
+        String path = "/api/squad/" + action;
+        JSONObject b = body == null ? new JSONObject() : body;
+        // invite-based join punches UDP for up to 20 s (plus LAN fallback), so the client waits 34 s
+        int timeout = "join".equals(action) ? 34000 : ("create".equals(action) ? 16000 : 8000);
+        // only fixed squad endpoints are reachable here; the action string never carries a path
+        if (!"create".equals(action) && !"join".equals(action) && !"leave".equals(action)
+                && !"rotate".equals(action) && !"kick".equals(action) && !"radio".equals(action)) {
+            view.onSquadApiResult(action, false, null, "bad_action");
+            return;
+        }
+        c.apiPost(path, b, timeout, (ok, json, err) -> view.onSquadApiResult(action, ok, json, err));
+    }
+
+    @Override public void onSquadClipboard() {
+        // 17.0.6Beta v4: 读取剪贴板文本，交给 CockpitView 识别 SBX1- 邀请码并自动加入
+        String text = "";
+        try {
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null && cm.hasPrimaryClip()) {
+                ClipData cd = cm.getPrimaryClip();
+                if (cd != null && cd.getItemCount() > 0 && cd.getItemAt(0) != null) {
+                    CharSequence cs = cd.getItemAt(0).coerceToText(this);
+                    if (cs != null) text = cs.toString();
+                }
+            }
+        } catch (Exception ignored) {}
+        final String out = text == null ? "" : text;
+        runOnUiThread(() -> { if (view != null) view.onSquadClipboard(out); });
+    }
+
+    @Override public void onSquadInvite() {
+        final TelemetryClient c = client;
+        if (c == null) return;
+        c.apiGet("/api/squad/invite", 6000, (ok, json, err) -> {
+            if (ok && json != null) view.onSquadInvite(json.optString("invite", ""));
+        });
+    }
+
+    @Override public void onSquadPtt(final boolean press) {
+        final TelemetryClient c = client;
+        if (c == null) { view.onSquadPttResult(press, false, null, "no-client"); return; }
+        JSONObject b = new JSONObject();
+        try { b.put("action", press ? "press" : "release"); } catch (Exception ignored) {}
+        c.apiPost("/api/voice/ptt", b, press ? 7000 : 46000, (ok, json, err) -> view.onSquadPttResult(press, ok, json, err));
+    }
+
+    @Override public void onSquadSpeak(String text) {
+        final TelemetryClient c = client;
+        if (c == null || text == null || text.trim().isEmpty() || !squadVoiceAlerts) return;
+        try {
+            JSONObject b = new JSONObject();
+            b.put("text", text);
+            b.put("ttl", 9000);
+            c.apiPost("/api/voice/speak", b, 8000, null);
+        } catch (Exception ignored) {}
+    }
+
+    @Override public void onSquadCopy(String text) {
+        if (text == null || text.isEmpty()) return;
+        try {
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("StarBox Squad Invite", text));
+        } catch (Exception ignored) {}
+    }
+
+    @Override public void onSquadVoiceAlerts(boolean enabled) {
+        squadVoiceAlerts = enabled;
+        prefs.edit().putBoolean("squad_voice_alerts", enabled).commit();
+    }
+
+    @Override public void onSquadRoom(SquadState.Room room) {
+        if (view != null) view.onSquadRoom(room);
+    }
+
+    @Override public void onSquadEvent(SquadState.Ev ev) {
+        if (view != null) view.onSquadEvent(ev);
+    }
+
     @Override
     public void onInputRequested(String field, String current) {
         onInputRequested(field, current, current == null ? 0 : current.length());
@@ -576,11 +801,15 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
                         view.notify(Lang.t("配对码无效或桥接未响应"), false);
                         return;
                     }
+                    // 保存 6 位配对码：之后桥接重建令牌时自动重新配对自愈
+                    prefs.edit().putString("pair_code", tk).commit();
                     applyLink(target, pw, t2);
                 });
             }, "sc-mfd-pair").start();
             return;
         }
+        // 手动填入的是设备令牌（32 位）：清掉旧配对码，避免错误自愈到旧桥接
+        prefs.edit().putString("pair_code", "").commit();
         applyLink(target, pw, tk);
     }
 
@@ -1192,6 +1421,345 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
         } catch (Exception e) { refreshVoice(); }
     }
 
+    // ----------------------------------------------------------- 离线语音指令
+    @Override
+    public void onVoiceCmdSettingChanged(boolean enabled, boolean debug, boolean confirm, boolean pinyin) {
+        vcEnabled = enabled; vcDebug = debug; vcConfirm = confirm; vcPinyin = pinyin;
+        prefs.edit().putBoolean("vc_enabled", enabled).putBoolean("vc_debug", debug)
+                .putBoolean("vc_confirm", confirm).putBoolean("vc_pinyin", pinyin).commit();
+    }
+
+    @Override
+    public void onVoiceCmdStart() {
+        if (!vcEnabled) { view.notify(Lang.t("语音指令已关闭"), false); return; }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            micPendingKind = 1;
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_MIC);
+            return;
+        }
+        if (vc != null) vc.start();
+    }
+
+    @Override public void onVoiceCmdStop() { if (vc != null) vc.stop(); }
+
+    @Override public void onVoiceCmdCancel() { if (vc != null) vc.cancel(); }
+
+    @Override public void onVoiceCmdWarm() { if (vcEnabled && vc != null) vc.warmUp(); }
+
+    @Override
+    public void onVoiceCmdModelChanged(String key) {
+        vcModel = "smallctc".equals(key) ? "smallctc" : "zh14m";
+        prefs.edit().putString("vc_model", vcModel).commit();
+        if (vc != null) vc.setModel(vcModel);
+    }
+
+    @Override
+    public void onVoiceCmdReload() {
+        if (vc != null) vc.reload();
+        view.notify(Lang.t("已重置离线识别引擎"), true);
+    }
+
+    @Override
+    public void onWakeSettingChanged(boolean enabled, String presetsCsv, String custom, int sensitivity) {
+        vcWake = enabled;
+        vcWakePresets = WakeWords.normalizePresets(presetsCsv);
+        String cw = custom == null ? "" : custom.trim();
+        vcWakeCustom = WakeWords.validateCustom(cw).isEmpty() ? cw : "";
+        vcWakeSens = Math.max(0, Math.min(2, sensitivity));
+        prefs.edit().putBoolean("vc_wake", vcWake).putString("vc_wake_presets", vcWakePresets)
+                .putString("vc_wake_custom", vcWakeCustom).putInt("vc_wake_sens", vcWakeSens).commit();
+        if (vcWake && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            micPendingKind = 2;
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_MIC);
+            return;
+        }
+        if (vc != null) vc.setWakeConfig(vcWake, vcWakePresets, vcWakeCustom, vcWakeSens);
+        vc.setWakeAllowed(vcWake && view != null && view.isWakeAllowed());
+        updateBridgePrompt();
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode != REQ_MIC) return;
+        boolean ok = grantResults != null && grantResults.length > 0
+                && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+        int kind = micPendingKind;
+        micPendingKind = 0;
+        if (kind == 3) {
+            if (ok) view.notify(Lang.t("已获得麦克风权限，请再次按住「按住朗读」"), true);
+            else view.notify(Lang.t("未授予麦克风权限，无法录入声纹"), false);
+            return;
+        }
+        if (kind == 2) {
+            if (ok) {
+                if (vc != null) vc.setWakeConfig(vcWake, vcWakePresets, vcWakeCustom, vcWakeSens);
+                view.notify(Lang.t("已获得麦克风权限，回到主驾驶舱说唤醒词即可"), true);
+            } else {
+                vcWake = false;
+                prefs.edit().putBoolean("vc_wake", false).commit();
+                view.setVoiceWakePrefs(false, vcWakePresets, vcWakeCustom, vcWakeSens);
+                if (vc != null) vc.setWakeConfig(false, vcWakePresets, vcWakeCustom, vcWakeSens);
+                view.notify(Lang.t("未授予麦克风权限，语音唤醒已关闭"), false);
+            }
+            return;
+        }
+        if (ok) {
+            // 授权弹窗期间手指已经松开了，这里不自动开录，提示用户重新按住说话
+            view.notify(Lang.t("已获得麦克风权限，请再次按住说话"), true);
+        } else {
+            view.notify(Lang.t("未授予麦克风权限，无法使用语音指令"), false);
+            view.setVoiceCmdError("未授予麦克风权限（可在 系统设置 → 应用 → 星盒 → 权限 里开启麦克风）");
+        }
+    }
+
+    // ----------------------------------------------------------- 识别设置：语音助手扩展包 / 热词 / 声纹
+    private void bg(Runnable r) {
+        Thread t = new Thread(r, "sb-asst");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private void updateBridgePrompt() {
+        if (vc == null) return;
+        String wakeWords = (vcWakePresets == null ? "" : vcWakePresets) + "|" + (vcWakeCustom == null ? "" : vcWakeCustom);
+        vc.setBridgePrompt(BridgeAssistantClient.buildPrompt(vcHotOn, vcHotCustom, wakeWords, 300));
+    }
+
+    private void applyAsstStatus(final org.json.JSONObject r) {
+        view.setAssistantStatus(r);
+        if (r != null && r.optBoolean("ok", false)) {
+            org.json.JSONObject vp = r.optJSONObject("voiceprint");
+            boolean remoteEnrolled = vp != null && vp.optBoolean("enrolled", false);
+            int dim = vp != null ? vp.optInt("dim", 0) : 0;
+            long at = vp != null ? vp.optLong("updatedAt", 0L) : 0L;
+            boolean rr = r.optBoolean("voiceprintRuntime", false);
+            boolean local = VoiceprintStore.exists(this);
+            view.setVpStatus(local, VoiceprintStore.updatedAt(this), remoteEnrolled, dim, at, rr);
+        }
+        org.json.JSONObject dl = r == null ? null : r.optJSONObject("download");
+        if (dl != null && dl.optBoolean("active", false) && asstPollTicks < 900) {
+            asstPollTicks++;
+            main.postDelayed(new Runnable() { @Override public void run() { onAsstRefresh(); } }, 1500L);
+        } else if (dl == null || !dl.optBoolean("active", false)) {
+            asstPollTicks = 0;
+        }
+    }
+
+    @Override
+    public void onRecogSourceChanged(final boolean bridge) {
+        vcAsrSource = bridge ? "bridge" : "local";
+        prefs.edit().putString("vc_asr_source", vcAsrSource).commit();
+        if (vc != null) vc.setAsrSource(vcAsrSource);
+        updateBridgePrompt();
+    }
+
+    @Override
+    public void onAsstRefresh() {
+        bg(new Runnable() {
+            @Override public void run() {
+                final org.json.JSONObject r = asstClient.status();
+                main.post(new Runnable() { @Override public void run() { applyAsstStatus(r); } });
+            }
+        });
+    }
+
+    @Override
+    public void onAsstInstall() {
+        bg(new Runnable() {
+            @Override public void run() {
+                final org.json.JSONObject r = asstClient.install();
+                main.post(new Runnable() {
+                    @Override public void run() {
+                        applyAsstStatus(r);
+                        view.setAssistantNote(r.optString("message", r.optString("error", "安装结束")));
+                        view.notify(r.optString("message", r.optBoolean("ok", false) ? "扩展包已安装" : "安装失败"), r.optBoolean("ok", false));
+                    }
+                });
+            }
+        });
+    }
+
+    @Override
+    public void onAsstUninstall() {
+        bg(new Runnable() {
+            @Override public void run() {
+                final org.json.JSONObject r = asstClient.uninstall();
+                main.post(new Runnable() {
+                    @Override public void run() {
+                        applyAsstStatus(r);
+                        if (r.optBoolean("ok", false) && "bridge".equals(vcAsrSource)) {
+                            vcAsrSource = "local";
+                            prefs.edit().putString("vc_asr_source", "local").commit();
+                            if (vc != null) vc.setAsrSource("local");
+                            view.setRecogPrefs("local", vcHotOn, vcHotCustom);
+                        }
+                        view.setAssistantNote(r.optString("message", r.optString("error", "卸载结束")));
+                        view.notify(r.optString("message", "扩展包已卸载"), r.optBoolean("ok", false));
+                        refreshVpStatus();
+                    }
+                });
+            }
+        });
+    }
+
+    @Override
+    public void onAsstModelSelect(final String name) {
+        sendAsstConfig(name, null, null, null, "", false, false);
+    }
+
+    @Override
+    public void onAsstDownloadModel(final String name) {
+        bg(new Runnable() {
+            @Override public void run() {
+                final org.json.JSONObject r = asstClient.downloadModel(name);
+                main.post(new Runnable() {
+                    @Override public void run() {
+                        applyAsstStatus(r);
+                        if (r.optBoolean("ok", false)) {
+                            asstPollTicks = 0;
+                            main.postDelayed(new Runnable() { @Override public void run() { onAsstRefresh(); } }, 1500L);
+                        }
+                        view.setAssistantNote(r.optString("message", r.optString("error", "下载请求结束")));
+                        view.notify(r.optString("message", r.optBoolean("ok", false) ? "已开始下载模型" : "下载失败"), r.optBoolean("ok", false));
+                    }
+                });
+            }
+        });
+    }
+
+    @Override
+    public void onAsstConfig(final String model, final String llmMode, final String baseUrl, final String llmModel, final String apiKey, final boolean clearKey) {
+        sendAsstConfig(model, llmMode, baseUrl, llmModel, apiKey, clearKey, true);
+    }
+
+    private void sendAsstConfig(final String model, final String llmMode, final String baseUrl, final String llmModel, final String apiKey, final boolean clearKey, final boolean withLlm) {
+        bg(new Runnable() {
+            @Override public void run() {
+                org.json.JSONObject body = new org.json.JSONObject();
+                try {
+                    if (model != null && !model.isEmpty()) body.put("model", model);
+                    if (withLlm && llmMode != null) {
+                        org.json.JSONObject l = new org.json.JSONObject();
+                        l.put("mode", llmMode);
+                        if (baseUrl != null) l.put("baseUrl", baseUrl);
+                        if (llmModel != null) l.put("model", llmModel);
+                        if (clearKey) l.put("clearKey", true);
+                        else if (apiKey != null && !apiKey.isEmpty()) l.put("apiKey", apiKey);
+                        body.put("llm", l);
+                    }
+                } catch (Throwable ignored) {}
+                final org.json.JSONObject r = asstClient.config(body);
+                main.post(new Runnable() {
+                    @Override public void run() {
+                        applyAsstStatus(r);
+                        String msg = r.optString("message", r.optString("error", "配置已发送"));
+                        view.setAssistantNote(msg);
+                        if (withLlm) view.notify(msg, r.optBoolean("ok", false));
+                    }
+                });
+            }
+        });
+    }
+
+    @Override
+    public void onAsstTest(final String kind) {
+        bg(new Runnable() {
+            @Override public void run() {
+                final org.json.JSONObject r = asstClient.test(kind);
+                main.post(new Runnable() {
+                    @Override public void run() {
+                        String msg = r.optString("message", r.optString("error", "测试结束"));
+                        view.setAssistantNote(msg);
+                        view.notify(msg, r.optBoolean("ok", false));
+                    }
+                });
+            }
+        });
+    }
+
+    @Override
+    public void onHotSettingChanged(boolean on, String custom) {
+        vcHotOn = on;
+        vcHotCustom = custom == null ? "" : custom;
+        prefs.edit().putBoolean("vc_hot_on", vcHotOn).putString("vc_hot_custom", vcHotCustom).commit();
+        updateBridgePrompt();
+        view.setHotPrefs(vcHotOn, vcHotCustom);
+    }
+
+    @Override
+    public void onVpSettingChanged(int mode, int location, int thrLevel) {
+        vcVpMode = Math.max(0, Math.min(2, mode));
+        vcVpLoc = location == 1 ? 1 : 0;
+        vcVpThr = Math.max(0, Math.min(2, thrLevel));
+        prefs.edit().putInt("vc_vp_mode", vcVpMode).putInt("vc_vp_loc", vcVpLoc).putInt("vc_vp_thr", vcVpThr).commit();
+        if (vc != null) vc.setVoiceprintConfig(vcVpMode, vcVpLoc, vcVpThr);
+        view.setVpPrefs(vcVpMode, vcVpLoc, vcVpThr);
+        // 阈值也同步到电脑（远端声纹用同一阈值）
+        bg(new Runnable() {
+            @Override public void run() {
+                try {
+                    org.json.JSONObject body = new org.json.JSONObject();
+                    org.json.JSONObject vp = new org.json.JSONObject();
+                    vp.put("threshold", vcVpThr <= 0 ? 0.42 : (vcVpThr >= 2 ? 0.65 : 0.55));
+                    body.put("voiceprint", vp);
+                    if (asstClient.hasEndpoint()) asstClient.config(body);
+                } catch (Throwable ignored) {}
+            }
+        });
+    }
+
+    @Override public void onVpEnrollReset() { if (vc != null) vc.vpResetEnroll(); }
+
+    @Override
+    public void onVpEnrollStart() {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            micPendingKind = 3;
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_MIC);
+            return;
+        }
+        if (vc != null) vc.vpEnrollStart();
+    }
+
+    @Override public void onVpEnrollStop() { if (vc != null) vc.vpEnrollStop(); }
+
+    @Override
+    public void onVpDelete() {
+        bg(new Runnable() {
+            @Override public void run() {
+                VoiceprintStore.delete(MainActivity.this);
+                org.json.JSONObject r = null;
+                if (asstClient.hasEndpoint()) r = asstClient.vpDelete();
+                final org.json.JSONObject fr = r;
+                main.post(new Runnable() {
+                    @Override public void run() {
+                        if (vc != null) vc.vpResetEnroll();
+                        refreshVpStatus();
+                    }
+                });
+            }
+        });
+    }
+
+    private void refreshVpStatus() {
+        final boolean local = VoiceprintStore.exists(this);
+        final long localAt = VoiceprintStore.updatedAt(this);
+        bg(new Runnable() {
+            @Override public void run() {
+                org.json.JSONObject r = asstClient.hasEndpoint() ? asstClient.vpStatus() : new org.json.JSONObject();
+                boolean ok = r.optBoolean("ok", false);
+                org.json.JSONObject vp = r.optJSONObject("voiceprint");
+                final boolean remoteEnrolled = ok && vp != null && vp.optBoolean("enrolled", false);
+                final int dim = ok && vp != null ? vp.optInt("dim", 0) : 0;
+                final long at = ok && vp != null ? vp.optLong("updatedAt", 0L) : 0L;
+                final boolean ready = ok && r.optBoolean("runtime", false);
+                main.post(new Runnable() {
+                    @Override public void run() { view.setVpStatus(local, localAt, remoteEnrolled, dim, at, ready); }
+                });
+            }
+        });
+    }
+
     // ----------------------------------------------------------- telemetry
     @Override
     public void onSnapshot(Snapshot s) {
@@ -1230,6 +1798,29 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
         voicePollArmed = false;
         main.removeCallbacks(voicePollTask);
         view.setSnapshot(s);
+        // 17.0.6 修复：401（配对码无效或缺失）时用保存的 6 位配对码自动重新换取令牌；
+        // 桥接重启/重建运行时换了令牌后，手机不再卡在断开页。
+        final String savedCode = prefs.getString("pair_code", "");
+        if (reason != null && reason.equals(Lang.t("配对码无效或缺失"))
+                && savedCode != null && savedCode.matches("\\d{6}") && !repairingAuth) {
+            repairingAuth = true;
+            final String h = view.getHost();
+            new Thread(() -> {
+                String t2 = BridgeFinder.pair(h, savedCode);
+                boolean ok = t2 != null && BridgeFinder.proves(h, t2);
+                main.post(() -> {
+                    repairingAuth = false;
+                    if (ok) {
+                        prefs.edit().putString("token", t2).commit();
+                        client.setToken(t2);
+                        view.setLinkValues(h, view.getLinkPass(), t2);
+                        lastShipClass = "";
+                        lastMode = -1;
+                        refreshActions();
+                    }
+                });
+            }, "sc-mfd-repair").start();
+        }
         autoDiscover(false);      // the PC may have moved to another address
     }
 
@@ -1265,6 +1856,15 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
 
     @Override
     public void onBackPressed() {
+        if (view != null && view.isSettingsOpen()) {
+            view.setSettingsOpen(false);
+            return;
+        }
+        if (view != null && view.isSquadOpen()) {
+            view.closeSquad();
+            hideKeyboard();
+            return;
+        }
         if (view != null && view.isUpdateOpen()) {
             view.setUpdateOpen(false);
             return;
@@ -1295,9 +1895,32 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        appForeground = true;
+        main.removeCallbacks(wakeGateTask);
+        main.post(wakeGateTask);
+    }
+
+    @Override
+    protected void onPause() {
+        appForeground = false;
+        main.removeCallbacks(wakeGateTask);
+        if (view != null) view.onAppPause();   // 17.0.6Beta: 切到后台时立即松开「按住说话」，收音不留挂
+        if (vc != null) {
+            vc.setWakeAllowed(false);
+            vc.cancel();
+        }
+        super.onPause();
+    }
+
+    @Override
     protected void onDestroy() {
         bridgeLive = false;
+        appForeground = false;
+        main.removeCallbacks(wakeGateTask);
         main.removeCallbacksAndMessages(null);
+        if (vc != null) vc.release();
         if (client != null) client.stop();
         super.onDestroy();
     }

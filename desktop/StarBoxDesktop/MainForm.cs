@@ -7,6 +7,7 @@ using System.Drawing.Text;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Net.Http;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -20,7 +21,7 @@ namespace StarBoxDesktop;
 
 public sealed class MainForm : Form {
     const int MinW = 1024, MinH = 640;
-    const string AppVersion = "17.0.5";
+    const string AppVersion = "17.0.6Beta";
     const int WM_NCHITTEST = 0x0084, WM_NCLBUTTONDOWN = 0x00A1, WM_NCLBUTTONDBLCLK = 0x00A3;
     const int WM_NCMOUSEMOVE = 0x00A0, WM_NCMOUSELEAVE = 0x02A2, WM_GETMINMAXINFO = 0x0024, WM_SETCURSOR = 0x0020;
     const int HTCLIENT = 1, HTCAPTION = 2, HTMINBUTTON = 8, HTMAXBUTTON = 9, HTCLOSE = 20;
@@ -249,10 +250,27 @@ public sealed class MainForm : Form {
                 Text = "星盒 StarBox",
                 Visible = true,
             };
-            tray.MouseClick += (_, e) => {
-                if (e.Button == MouseButtons.Left) RestoreFromTraySmart();
-                else if (e.Button == MouseButtons.Right) ShowTrayMenu();
+            // 17.0.6Beta v4：托盘图标左右键点击 —— 同时监听 MouseUp 与 MouseClick（250ms 去重），
+// 并延迟 80ms 再执行（等任务栏把焦点交还、鼠标抬起事件完全结束），修复“左右键都点不动、拉不出小菜单”。
+            long lastTrayClick = 0;
+            Action<MouseButtons> onTray = btn =>
+            {
+                long nt = Environment.TickCount64;
+                if (nt - lastTrayClick < 250) return;
+                lastTrayClick = nt;
+                System.Threading.Tasks.Task.Delay(80).ContinueWith(_ =>
+                {
+                    try { if (!IsDisposed && IsHandleCreated) BeginInvoke((Action)(() => { if (!IsDisposed) HandleTrayClick(btn); })); } catch { }
+                });
             };
+            tray.MouseUp += (_, e) => onTray(e.Button);
+            tray.MouseClick += (_, e) => onTray(e.Button);
+        } catch { }
+    }
+    void HandleTrayClick(MouseButtons btn) {
+        try {
+            if (btn == MouseButtons.Left) RestoreFromTraySmart();
+            else if (btn == MouseButtons.Right) ShowTrayMenu();
         } catch { }
     }
     void ShowTrayMenu() {
@@ -291,8 +309,11 @@ public sealed class MainForm : Form {
             ShowInTaskbar = true;
             if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
             Show();
+            // 强制回到前台：TopMost 轻弹一次 + SetForegroundWindow
+            try { TopMost = true; TopMost = false; } catch { }
             Activate();
             BringToFront();
+            try { Win32Tray.SetForegroundWindow(Handle); } catch { }
             Invalidate();
         } catch { }
     }
@@ -792,39 +813,98 @@ public sealed class MainForm : Form {
         return dir;
     }
 
-    string? FindToken() {
-        var candidates = new[] {
-            Path.Combine(AppContext.BaseDirectory, "app", ".device-token"),
-            Path.Combine(Environment.CurrentDirectory, "app", ".device-token"),
-            Path.Combine(AppContext.BaseDirectory, "core", "app", ".device-token"),
-            Path.Combine(Environment.CurrentDirectory, "core", "app", ".device-token"),
-            Path.Combine(AppContext.BaseDirectory, ".device-token"),
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "StarBox", "core", "app", ".device-token"),
-        };
-        foreach (var p in candidates) {
-            try { if (File.Exists(p)) { var t = File.ReadAllText(p).Trim(); if (t.Length > 0) return t; } } catch { }
+    // 17.0.6 修复：桥接 exe 把运行时固定解压到 LocalAppData\StarBox\core，
+    // 桌面端必须优先读取同一目录的 .device-token / .pairing，避免在源码目录或旧版目录里
+    // 读到另一套令牌导致 /api/ping 401（界面显示「无法连接桥接」）。
+    static string CoreAppDir => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "StarBox", "core", "app");
+
+    static string? ReadFirstSecret(string name, params string[] roots)
+    {
+        foreach (var r in roots)
+        {
+            try
+            {
+                if (string.IsNullOrWhiteSpace(r)) continue;
+                var p = Path.Combine(r, name);
+                if (File.Exists(p))
+                {
+                    var t = File.ReadAllText(p).Trim();
+                    if (t.Length > 0) return t;
+                }
+            }
+            catch { }
         }
         return null;
     }
 
-    static string? FindPairing() {
-        var candidates = new[] {
-            Path.Combine(AppContext.BaseDirectory, "app", ".pairing"),
-            Path.Combine(Environment.CurrentDirectory, "app", ".pairing"),
-            Path.Combine(AppContext.BaseDirectory, "core", "app", ".pairing"),
-            Path.Combine(Environment.CurrentDirectory, "core", "app", ".pairing"),
-            Path.Combine(AppContext.BaseDirectory, ".pairing"),
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "StarBox", "core", "app", ".pairing"),
-        };
-        foreach (var p in candidates) {
-            try { if (File.Exists(p)) { var t = File.ReadAllText(p).Trim(); if (t.Length > 0) return t; } } catch { }
+    static readonly string[] SecretRoots = new[] {
+        CoreAppDir,
+        Path.Combine(AppContext.BaseDirectory, "core", "app"),
+        Path.Combine(AppContext.BaseDirectory, "app"),
+        Path.Combine(Environment.CurrentDirectory, "core", "app"),
+        Path.Combine(Environment.CurrentDirectory, "app"),
+        AppContext.BaseDirectory,
+    };
+
+    string? FindToken() => ReadFirstSecret(".device-token", SecretRoots);
+
+    static string? FindPairing() => ReadFirstSecret(".pairing", SecretRoots);
+
+    static async System.Threading.Tasks.Task<bool> BridgePingOkAsync(HttpClient hc, string token)
+    {
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, "http://127.0.0.1:8787/api/ping");
+            req.Headers.Add("X-MFD-Token", token);
+            using var r = await hc.SendAsync(req);
+            return r.IsSuccessStatusCode;
         }
-        return null;
+        catch { return false; }
+    }
+
+    static async System.Threading.Tasks.Task<bool> BridgeReachableAsync(HttpClient hc)
+    {
+        try
+        {
+            using var r = await hc.GetAsync("http://127.0.0.1:8787/api/status");
+            return r.IsSuccessStatusCode;
+        }
+        catch { return false; }
+    }
+
+    // 桥接未启动，或 8787 上监听的旧桥接令牌不匹配时：自动拉起同目录的 StarBoxBridge.exe，
+    // 由它切换到当前版本运行时并启动；随后等待令牌可用。用户只需打开 StarBox.exe。
+    async System.Threading.Tasks.Task EnsureLocalBridgeAsync()
+    {
+        try
+        {
+            using var hc = new HttpClient { Timeout = TimeSpan.FromMilliseconds(1200) };
+            bool up = await BridgeReachableAsync(hc);
+            string? tok = FindToken();
+            if (up && !string.IsNullOrEmpty(tok) && await BridgePingOkAsync(hc, tok)) return;
+            string exe = Path.Combine(AppContext.BaseDirectory, "StarBoxBridge.exe");
+            if (!File.Exists(exe)) return;
+            try
+            {
+                Process.Start(new ProcessStartInfo(exe) { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(exe) ?? AppContext.BaseDirectory });
+            }
+            catch { return; }
+            for (int i = 0; i < 50; i++)
+            {
+                await System.Threading.Tasks.Task.Delay(300);
+                tok = FindToken();
+                if (string.IsNullOrEmpty(tok)) continue;
+                if (await BridgeReachableAsync(hc) && await BridgePingOkAsync(hc, tok)) return;
+            }
+        }
+        catch { }
     }
 
     async System.Threading.Tasks.Task InitWebAsync() {
         try {
             var webDirTask = System.Threading.Tasks.Task.Run(ExtractWeb);
+            // 17.0.6 修复：先确保本机桥接在线且令牌匹配，再带 host/token 打开界面
+            await EnsureLocalBridgeAsync();
             string udf = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "StarBoxDesktop", "WebView2");
             Directory.CreateDirectory(udf);
             // 17.0.4-r2: Chromium 159 已将 Private Network Access 更名为 Local Network Access；
@@ -898,14 +978,12 @@ public sealed class MainForm : Form {
                 } catch { }
                 e.Handled = true;
             };
-            var url = "https://starbox.local/index.html?desktop=1&nosw=1";
+            var url = "https://starbox.local/index.html?desktop=1&nosw=1&host=" + Uri.EscapeDataString("127.0.0.1:8787");
             string? tok = FindToken();
-            if (!string.IsNullOrWhiteSpace(tok)) {
-                url += "&host=" + Uri.EscapeDataString("127.0.0.1:8787") + "&token=" + Uri.EscapeDataString(tok);
-            } else {
-                string? pairing = FindPairing();
-                if (!string.IsNullOrWhiteSpace(pairing)) url += "&pass=" + Uri.EscapeDataString(pairing);
-            }
+            if (!string.IsNullOrWhiteSpace(tok)) url += "&token=" + Uri.EscapeDataString(tok);
+            // 配对码用独立的 code 参数传递（不能塞进遥测口令 pass），界面在令牌失效时可自动重配对自愈
+            string? pairing = FindPairing();
+            if (!string.IsNullOrWhiteSpace(pairing)) url += "&code=" + Uri.EscapeDataString(pairing);
             if (!string.IsNullOrEmpty(spawnCfgArg)) url += "&spawncfg=" + Uri.EscapeDataString(spawnCfgArg);
             core.Navigate(url);
         } catch (Exception ex) {

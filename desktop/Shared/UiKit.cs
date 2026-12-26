@@ -88,8 +88,26 @@ public sealed class DarkPopupMenu : Form
             }
         };
         KeyDown += (_, e) => { if (e.KeyCode == Keys.Escape) Close(); };
-        Deactivate += (_, _) => { try { Close(); } catch { } };
+        // 17.0.6Beta v4：托盘小菜单刚弹出时（Windows 会把前台焦点还给任务栏/托盘）触发的 Deactivate
+        // 曾在 Show→Activate 失败的同一瞬间把菜单关掉，表现为“托盘图标右键完全拉不出菜单”。
+        // 显示后 450ms 内的 Deactivate 一律忽略并重新抢回前台，之后再失活才关闭。
+        Deactivate += (_, _) =>
+        {
+            try
+            {
+                if (Environment.TickCount64 - shownAtTicks < 450)
+                {
+                    try { Win32Tray.SetForegroundWindow(Handle); } catch { }
+                    try { Activate(); } catch { }
+                    return;
+                }
+                Close();
+            }
+            catch { }
+        };
     }
+
+    long shownAtTicks = 0;
 
     protected override CreateParams CreateParams
     {
@@ -196,8 +214,11 @@ public sealed class DarkPopupMenu : Form
         if (x + W > wa.Right) x = wa.Right - W;
         if (y + BaseHeight > wa.Bottom) y = wa.Bottom - BaseHeight;
         Location = new Point(x, y);
+        shownAtTicks = Environment.TickCount64;
         Show();
+        try { Win32Tray.SetForegroundWindow(Handle); } catch { }
         Activate();
+        BringToFront();
     }
 }
 

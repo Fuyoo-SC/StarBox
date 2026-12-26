@@ -1,0 +1,12 @@
+{
+  "model": "base",
+  "threads": 4,
+  "beamSize": 1,
+  "language": "zh",
+  "hotwordsOn": true,
+  "hotwords": [],
+  "promptExtra": "",
+  "voiceprint": {
+    "threshold": 0.55
+  }
+}

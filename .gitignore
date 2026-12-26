@@ -4,6 +4,8 @@ node_modules/
 # 密钥 / 本地凭据 —— 绝不入库
 app/.pairing
 app/.device-token
+app/.squad-identity.json
+app/.squad-*
 
 # 运行时产物
 app/cache/
@@ -56,6 +58,7 @@ desktop/StarBoxBridge/runtime.zip
 
 # 语音运行库 / 缓存 / 本机凭据
 voice/runtime/
+voice/models/
 voice/config.json
 voice/worker.log
 voice/engine/tts_cache/
