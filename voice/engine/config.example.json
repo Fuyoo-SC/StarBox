@@ -57,5 +57,8 @@
     "ptt_hotkey": "V",
     "whisper_model": "base",
     "mic_device": null
+  },
+  "starvoice": {
+    "squad_alerts": true
   }
 }

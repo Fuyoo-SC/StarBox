@@ -8,9 +8,16 @@
 const DATA = window.SB_DATA, LANG = window.SB_LANG;
 const $ = (id) => document.getElementById(id);
 const canvas = $('cockpit'), ctx = canvas.getContext('2d', { alpha: false });
-const VERSION = '17.0.5';
+const VERSION = '17.0.6Beta';
 const HARMONY = typeof window.StarBoxNative !== 'undefined' || /ArkWeb|HarmonyOS/i.test(navigator.userAgent || '') || /[?&]platform=harmony/.test(location.search);
 const DESKTOP = typeof window.StarBoxDesktop !== 'undefined' || /[?&]desktop=1/.test(location.search);
+// 17.0.6Beta adjust: 移动端判定（鸿蒙原生 / 触屏设备 / 手机 UA）—— 小队屏移动端专属版式与放大字号依据
+const MOBILE_UI = (() => {
+  if (DESKTOP) return false;
+  if (HARMONY) return true;
+  try { if (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) return true; } catch (_) {}
+  return /Android|iPhone|iPad|iPod|Mobile|OpenHarmony/i.test(navigator.userAgent || '');
+})();
 const BASE_H = 900, MIN_W = 1500;
 const M = 14, GAP = 12, CUT = 11;
 // StarBoxV 18: VerseCopilot 语音播报环。全环放大到 360°，内径避开中心护盾/血量圈，外径可覆盖上下边缘组件（用户确认允许）。
@@ -326,7 +333,7 @@ const S = {
   themeDrag: null, themeDropAt: 0,
   notifOn: new Set(Array.isArray(stored.notifOn) ? stored.notifOn : ['SHIP CHANGED','SHIELD LOW','SHIELD DOWN','MAJOR FAULT','MISSILE WARNING','INCOMING HIT','PROXIMITY','QUANTUM TRAVEL','SEAT','DOORS','CONTRACT ACCEPTED','CONTRACT COMPLETE']),
   pal: paletteFromBrand(BRAND_MAP.RSI),
-  overlays: { theme: false, lang: false, settings: false, notifSettings: false, cust: false, update: null },
+  overlays: { theme: false, lang: false, settings: false, notifSettings: false, cust: false, update: null, squad: false },
   setTab: 0, setScroll: 0, setAt: 0, setTabAt: 0,
   fb: { sound: 1, haptic: true, level: 60, volume: 80 }, sliderDrag: null, sliderRects: {},
   custMode: 'ship', custTab: 0, custSel: null, custDrag: null, custHover: null,
@@ -342,6 +349,7 @@ const S = {
   lastLevel: 0, recovery: { prev: 0, until: 0 }, lastSnapAt: 0, lastNotifKey: '',
   notifs: [], nid: 1, lastSeat: null, lastHealth: null, lastShield: null, lastAnn: {},
   actionsFetchedAt: 0, linkLost: false, updateInfo: null, es: null, reconnectTimer: null,
+  code: '', _authRecoveryAt: 0, _authRecovering: false,
   W: 1500, DH: 900, scale: 1, tx: 0, ty: 0, dpr: 1,
   hits: [], langRects: [], themeRects: [],
   hold: null, drag: null, lastTouchAt: 0,
@@ -1204,8 +1212,8 @@ function isExcludedAtlasWeb(s) {
 /** 17.0.0 载具模式: every registered ground vehicle (wheeled / tracked / gravlev / boat) shares
  *  the 载具 layout. Canonical list from the Star Citizen vehicle API; checked before shipType so
  *  a stale VEHICLE_TYPE_SPACESHIP can never turn RSI Ursa / Cyclone / Lynx into a spaceship. */
-const GROUND_VEHICLE_RE = /(?<![a-z0-9])(argo_csv(?:_cargo)?|csv-sm|grin_(?:mdc|mtc|ptv|roc(?:_ds)?|stv|utv)|greycat|hoverquad|cnou_hoverquad|drak_(?:dragonfly|mule)|drake\s+(?:dragonfly|mule)|mrai_pulse(?:_lx)?|orig_x1(?:_force|_velocity)?|rsi_(?:lynx|ursa(?:_rover(?:_emerald)?|_medivac(?:_stealth)?)?)|tmbl_(?:cyclone(?:_.*)?|nova|storm(?:_aa)?)|tumbril|cyclone|xian_nox(?:_kue|_collector_mod)?|aopoa\s+nox|ursa|lynx|mule|dragonfly|nox(?:\s+kue)?|pulse(?:\s+lx)?|x1(?:\s+(?:force|velocity))?|hoverquad|ptv|stv|utv|roc(?:-ds)?|mfc|nova|storm(?:\s+aa)?|熊车|大熊座|山猫|骡子|蜻蜓|悬浮摩托|悬浮车|旋风|新星坦克|风暴坦克|灰猫|越野车|漫游车|地面载具|引力车)(?![a-z0-9])/i;
-const GROUND_EXCLUDED_RE = /(?<![a-z0-9])(?:atls|atlas|hm6|ballista|centurion|spartan|弩炮|百夫长|斯巴达|机甲)(?![a-z0-9])/i;
+const GROUND_VEHICLE_RE = /(?:^|[^a-z0-9])(argo_csv(?:_cargo)?|csv-sm|grin_(?:mdc|mtc|ptv|roc(?:_ds)?|stv|utv)|greycat|hoverquad|cnou_hoverquad|drak_(?:dragonfly|mule)|drake\s+(?:dragonfly|mule)|mrai_pulse(?:_lx)?|orig_x1(?:_force|_velocity)?|rsi_(?:lynx|ursa(?:_rover(?:_emerald)?|_medivac(?:_stealth)?)?)|tmbl_(?:cyclone(?:_.*)?|nova|storm(?:_aa)?)|tumbril|cyclone|xian_nox(?:_kue|_collector_mod)?|aopoa\s+nox|ursa|lynx|mule|dragonfly|nox(?:\s+kue)?|pulse(?:\s+lx)?|x1(?:\s+(?:force|velocity))?|hoverquad|ptv|stv|utv|roc(?:-ds)?|mfc|nova|storm(?:\s+aa)?|熊车|大熊座|山猫|骡子|蜻蜓|悬浮摩托|悬浮车|旋风|新星坦克|风暴坦克|灰猫|越野车|漫游车|地面载具|引力车)(?![a-z0-9])/i;
+const GROUND_EXCLUDED_RE = /(?:^|[^a-z0-9])(?:atls|atlas|hm6|ballista|centurion|spartan|弩炮|百夫长|斯巴达|机甲)(?![a-z0-9])/i; // 注意：不用正则后行断言（lookbehind）：iPadOS/Safari < 16.4 解析阶段直接 SyntaxError，整份脚本失效只剩蓝底（iPad 蓝屏根因）
 function isGroundVehicleWeb(s) {
   if (!s || isExcludedAtlasWeb(s)) return false;
   // Seat-only fallback (no vehicle.state yet) is a ground vehicle ONLY when the seat label names
@@ -1298,6 +1306,30 @@ function trackStarBarWeb(prev, s) {
   }
   if (target !== F.state) { F.prev = F.state; F.state = target; F.at = tn; }
 }
+// 17.0.6 修复：桥接重建运行时后设备令牌可能已更换（旧令牌 401）。
+// 如果本机/手机还保存着 6 位配对码，自动重新换取新令牌并重连，而不是卡在「无法连接桥接」。
+async function recoverLinkAuth() {
+  if (S._authRecovering) return false;
+  const code = String(S.code || '').trim();
+  if (!/^\d{6}$/.test(code)) return false;
+  const now = Date.now();
+  if (now - S._authRecoveryAt < 3500) return false;
+  S._authRecoveryAt = now;
+  S._authRecovering = true;
+  try {
+    const base = linkBase(S.host || getBase());
+    const pr = await fetchLink(base + '/api/pair', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code }) }, 7000);
+    if (!pr.ok) return false;
+    let pj = {};
+    try { pj = await pr.json(); } catch (_) {}
+    const nt = String((pj && pj.token) || '').trim();
+    if (!nt) return false;
+    S.token = nt;
+    try { localStorage.setItem('scmfd.token', nt); } catch (_) {}
+    return true;
+  } catch (_) { return false; }
+  finally { S._authRecovering = false; }
+}
 function connectStream() {
   if (S.es) { try { S.es.close(); } catch (_) {} S.es = null; }
   if (!S.token) { S.connected = false; S.status = 'need_pair'; return; }
@@ -1305,11 +1337,26 @@ function connectStream() {
   try { es = new EventSource(getBase() + '/events?token=' + encodeURIComponent(S.token)); }
   catch (e) { handleDisconnect('eventsource'); return; }
   S.es = es;
-  es.onopen = () => { S.status = 'connecting'; };
-  es.onerror = () => { if (S.es === es) handleDisconnect('error'); };
+  let opened = false;
+  es.onopen = () => { opened = true; S.status = 'connecting'; };
+  es.onerror = () => {
+    if (S.es !== es) return;
+    if (!opened) {
+      if (S._authRecovering) return;
+      recoverLinkAuth().then(ok => {
+        if (ok && S.es === es) { connectStream(); return; }
+        if (S.es === es) handleDisconnect('error');
+      });
+      return;
+    }
+    handleDisconnect('error');
+  };
   es.onmessage = (ev) => handlePayloadData(ev.data);
   es.addEventListener('frame', (ev) => handlePayloadData(ev.data));
   es.addEventListener('status', (ev) => handlePayloadData(ev.data));
+  // 17.0.6Beta: squad room snapshot + squad events ride the same SSE connection
+  es.addEventListener('squad', (ev) => { try { squadOnRoomEvent(ev.data); } catch (_) {} });
+  es.addEventListener('squad_event', (ev) => { try { squadOnEvent(ev.data); } catch (_) {} });
 }
 function refreshActions(force) {
   if (S.preview || !S.token) return;
@@ -1382,8 +1429,10 @@ async function saveLink(host, token, pass) {
   if (!token) throw new Error('pair');
   const base = linkBase(host);
   let resolved = token;
+  let pairCode = '';
   // 6 位配对码先换取长期设备令牌，与 Android / 桥接配对接口保持一致
   if (/^\d{6}$/.test(token)) {
+    pairCode = token;
     let pr;
     try {
       pr = await fetchLink(base + '/api/pair', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: token }) }, 7000);
@@ -1398,8 +1447,10 @@ async function saveLink(host, token, pass) {
   await verifyBridgeLink(base, resolved);
   localStorage.setItem('scmfd.host', host);
   localStorage.setItem('scmfd.token', resolved);
+  if (pairCode) localStorage.setItem('scmfd.code', pairCode);
+  else localStorage.removeItem('scmfd.code');
   if (pass) localStorage.setItem('scmfd.pass', pass); else localStorage.removeItem('scmfd.pass');
-  S.host = host; S.token = resolved; S.pass = pass;
+  S.host = host; S.token = resolved; S.pass = pass; S.code = pairCode;
   S.everConnected = false; S.introShown = false; S.linkLost = false; S.status = 'connecting'; S.liveStatus = '';
   S._linkFeedback = null;
   connectStream(); refreshActions(true);
@@ -1417,16 +1468,20 @@ function restoreLink() {
     const hostQ = (q.get('host') || '').trim();
     const tokQ = (q.get('token') || '').trim();
     const passQ = (q.get('pass') || '').trim();
+    const codeQ = (q.get('code') || '').trim();
     if (hostQ) localStorage.setItem('scmfd.host', hostQ);
-    // Desktop EXE passes the six-digit bridge pairing code as ?pass= on first launch (no device token yet).
+    // Desktop EXE passes the six-digit bridge pairing code as ?code= (separate from telemetry pass).
+    if (codeQ) localStorage.setItem('scmfd.code', codeQ);
     if (tokQ) localStorage.setItem('scmfd.token', tokQ);
+    else if (codeQ) localStorage.setItem('scmfd.token', codeQ);
     else if (passQ) localStorage.setItem('scmfd.token', passQ);
     if (passQ) localStorage.setItem('scmfd.pass', passQ);
-    if (hostQ || tokQ || passQ) history.replaceState(null, '', location.pathname + location.hash);
+    if (hostQ || tokQ || passQ || codeQ) history.replaceState(null, '', location.pathname + location.hash);
   } catch (_) {}
   S.host = localStorage.getItem('scmfd.host') || '';
   S.token = localStorage.getItem('scmfd.token') || '';
   S.pass = localStorage.getItem('scmfd.pass') || '';
+  S.code = localStorage.getItem('scmfd.code') || '';
 }
 
 // ------------------------------------------------------------------ update check
@@ -1826,10 +1881,13 @@ function computeLayout(cssW, cssH, ins) {
   // 17.0.0 final: 游戏连接 expands left up to the mirrored gap beside the star bar, matching
   // the left controls cluster and filling the right corner completely.
   L.theme = { x: 0, y: 0, w: 0, h: 0 };   // 17.0.0: colour button moved into 设置 → 配色
-  const nbx = L.lang.x + L.lang.w + 6;
-  L.notif = { x: nbx, y: top.y, w: W - 2 * nbx, h: topH + 8 };
-  const linkX = L.notif.x + L.notif.w + 6;
-  L.link = { x: linkX, y: top.y, w: top.x + top.w - linkX, h: topH };
+  // 17.0.6Beta adjust (图2): [载具模式][设置][星动栏(绿框)][小队键(红框 96 方形)][游戏连接(黄框，与正式版同一盒子：标题+状态+信号条)]
+  // 游戏连接 = 正式版宽度 330 - 小队键 96 - 间隔 6 = 228，星动栏保持正式版宽度不变。
+  const sqx = L.lang.x + L.lang.w + 6;
+  const linkW = 228;
+  L.link = { x: top.x + top.w - linkW, y: top.y, w: linkW, h: topH };
+  L.squad = { x: L.link.x - 6 - topH, y: top.y, w: topH, h: topH };
+  L.notif = { x: sqx, y: top.y, w: Math.max(120, L.squad.x - 6 - sqx), h: topH + 8 };
 
   // ---- bottom row + page arrows (Android: arrowH = rowH = 135, arrowW = clamp((W-2M)*0.2, 220, 338))
   const arrowH = 135, rowH = arrowH, rowY = DH - M - rowH;
@@ -2677,7 +2735,7 @@ function drawIntro(now) {
   ctx.globalAlpha = alpha * appear;
   const brandKey = S.followTheme ? detectBrand(S.snap && S.snap.shipMaker, S.snap && S.snap.shipClass) : S.themeKey;
   const brand = BRAND_MAP[brandKey] || BRAND_MAP.RSI;
-  txt('星盒StarBox 17.0.5', cx, cy - 22, 56, argb(pal.cream, 0.96), 'center', true, true);
+  txt('星盒StarBox 17.0.6Beta', cx, cy - 22, 56, argb(pal.cream, 0.96), 'center', true, true);
   txt(T(brand.cn) + ' · ' + brand.en, cx, cy + 34, 20, argb(pal.mint, 0.92), 'center', true, false);
   const dots = '.'.repeat(1 + Math.floor((el % 1200) / 300));
   txt(T('正在连接桥接') + dots, cx, DH - 80, 16, argb(pal.dim, 0.9), 'center', false, false);
@@ -2738,6 +2796,7 @@ function drawGiantMarqueeWeb(word, t, rgb) {
 /** Centre emblem of the waiting / disconnected screen — Android drawEmblem() MODE_WAIT branch. */
 function drawCenterRadarWeb(t, live) {
   const pal = P(), w = L.wait || { cx: L.cx, cy: L.cy, size: L.ringR * 2 };
+  ORBIT_SCENE = 'wait';
   drawEmblemRings(w.cx, w.cy, w.size, t, 1, pal);
   drawEmblemWait(w.cx, w.cy, w.size, t, live, pal);
 }
@@ -2826,6 +2885,27 @@ function drawWaitingWeb(t, live, leaveStage) {
 function drawDisconnected(t) { drawWaitingWeb(t, false); }
 
 // ------------------------------------------------------------------ top band
+// 17.0.6Beta adjust (图2): 小队入口键（位于星动栏与游戏连接之间，96×96 方形）
+function drawSquadTopBtn(t) {
+  const pal = P(), r = L.squad, st = squadState();
+  const joined = !!(st.room && Array.isArray(st.room.members));
+  const alertN = joined ? st.room.members.filter(m => m && m.id !== st.selfId && (m.state === 'downed' || m.state === 'dead' || m.state === 'critical')).length : 0;
+  const pr = S.pressed === '__squadopen' || S.overlays.squad;
+  const pul = fxWave(t || Date.now(), 900, 0);
+  const accCol = alertN ? mixColor(pal.red, pal.hot, 0.20) : pal.mint;
+  bevelBox(r.x, r.y, r.w, r.h, 9, argb(pr ? pal.panel2 : (alertN ? mixColor(pal.panel, pal.red, 0.28) : pal.panel), 0.86), argb(pr || alertN ? accCol : pal.line2, alertN ? 0.55 + 0.40 * pul : 0.72), alertN ? 2.2 : 1.6);
+  const cx = r.x + r.w / 2, cy = r.y + 31;
+  ctx.strokeStyle = argb(accCol, 0.94); ctx.lineWidth = 2.2;
+  ctx.beginPath(); ctx.moveTo(cx, cy - 2); ctx.lineTo(cx - 13, cy + 12); ctx.moveTo(cx, cy - 2); ctx.lineTo(cx + 13, cy + 12); ctx.stroke();
+  circle(cx, cy - 5, 5.6, argb(accCol, 0.97)); circle(cx - 14, cy + 13, 4.6, argb(accCol, 0.86)); circle(cx + 14, cy + 13, 4.6, argb(accCol, 0.86));
+  txt(T('小队'), cx, r.y + 72, 12, argb(alertN ? lighten(accCol, 0.3) : pal.dim, 0.95), 'center', true, false);
+  if (joined) {
+    const n = st.room.members.length, bw2 = 26, bx2 = r.x + r.w - bw2 - 4, by2 = r.y + 4;
+    bevelBox(bx2, by2, bw2, 20, 6, argb(alertN ? pal.red : pal.mint, 0.94), null);
+    txt(String(n), bx2 + bw2 / 2, by2 + 10.5, 12.5, argb(pal.bg, 0.98), 'center', true, false);
+  }
+  addHit('__squadopen', r);
+}
 function panelBg(fillAlpha, strokeAlpha) {
   const pal = P();
   return { fill: argb(pal.panel, fillAlpha === undefined ? 0.82 : fillAlpha), stroke: argb(pal.line2, strokeAlpha === undefined ? 0.58 : strokeAlpha) };
@@ -2860,7 +2940,8 @@ function drawTopBand(s, t) {
   }
   // notification bar is now the 星动栏 (Star Bar)
   drawStarBar(t);
-  // link panel
+  // 17.0.6Beta adjust (图2): 星动栏 → 小队键 → 游戏连接（正式版盒子，含标题/状态/信号条）
+  drawSquadTopBtn(t);
   drawLinkBtn(s, t);
   if (S.preview) {
     const tip = T('当前为预览模式 · 点击中心圈设置语音播报（连接后自动同步）· 长按左上角模式区域退出');
@@ -3210,6 +3291,8 @@ function drawStarFailWeb(t) {
   ctx.restore();
 }
 function drawLinkBtn(s, t) {
+  // 17.0.6Beta adjust (图2): 与正式版完全一致的单个盒子（标题 + 状态/FPS + 右侧 4 根信号条 + 状态点），
+  // 仅宽度由 330 缩到 228，给中间的小队键腾出位置。
   const pal = P(), r = L.link, pr = S.pressed === '__link';
   const u = Math.max(0.88, Math.min(1.28, r.w / 226)), tfs = Math.min(25, 21 * u);
   bevelBox(r.x, r.y, r.w, r.h, 11, argb(pr ? pal.panel2 : pal.panel, 0.84), argb(pal.line2, 0.60), 1.6);
@@ -3221,8 +3304,8 @@ function drawLinkBtn(s, t) {
     line2 = T('原生') + ' ' + fps + ' FPS · ' + T('服务器') + ' ' + sfps + ' FPS';
   } else if (S.status === 'connecting') line2 = T('连接中…');
   const sfs = Math.min(17.5, 15.5 * u);
-  fitTxt(line2, r.x + 14, r.y + r.h * 0.80, sfs, 11, argb(S.connected || S.preview ? pal.cream : pal.dim, 0.95), 'left', true, false, r.w - 68);
-  // signal bars adapt with the panel width
+  fitTxt(line2, r.x + 14, r.y + r.h * 0.80, sfs, 9.5, argb(S.connected || S.preview ? pal.cream : pal.dim, 0.95), 'left', true, false, r.w - 68);
+  // signal bars + state dot (same drawing as the official top-bar box, scaled to the narrower width)
   const bu = Math.min(1.18, u), bw = 6 * bu, gp = 9 * bu;
   const sx = r.x + r.w - 12 - (3 * gp + bw), base = r.y + r.h * 0.40;
   for (let i = 0; i < 4; i++) {
@@ -3627,6 +3710,138 @@ function drawEmblemRings(cx, cy, size, t, gain, pal) {
   }
   circle(cx, cy, size * 0.325, null, argb(pal.mint, 235 * gain / 255), 2);
   circle(cx, cy, size * 0.298, null, argb(pal.mint, 105 * gain / 255), 1);
+  // 17.0.6Beta adjust (项6): 游戏连接且在小队中 → 中心圈“大数字小圈边界”与“护盾/生命蓝色圈”之间环形中间的小光点（每名成员一个，显示上限 16）
+  drawSquadOrbitDots(cx, cy, size, t, pal, gain);
+}
+/**
+ * 17.0.6Beta v5 — 中心圈小队光点（无缝存在于等待页 / 玩家模式 / 载具模式）：
+ * 只要小队里有自己（room.members 非空）就显示，每名成员一个（上限 16 仅用于显示）；
+ * v5：光点固定在各自槽位（均匀分布）不再绕圈公转，只在原位轻轻漂浮（角度微摆 + 径向呼吸），与移动端一致；
+ * 正常状态纯白扁平光点（无高光/球体阴影）；进入或切换有光点的界面 → 新光点渐显、旧光点飞出淡出；
+ * 离开界面 / 成员离开 → 光点朝随机方向飞出屏幕并淡出；点击光点 → 旁边显示该成员 ID 3 秒。
+ */
+const ORBIT_LABEL_MS = 3000;
+let ORBIT_SCENE = '';
+function drawSquadOrbitDots(cx, cy, size, t, pal, gain) {
+  const st = squadState();
+  let orb = st.orbit;
+  if (!orb || orb.v !== 4) { orb = { v: 4, dots: {}, out: [], last: 0, scene: '', hits: [], label: null }; st.orbit = orb; }
+  if (!orb.hits) orb.hits = [];
+  orb.hits.length = 0;
+  const dt = orb.last ? Math.min(0.05, Math.max(0.001, (t - orb.last) / 1000)) : 0.016; orb.last = t;
+  const now = Date.now();
+  const gg = clamp01(gain === undefined ? 1 : gain);
+  const inRoom = !!(st.room && Array.isArray(st.room.members) && st.room.members.length > 0);
+  const scene = inRoom ? String(ORBIT_SCENE || 'wait') : '';
+  // 进入 / 离开 / 切换有光点的界面：旧光点全部飞出淡出，新界面光点从 0 渐显
+  if (orb.scene !== scene) {
+    for (const id of Object.keys(orb.dots)) spawnOrbitOut(orb, orb.dots[id], cx, cy);
+    orb.dots = {};
+    orb.scene = scene; orb.label = null;
+  }
+  const members = inRoom ? st.room.members.filter(Boolean).slice(0, 16) : [];
+  const n = members.length;
+  const rMid = size * 0.4125 + 9;
+  const dotR = Math.max(6.5, Math.min(10.5, size * 0.0175));
+  const want = new Set();
+  for (let i = 0; i < n; i++) {
+    const m = members[i], id = String(m.id || ('i' + i));
+    want.add(id);
+    const slot = i * Math.PI * 2 / n;   // v5：固定槽位，不随公转
+    let d = orb.dots[id];
+    if (!d) {
+      let s0 = 7; for (let k = 0; k < id.length; k++) s0 = (s0 * 31 + id.charCodeAt(k)) & 0xffff;
+      d = orb.dots[id] = { ang: slot, rad: size * 0.352, alpha: 0, sc: 0.35, seed: (s0 % 628) / 100, col: 0xFFFFFF };
+    }
+    let da = slot - d.ang; da = Math.atan2(Math.sin(da), Math.cos(da));
+    d.ang += da * (1 - Math.exp(-dt * 3.2));
+    d.rad += (rMid - d.rad) * (1 - Math.exp(-dt * 2.4));
+    d.alpha = Math.min(1, d.alpha + dt / 0.75);
+    d.sc = Math.min(1, d.sc + dt / 0.75);
+  }
+  for (const id of Object.keys(orb.dots)) {
+    if (want.has(id)) continue;
+    spawnOrbitOut(orb, orb.dots[id], cx, cy);
+    delete orb.dots[id];
+  }
+  // 飞出中的光点（成员离开 / 离开界面 / 切换界面）
+  for (let i = orb.out.length - 1; i >= 0; i--) {
+    const d = orb.out[i];
+    d.fx += d.vx * dt; d.fy += d.vy * dt;
+    d.alpha -= dt / 0.46;
+    const off = d.fx < -40 || d.fx > S.W + 40 || d.fy < -40 || d.fy > S.DH + 40;
+    if (d.alpha <= 0 || off) orb.out.splice(i, 1);
+  }
+  const ids = Object.keys(orb.dots);
+  if (!ids.length && !orb.out.length) { orb.label = null; return; }
+  ctx.save();
+  for (let i = 0; i < orb.out.length; i++) {
+    const d = orb.out[i];
+    drawOrbitDot(d.fx, d.fy, dotR * d.sc, Math.max(0, d.alpha) * gg, d.col || pal.mint);
+  }
+  for (let i = 0; i < members.length; i++) {
+    const m = members[i], id = String(m.id || ('i' + i));
+    const d = orb.dots[id]; if (!d) continue;
+    const col = squadMemberTone(st, m, now, pal); d.col = col;
+    // 原位漂浮：角度轻微摇摆 + 径向呼吸（不再绕中心转动）
+    const wob = Math.sin(t * 0.0016 + d.seed * 3.1) * 0.026 + Math.cos(t * 0.0009 + d.seed * 1.7) * 0.016;
+    const rad = d.rad + Math.sin(t * 0.0013 + d.seed * 2.3) * size * 0.006;
+    const x = cx + Math.cos(d.ang + wob) * rad, y = cy + Math.sin(d.ang + wob) * rad;
+    drawOrbitDot(x, y, dotR * d.sc, d.alpha * gg, col);
+    if (d.alpha > 0.25) orb.hits.push({ id: id, x: x, y: y, r: dotR * d.sc, ang: d.ang });
+  }
+  ctx.restore();
+}
+function orbitDotAt(x, y) {
+  const orb = S.squad && S.squad.orbit;
+  if (!orb || !orb.hits || !orb.hits.length) return '';
+  let best = '', bd = 1e9;
+  for (let i = 0; i < orb.hits.length; i++) {
+    const h = orb.hits[i], d = Math.hypot(x - h.x, y - h.y);
+    if (d <= h.r + 14 && d < bd) { bd = d; best = h.id; }
+  }
+  return best;
+}
+function drawOrbitDotLabelWeb() {
+  const orb = S.squad && S.squad.orbit;
+  if (!orb || !orb.label || !orb.label.id) return;
+  const now = Date.now(), left = orb.label.until - now;
+  if (left <= 0) { orb.label = null; return; }
+  const hid = (orb.hits || []).find(h => h.id === orb.label.id);
+  if (!hid) return;
+  const pal = P(), la = clamp01(left / 300);
+  const fs = Math.max(13, Math.min(19, hid.r * 1.75));
+  const s = 'ID: ' + orb.label.id;
+  const tw = measureT(s, fs, true, false) + 26, th = fs + 14;
+  const dx = Math.cos(hid.ang), dy = Math.sin(hid.ang);
+  // 光点在圆的左半边 → 标签放在光点左侧；右半边 → 放在右侧
+  let lx = dx < 0 ? (hid.x + dx * (hid.r + 15) - tw) : (hid.x + dx * (hid.r + 15));
+  let ly = hid.y + dy * (hid.r + 12) - th / 2;
+  lx = clamp(lx, 6, Math.max(6, S.W - tw - 6));
+  ly = clamp(ly, 6, Math.max(6, S.DH - th - 6));
+  ctx.save(); ctx.globalAlpha *= la;
+  line(hid.x + dx * (hid.r + 2), hid.y + dy * (hid.r + 2), clamp(hid.x + dx * (hid.r + 13), lx + 4, lx + tw - 4), clamp(hid.y + dy * (hid.r + 10), ly + 4, ly + th - 4), argb(pal.mint, 0.8), 1.4);
+  rr(lx, ly, tw, th, 8, argb(pal.panel, 0.97), argb(pal.mint, 0.92), 1.6);
+  txt(s, lx + tw / 2, ly + th / 2 + 0.5, fs, argb(pal.cream, 0.99), 'center', true, false);
+  ctx.restore();
+}
+function spawnOrbitOut(orb, d, cx, cy) {
+  const a = Math.random() * Math.PI * 2, sp = 1250 + Math.random() * 900;
+  orb.out.push({
+    fx: cx + Math.cos(d.ang) * d.rad, fy: cy + Math.sin(d.ang) * d.rad,
+    vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, alpha: d.alpha, sc: d.sc, col: d.col || 0xFFFFFF,
+  });
+}
+function drawOrbitDot(x, y, r, a, col) {
+  if (a <= 0.01 || r <= 0.3) return;
+  // 扁平纯色光点 + 柔光晕：去掉高光点 / 球体明暗（不再是 3D 球状）
+  const halo = r * 2.5;
+  const g = ctx.createRadialGradient(x, y, r * 0.55, x, y, halo);
+  g.addColorStop(0, argb(col, 0.40 * a));
+  g.addColorStop(0.55, argb(col, 0.15 * a));
+  g.addColorStop(1, argb(col, 0));
+  ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, halo, 0, Math.PI * 2); ctx.fill();
+  circle(x, y, r, argb(col, 0.98 * a));
 }
 /** Shield faces around the emblem — Android drawShields() (1 face bubble / 2 front-back / 4 quadrant). */
 const SH = { tw: [0, 0, 0, 0], ready: [false, false, false, false], rippleAt: [0, 0, 0, 0] };
@@ -3743,6 +3958,7 @@ function drawShipCenter(s, t) {
   // title above emblem (page-independent: drawn by drawShipTitle, skipped while a page slide is in flight)
   if (s && !S.fx.skipTitle) drawShipTitle(s);
   // Android 17.0.0 emblem: radar rings + hull + shields, all proportional to `size`
+  ORBIT_SCENE = 'ship';
   drawEmblemRings(cx, cy, size, t, 1, pal);
   drawEmblemShip(cx, cy, size, t, s, pal);
   // page name + page dots live in the band below the emblem (Android belowR, 1:1 port):
@@ -4233,6 +4449,7 @@ function drawPlayerCenter(s, t) {
   const ty = ab.y + ab.h * 0.46;
   fitTxt(T('生命体征'), cx, ty, 27, 17, argb(pal.cream, 0.96), 'center', true, false, Math.max(120, ab.w));
   txt('VITALS · ON FOOT', cx, ty + 22, 12.5, argb(pal.dim, 225 / 255), 'center', true, false);
+  ORBIT_SCENE = 'player';
   drawEmblemRings(cx, cy, size, t, 1, pal);
   drawEmblemPlayer(cx, cy, size, t, s, pal);
   const below = L.below || { y: cy + size * 0.5 + 26, h: 60 };
@@ -5077,7 +5294,7 @@ function drawSettingsWeb(t) {
     S.hitDy = -(S.setScroll || 0);
     const ax = cx + 12, ay = cy;
     txt(T('关于星盒'), ax, ay + 30, 27, argb(pal.cream, 0.97), 'left', true, false);
-    txt('STARBOX 17.0.5  ·  FOR STAR CITIZEN', ax + 120, ay + 28, 12.5, argb(pal.dim, 0.9), 'left', false, true);
+    txt('STARBOX 17.0.6Beta  ·  FOR STAR CITIZEN', ax + 120, ay + 28, 12.5, argb(pal.dim, 0.9), 'left', false, true);
     txt(T('当前版本'), ax, ay + 82, 17, argb(pal.mint, 0.92), 'left', true, false);
     txt('v' + VERSION + '  ·  Android / iOS PWA / HarmonyOS NEXT', ax + 96, ay + 82, 18, argb(pal.cream, 0.96), 'left', true, false);
     const ub = { x: ax, y: ay + 112, w: 250, h: 70 };
@@ -5418,6 +5635,7 @@ function drawBootSplash(now, el, reveal) {
   const grow = easeOut(clamp01(el / 900));
   // 第二段进入动画的中心圈与进入界面后的中心圈共用同一圆心（L.cx / L.cy），位置完全一致
   const cx = L.cx, cy = L.cy, size = Math.min(W * 0.30, DH * 0.52) * (0.72 + 0.28 * grow);
+  ORBIT_SCENE = '';
   drawEmblemRings(cx, cy, size, t, 1, pal);
   circle(cx, cy, size * 0.17, argb(pal.bg, 0.92), argb(pal.mint, 0.72), Math.max(1.5, size * 0.012));
   txt('STARBOX', cx, cy - size * 0.012, Math.max(16, size * 0.112), argb(pal.cream, 0.98), 'center', true, true);
@@ -5460,6 +5678,1392 @@ function drawBootSplash(now, el, reveal) {
   txt(Math.floor(p * 100) + '%', bx + barW, by + barH + 40, 15, argb(pal.cream, 0.96), 'right', true, true);
   ctx.restore();
 }
+// ------------------------------------------------------------------ 小队远程信息共享 (17.0.6Beta)
+// Squad screen: host aggregates MemberSummary from each member's bridge (LAN HTTP / UDP P2P /
+// self-hosted relay, encrypted end to end) and fans out one RoomSnapshot; the local bridge pushes
+// `squad` / `squad_event` over the existing SSE stream. This file only talks to the LOCAL bridge.
+const SQUAD_FORM_KEY = 'scmfd.squad_form';
+const SQUAD_ALERTS_KEY = 'scmfd.squad_alerts';
+function loadSquadForm() {
+  try { const o = JSON.parse(localStorage.getItem(SQUAD_FORM_KEY) || '{}') || {}; return { room: String(o.room || ''), host: String(o.host || ''), code: String(o.code || ''), invite: String(o.invite || '') }; }
+  catch (_) { return { room: '', host: '', code: '', invite: '' }; }
+}
+function saveSquadForm() { try { localStorage.setItem(SQUAD_FORM_KEY, JSON.stringify(squadState().form)); } catch (_) {} }
+function squadState() {
+  if (!S.squad) {
+    let va = true; try { va = localStorage.getItem(SQUAD_ALERTS_KEY) !== '0'; } catch (_) {}
+    S.squad = {
+      inited: false, enabled: true, role: '', invite: '', transport: '', code: '', error: '', busy: '', errorMsg: '',
+      room: null, selfId: '', form: loadSquadForm(), voiceAlerts: va,
+      toast: { text: '', type: '', at: 0 }, kickAsk: '', kickAt: 0, copiedAt: 0, at: 0, fetchedAt: 0, rects: {},
+      // 17.0.6Beta adjust: radio (对讲机) + collapsible member list state + per-member fx tracking
+      radio: squadRadioDefaults(), expanded: {}, expAnim: {}, track: {}, scroll: 0, scrollTarget: 0, scrollMax: 0, lastDraw: 0,
+      sliderRects: {}, sliderDrag: null, sliderDirty: '', pttVoxDown: false, isHost: false,
+      // 17.0.6Beta adjust: 量子中断 4s 黄警（成员 id → 到期时间戳）/ 移动端未连接页滚动 / 中心圈小光点运算态
+      interruptAt: {}, formScroll: 0, formScrollTarget: 0, formScrollMax: 0, orbit: null,
+      // 17.0.6Beta v5：不再自动建房 / 自动复制邀请码 —— 由玩家点击「创建小队」与「复制邀请码」
+      devMenu: '', dev: null, devAt: 0, volRects: {}
+    };
+  }
+  return S.squad;
+}
+function squadPost(path, body, ms) {
+  const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = ctl ? setTimeout(() => { try { ctl.abort(); } catch (_) {} }, ms || 12000) : 0;
+  const opts = { method: 'POST', headers: Object.assign({ 'Content-Type': 'application/json' }, S.token ? { 'X-MFD-Token': S.token } : {}), body: JSON.stringify(body || {}) };
+  if (ctl) opts.signal = ctl.signal;
+  return fetch(getBase() + path, opts).then(r => r.json().catch(() => ({})).then(j => j)).finally(() => { if (timer) clearTimeout(timer); });
+}
+function squadErrText(code) {
+  if (code === 'room_full') return T('房间已满');
+  if (code === 'bad_code') return T('小队码错误或房间已关闭');
+  if (code === 'unreachable' || code === 'p2p_failed') return T('无法连接房主，请检查同一 Wi‑Fi 与防火墙');
+  if (code === 'bad_request') return T('请填写房主地址与 6 位小队码');
+  if (code === 'squad_disabled') return T('当前版本桥接不支持小队');
+  return T('小队服务未就绪');
+}
+function squadApplyRoom(room) {
+  const st = squadState();
+  if (!room || room.type !== 'squad.room' || !Array.isArray(room.members)) { st.room = null; return false; }
+  st.room = room;
+  if (room.selfId) st.selfId = String(room.selfId);
+  st.role = room.hostId && st.selfId && room.hostId === st.selfId ? 'host' : 'member';
+  return true;
+}
+function squadApplyState(res) {
+  const st = squadState();
+  if (!res) return;
+  st.inited = true; st.enabled = res.enabled !== false;
+  st.role = res.role || ''; st.invite = res.invite || ''; st.transport = res.transport || ''; st.code = res.code || ''; st.error = res.error || '';
+  if (res.radio) squadRadioMerge(st, res.radio);
+  if (res.selfId) st.selfId = String(res.selfId);
+  if (res.room) squadApplyRoom(res.room); else st.room = null;
+  st.fetchedAt = Date.now();
+}
+function squadRefresh() {
+  const st = squadState();
+  if (S.preview || !S.token) return Promise.resolve(null);
+  return baseFetch('/api/squad/state', {}).then(res => { if (res) squadApplyState(res); return res; }).catch(() => null);
+}
+function squadFetchInvite() {
+  const st = squadState();
+  if (S.preview || !S.token) return Promise.resolve(null);
+  return baseFetch('/api/squad/invite', {}).then(res => {
+    if (res && res.invite) {
+      if (st.role === 'host') st.invite = res.invite;
+    }
+    return res;
+  }).catch(() => null);
+}
+// ---- 17.0.6Beta v5：恢复手动建房 / 手动粘贴邀请码加入（不再自动建房、不再自动复制邀请码、不再自动读剪贴板）
+/** 从任意粘贴文本（邀请码 / 整段聊天文字）里提取 SBX1- 邀请码；供界面回显与校验。 */
+function extractInviteWeb(text) {
+  const s = String(text == null ? '' : text).trim();
+  if (!s) return '';
+  const m = s.match(/SBX1-[A-Za-z0-9_\-]+/);
+  return m ? m[0] : '';
+}
+function squadOnRoomEvent(data) {
+  let j; try { j = JSON.parse(data); } catch (_) { return; }
+  const st = squadState();
+  if (!j || j.type !== 'squad.room') { if (j && j.active === false) st.room = null; return; }
+  squadApplyRoom(j);
+  if (st.role === 'host' && !st.invite && Date.now() - st.fetchedAt > 3500) { st.fetchedAt = Date.now(); squadRefresh(); }
+}
+function squadToastColor(type, pal) {
+  if (type === 'red') return pal.red;
+  if (type === 'orange') return pal.orange;
+  if (type === 'ok') return pal.lime;
+  if (type === 'err') return pal.red;
+  return pal.dim;
+}
+function squadEventInfo(ev) {
+  const st = squadState();
+  const n = ev.name || T('队友');
+  switch (ev.type) {
+    case 'member.downed': return { text: T('队友 {0} 倒地，注意救援！', n), voice: true, type: 'red' };
+    case 'member.dead': return { text: T('队友 {0} 阵亡', n), voice: true, type: 'red' };
+    case 'member.respawn': return { text: T('队友 {0} 已重生', n), voice: true, type: 'ok' };
+    case 'member.low_hull': return { text: T('队友 {0} 船体过低', n), voice: true, type: 'orange' };
+    case 'member.shield_break': {
+      // 17.0.6Beta adjust: cruise / NAV mode keeps shields offline — never alert about shields then
+      const mm = st.room && Array.isArray(st.room.members) ? st.room.members.find(x => x && String(x.id) === String(ev.memberId)) : null;
+      if (squadIsNav(mm)) return null;
+      return { text: T('队友 {0} 护盾被击破', n), voice: true, type: 'orange' };
+    }
+    case 'member.offline': return { text: T('队友 {0} 已离线', n), voice: false, type: 'dim' };
+    case 'member.online': return { text: T('队友 {0} 已上线', n), voice: false, type: 'ok' };
+    case 'member.kicked':
+      if (ev.memberId && ev.memberId === st.selfId) return { text: T('你已被房主移出小队'), voice: false, type: 'red', self: true };
+      return { text: T('队友 {0} 已离开小队', n), voice: false, type: 'dim' };
+    case 'room.disbanded': return { text: T('小队已解散'), voice: false, type: 'red', self: true };
+  }
+  return null;
+}
+function squadOnEvent(data) {
+  let ev; try { ev = JSON.parse(data); } catch (_) { return; }
+  const st = squadState();
+  if (!ev || !ev.type) return;
+  // 17.0.6Beta adjust: 量子中断 → 对应成员栏（以及中心圈小光点）黄色告警持续 4 秒
+  if (ev.type === 'member.quantum_interrupt') {
+    const qid = String(ev.memberId || ev.id || '');
+    if (qid) { if (!st.interruptAt) st.interruptAt = {}; st.interruptAt[qid] = Date.now() + 4000; }
+    return;
+  }
+  const isSelf = !!(ev.memberId && st.selfId && ev.memberId === st.selfId);
+  const info = squadEventInfo(ev);
+  if (!info) return;
+  if (info.self) {
+    st.room = null; st.role = ''; st.invite = ''; st.toast = { text: info.text, type: 'red', at: Date.now() };
+    if (!S.preview && S.token) setTimeout(squadRefresh, 400);
+    return;
+  }
+  if (isSelf) return;
+  st.toast = { text: info.text, type: info.type, at: Date.now() };
+  if (info.voice && st.voiceAlerts && !(S.voice && S.voice.settings && S.voice.settings.mute) && S.token && !S.preview) {
+    voicePost('/api/voice/speak', { text: info.text, ttl: 20 }, 8000).catch(() => {});
+  }
+}
+function squadCopy(text) {
+  if (!text) return false;
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) { navigator.clipboard.writeText(text).catch(() => { squadCopyFallback(text); }); return true; }
+  } catch (_) {}
+  squadCopyFallback(text);
+  return true;
+}
+function squadCopyFallback(text) {
+  try {
+    const ta = document.createElement('textarea'); ta.value = text;
+    ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
+    document.body.appendChild(ta); ta.select();
+    try { document.execCommand('copy'); } catch (_) {}
+    ta.remove();
+  } catch (_) {}
+}
+function squadCreate() {
+  const st = squadState(); if (st.busy) return;
+  st.errorMsg = ''; st.errorFor = ''; st.busy = 'create'; haptic(14);
+  squadPost('/api/squad/create', { roomName: (st.form.room || '').trim() }, 14000).then(res => {
+    st.busy = '';
+    if (res && res.ok !== false) {
+      squadApplyState(res);
+      if (res.invite) st.invite = res.invite;
+      else squadFetchInvite();
+      st.toast = { text: T('已创建小队，点「复制邀请码」发给队友'), type: 'ok', at: Date.now() };
+      squadSyncInputs(true, st.rects, P());
+    } else { st.errorMsg = squadErrText(res && (res.error || res.code)); st.errorFor = 'create'; }
+  }).catch(() => { st.busy = ''; st.errorMsg = T('桥接未响应'); st.errorFor = 'create'; });
+}
+function squadJoin() {
+  const st = squadState(); if (st.busy) return;
+  const rawInvite = String(st.form.invite || '').trim();
+  const invited = extractInviteWeb(rawInvite) || rawInvite;
+  const host = (st.form.host || '').trim(), code = (st.form.code || '').trim();
+  // v5：主要走「邀请码」；只有邀请码栏为空时才使用可选的「同一 Wi‑Fi 直连」房主地址 + 6 位小队码
+  if (!invited && (!host || !/^\d{6}$/.test(code))) { st.errorMsg = T('请把房主发来的邀请码粘贴到「邀请码」栏，再点「加入小队」'); st.errorFor = 'join'; return; }
+  if (rawInvite && !invited) { st.errorMsg = T('邀请码格式不正确：应以 SBX1- 开头'); st.errorFor = 'join'; return; }
+  st.errorMsg = ''; st.errorFor = ''; st.busy = 'join'; haptic(14);
+  // auto:true → 若之前自己在某个空房里，桥接会先自动退出再加入（不是自动建房，只是避免“已在小队中”挡住加入）
+  squadPost('/api/squad/join', invited ? { inviteCode: invited, auto: true } : { host, code }, 60000).then(res => {
+    st.busy = '';
+    if (res && res.ok !== false) {
+      squadApplyState(res);
+      st.toast = { text: T('已加入小队'), type: 'ok', at: Date.now() };
+      squadSyncInputs(true, st.rects, P());
+    } else {
+      const msg = (res && res.hint) ? String(res.hint) : squadErrText(res && (res.error || res.code));
+      st.errorMsg = msg; st.errorFor = 'join';
+    }
+    squadSyncInputs(true, st.rects, P());
+  }).catch(() => { st.busy = ''; st.errorMsg = T('无法连接房主，请检查邀请码是否为最新、双方网络与防火墙'); st.errorFor = 'join'; });
+}
+function squadLeave() {
+  const st = squadState(); if (st.busy) return;
+  const wasHost = st.role === 'host';
+  st.busy = 'leave'; st.errorMsg = ''; haptic(14);
+  squadPost('/api/squad/leave', {}, 9000).then(res => {
+    st.busy = ''; st.room = null; st.role = ''; st.invite = ''; st.kickAsk = '';
+    if (res && res.ok === false) st.errorMsg = squadErrText(res.error);
+    st.toast = { text: T(wasHost ? '已解散小队' : '已离开小队'), type: 'ok', at: Date.now() };
+    squadRefresh();
+  }).catch(() => { st.busy = ''; st.errorMsg = T('桥接未响应'); });
+}
+function squadRadioDefaults() {
+  return { mode: 'off', micOn: true, speakerOn: true, micVolume: 100, speakerVolume: 100, micDevice: '', speakerDevice: '', micDeviceName: '', speakerDeviceName: '', available: true, active: false, transmitting: false, message: '' };
+}
+function squadRadioMerge(st, r) {
+  if (!r || typeof r !== 'object') return;
+  const cur = st.radio || (st.radio = squadRadioDefaults());
+  ['mode', 'micOn', 'speakerOn', 'micVolume', 'speakerVolume', 'micDevice', 'speakerDevice', 'micDeviceName', 'speakerDeviceName', 'available', 'active', 'transmitting', 'message'].forEach(k => { if (r[k] !== undefined && r[k] !== null) cur[k] = r[k]; });
+  if (cur.mode !== 'vox' && cur.mode !== 'ptt') cur.mode = 'off';
+  cur.micOn = cur.micOn !== false; cur.speakerOn = cur.speakerOn !== false;
+  cur.micVolume = clamp(Math.round(Number(cur.micVolume) || 0), 0, 200);
+  cur.speakerVolume = clamp(Math.round(Number(cur.speakerVolume) || 0), 0, 200);
+  cur.message = String(cur.message || '');
+}
+function squadRadioPost(st, patch) {
+  if (!st.radio) st.radio = squadRadioDefaults();
+  if (S.preview || !S.token) {
+    // preview: reflect locally so the layout can be reviewed; nothing is transmitted
+    if (patch) {
+      if (patch.mode !== undefined) st.radio.mode = patch.mode;
+      if (patch.micOn !== undefined) st.radio.micOn = !!patch.micOn;
+      if (patch.speakerOn !== undefined) st.radio.speakerOn = !!patch.speakerOn;
+      if (patch.micVolume !== undefined) st.radio.micVolume = patch.micVolume;
+      if (patch.speakerVolume !== undefined) st.radio.speakerVolume = patch.speakerVolume;
+      if (patch.micDevice !== undefined) { st.radio.micDevice = patch.micDevice || ''; const dv = (st.dev && st.dev.devices || []).find(d => d.kind === 'in' && String(d.id) === String(st.radio.micDevice)); st.radio.micDeviceName = dv ? dv.name : ''; }
+      if (patch.speakerDevice !== undefined) { st.radio.speakerDevice = patch.speakerDevice || ''; const dv = (st.dev && st.dev.devices || []).find(d => d.kind === 'out' && String(d.id) === String(st.radio.speakerDevice)); st.radio.speakerDeviceName = dv ? dv.name : ''; }
+      if (patch.ptt !== undefined) st.radio.transmitting = !!patch.ptt;
+    }
+    return Promise.resolve(null);
+  }
+  return squadPost('/api/squad/radio', patch, 9000).then(res => {
+    if (res && res.radio) squadRadioMerge(st, res.radio);
+    if (res && res.ok === false) st.toast = { text: (res && (res.message || squadErrText(res.error))) || T('对讲机不可用'), type: 'red', at: Date.now() };
+    else if (res && res.message && st.radio.available === false) st.toast = { text: res.message, type: 'orange', at: Date.now() };
+    else if (res && res.message && patch && patch.mode && patch.mode !== 'off' && st.radio.available === false) st.toast = { text: res.message, type: 'orange', at: Date.now() };
+    return res;
+  }).catch(() => { st.toast = { text: T('桥接未响应'), type: 'red', at: Date.now() }; return null; });
+}
+function squadRadioMode(st, mode) {
+  if (!st.radio) st.radio = squadRadioDefaults();
+  const patch = { mode: mode };
+  if (mode !== 'ptt' && (st.pttVoxDown || st.radio.transmitting)) { patch.ptt = false; st.pttVoxDown = false; }
+  haptic(12);
+  squadRadioPost(st, patch);
+}
+function squadSliderSet(st, key, x) {
+  const r = st.sliderRects && st.sliderRects[key]; if (!r) return;
+  const v = clamp(Math.round(clamp01((x - r.x) / Math.max(1, r.w)) * 200), 0, 200);
+  if (!st.radio) st.radio = squadRadioDefaults();
+  if (key === 'sq:slider:mic') st.radio.micVolume = v; else st.radio.speakerVolume = v;
+  st.sliderDirty = key;
+}
+// ---- 17.0.6Beta v4：音频设备枚举（自动识别桥接电脑的麦克风 / 扬声器）与选择
+function squadDevicesLoad(force) {
+  const st = squadState();
+  if (S.preview || !S.token) {
+    st.dev = {
+      at: Date.now(), ok: true, preview: true,
+      devices: [
+        { id: '1', name: '默认麦克风（示例）', kind: 'in', hostapi: 'WASAPI', default: true },
+        { id: '2', name: '耳机麦克风（示例）', kind: 'in', hostapi: 'WASAPI', default: false },
+        { id: '3', name: '默认扬声器（示例）', kind: 'out', hostapi: 'WASAPI', default: true },
+        { id: '4', name: '耳机（示例）', kind: 'out', hostapi: 'WASAPI', default: false }
+      ]
+    };
+    return Promise.resolve(st.dev);
+  }
+  return baseFetch('/api/squad/audio/devices' + (force ? '?force=1' : ''), {}).then(r => {
+    if (r && typeof r === 'object') st.dev = Object.assign({ at: Date.now() }, r);
+    return st.dev;
+  }).catch(() => st.dev);
+}
+function squadDevToggle(kind) {
+  const st = squadState();
+  if (st.devMenu === kind) { st.devMenu = ''; return; }
+  st.devMenu = kind; st.devAt = Date.now(); haptic(10);
+  const fresh = st.dev && st.dev.at && Date.now() - st.dev.at < 8000;
+  if (!fresh) squadDevicesLoad(false);
+}
+function squadDevPick(kind, id) {
+  const st = squadState();
+  st.devMenu = '';
+  if (!st.radio) st.radio = squadRadioDefaults();
+  haptic(12);
+  const patch = kind === 'mic' ? { micDevice: id || '' } : { speakerDevice: id || '' };
+  squadRadioPost(st, patch).then(res => { if (res && res.ok !== false) squadDevicesLoad(true); });
+}
+// ------------------------------------------------------------------ center-ring long-press voice bubble (语音识别大气泡)
+function vbState() {
+  if (!S.vb) S.vb = { active: false, state: '', text: '', reply: '', msg: '', at: 0, until: 0, down: false };
+  return S.vb;
+}
+function vbBegin() {
+  if (S.vbTimer) { clearTimeout(S.vbTimer); S.vbTimer = 0; }
+  if (S.ringOpen) closeRing(false);
+  const v = vbState();
+  S.lpFired = true; haptic(22);
+  v.active = true; v.at = Date.now(); v.until = 0; v.text = ''; v.reply = ''; v.msg = '';
+  if (S.preview || !S.token) { v.state = 'error'; v.msg = T('请先连接桥接以使用语音识别'); v.until = Date.now() + 2600; return; }
+  v.state = 'listening';
+  voicePost('/api/voice/ptt', { action: 'press' }, 7000).then(j => {
+    if (v.state !== 'listening') return;
+    if (j && (j.ok === false || (j.status && j.status !== 'listening'))) { v.state = 'error'; v.msg = j.message || j.hint || T('语音识别不可用'); v.until = Date.now() + 4000; }
+  }).catch(() => { if (v.state === 'listening') { v.state = 'error'; v.msg = T('未能连接语音服务'); v.until = Date.now() + 4000; } });
+}
+function vbEnd() {
+  const v = vbState();
+  if (v.state !== 'listening') return;
+  v.state = 'busy'; v.at = Date.now(); v.until = 0; haptic(8);
+  voicePost('/api/voice/ptt', { action: 'release' }, 46000).then(j => {
+    const txt = j && j.text ? String(j.text).trim() : '';
+    if (j && (j.ok !== false || txt)) {
+      v.state = 'result'; v.text = txt; v.reply = String(j.reply || '').trim(); v.msg = ''; v.at = Date.now(); v.until = Date.now() + (v.reply ? 12000 : 7000);
+    } else { v.state = 'error'; v.msg = (j && (j.message || j.hint)) || T('语音识别不可用'); v.at = Date.now(); v.until = Date.now() + 4500; }
+  }).catch(() => { v.state = 'error'; v.msg = T('未能连接语音服务'); v.at = Date.now(); v.until = Date.now() + 4500; });
+}
+function drawVoiceBubble(t) {
+  const v = S.vb;
+  if (!v || !v.active) return;
+  if (!ringAllowed()) return;
+  const now = Date.now();
+  if (v.state !== 'listening' && v.state !== 'busy' && v.until && now > v.until) { v.active = false; return; }
+  const pal = P(), W = S.W, DH = S.DH;
+  const k = clamp01((now - v.at) / 180);
+  const cx = (S.ringC && S.ringC.cx) || L.cx;
+  const ringCy = (S.ringC && S.ringC.cy) || L.cy;
+  const ringR = (S.ringC && S.ringC.r) || L.ringR || 250;
+  const bw = clamp(W * 0.44, 420, 700);
+  let bh = 128;
+  if (v.state === 'result') bh = v.reply ? 150 : 128;
+  const by = Math.min(ringCy + ringR + 14, DH - 20 - bh);
+  const bx = cx - bw / 2;
+  ctx.save();
+  ctx.globalAlpha *= k;
+  const accent = v.state === 'error' ? pal.red : pal.mint;
+  const pul = v.state === 'listening' ? 0.55 + 0.45 * fxWave(t, 760, 0) : 0;
+  bevelBox(bx, by, bw, bh, 26, argb(pal.panel, 0.97), argb(accent, 0.85), 2.2);
+  if (pul > 0) bevelBox(bx - 3, by - 3, bw + 6, bh + 6, 28, null, argb(accent, 0.16 + 0.24 * pul), 3.2);
+  // upward tail pointing to the centre ring
+  ctx.fillStyle = argb(pal.panel, 0.97); ctx.beginPath();
+  ctx.moveTo(cx - 18, by + 1); ctx.lineTo(cx, by - 15); ctx.lineTo(cx + 18, by + 1); ctx.closePath(); ctx.fill();
+  line(cx - 17, by + 0.5, cx, by - 15, argb(accent, 0.85), 2.2); line(cx + 17, by + 0.5, cx, by - 15, argb(accent, 0.85), 2.2);
+  ctx.fillRect(cx - 15, by + 2, 30, 4);
+  if (v.state === 'listening') {
+    txt(T('正在聆听…'), bx + 30, by + 38, 24, argb(lighten(pal.mint, 0.28), 0.98), 'left', true, false);
+    fitTxt(T('松开结束 · 说出你的问题或指令'), bx + 30, by + 66, 14.5, 10, argb(pal.dim, 0.95), 'left', false, false, bw - 60);
+    const n = 23, bwid = 7, gap = (bw - 70 - n * bwid) / (n - 1);
+    for (let i = 0; i < n; i++) {
+      const env = Math.sin(Math.PI * (i + 0.5) / n);
+      const hh = 6 + 34 * env * (0.35 + 0.65 * Math.abs(Math.sin(t / 190 + i * 0.55)));
+      rr(bx + 35 + i * (bwid + gap), by + bh - 16 - hh, bwid, hh, bwid / 2, argb(lighten(pal.mint, 0.15), 0.55 + 0.4 * env));
+    }
+  } else if (v.state === 'busy') {
+    txt(T('识别中…'), bx + 30, by + 40, 24, argb(pal.cream, 0.95), 'left', true, false);
+    fitTxt(T('正在识别你的语音'), bx + 30, by + 70, 14.5, 10, argb(pal.dim, 0.95), 'left', false, false, bw - 120);
+    const sp = fxWave(t, 900, 0);
+    arc(bx + bw - 46, by + 46, 16, sp * Math.PI * 2, sp * Math.PI * 2 + 0.72 * Math.PI, argb(pal.mint, 0.95), 3.4);
+  } else if (v.state === 'result') {
+    const qt = v.text ? ('“' + v.text + '”') : T('未识别到语音');
+    fitTxt(qt, bx + 30, by + 40, 23, 13, argb(pal.cream, 0.98), 'left', true, false, bw - 60);
+    if (v.reply) fitTxt(T('星声：') + v.reply, bx + 30, by + 86, 17, 11, argb(pal.mint, 0.96), 'left', true, false, bw - 60);
+    else fitTxt(T('松开后自动收起重试 · 靠近麦克风说话'), bx + 30, by + 74, 13.5, 10, argb(pal.dim, 0.88), 'left', false, false, bw - 60);
+  } else {
+    txt(T('语音识别不可用'), bx + 30, by + 40, 22, argb(lighten(pal.red, 0.25), 0.98), 'left', true, false);
+    fitTxt(v.msg || T('语音识别不可用'), bx + 30, by + 74, 15, 10.5, argb(pal.cream, 0.92), 'left', false, false, bw - 60);
+  }
+  ctx.restore();
+}
+function squadClick(key) {
+  const st = squadState();
+  if (key === '__squadback' || key === 'sq:back') { haptic(10); S.overlays.squad = false; squadHideInputs(); return; }
+  if (key === 'sq:create') { squadCreate(); return; }
+  if (key === 'sq:join') { squadJoin(); return; }
+  if (key === 'sq:leave') { squadLeave(); return; }
+  if (key === 'sq:rotate') {
+    if (st.busy) return;
+    squadPost('/api/squad/rotate', {}, 9000).then(res => {
+      if (res && res.ok !== false) {
+        if (res.invite) st.invite = res.invite; else squadFetchInvite();
+        st.toast = { text: T('已重新生成邀请码'), type: 'ok', at: Date.now() };
+        squadRefresh();
+      }
+    }).catch(() => {});
+    return;
+  }
+  if (key === 'sq:invite') {
+    if (!st.invite) { squadFetchInvite(); st.toast = { text: T('正在生成邀请码…'), type: 'dim', at: Date.now() }; return; }
+    squadCopy(st.invite); st.copiedAt = Date.now(); st.toast = { text: T('已复制邀请码，本局小队存续期间一直有效'), type: 'ok', at: Date.now() };
+    return;
+  }
+  if (key === 'sq:alerts') {
+    st.voiceAlerts = !st.voiceAlerts;
+    try { localStorage.setItem(SQUAD_ALERTS_KEY, st.voiceAlerts ? '1' : '0'); } catch (_) {}
+    return;
+  }
+  // ---- 17.0.6Beta adjust: collapsible member bars + radio (对讲机)
+  if (key.indexOf('sq:mem:') === 0) {
+    const id = key.slice(7); if (!id) return;
+    st.expanded[id] = !st.expanded[id];
+    haptic(10);
+    return;
+  }
+  if (key === 'sq:radio:off' || key === 'sq:radio:vox' || key === 'sq:radio:ptt') { squadRadioMode(st, key.slice(9)); return; }
+  if (key === 'sq:radio:mic') { if (!st.radio) st.radio = squadRadioDefaults(); haptic(10); squadRadioPost(st, { micOn: !st.radio.micOn }); return; }
+  if (key === 'sq:radio:spk') { if (!st.radio) st.radio = squadRadioDefaults(); haptic(10); squadRadioPost(st, { speakerOn: !st.radio.speakerOn }); return; }
+  if (key === 'sq:radio:pttv' || key.indexOf('sq:slider:') === 0) return; // handled by pointer down/move/up
+  // 17.0.6Beta v4：麦克风 / 扬声器设备菜单（点音量图标上方的倒三角拉出）
+  if (key === 'sq:dev:mic') { squadDevToggle('mic'); return; }
+  if (key === 'sq:dev:spk') { squadDevToggle('spk'); return; }
+  if (key === 'sq:devclose') { st.devMenu = ''; return; }
+  if (key === 'sq:devrefresh') { haptic(8); squadDevicesLoad(true); return; }
+  if (key.indexOf('sq:devpick:') === 0) { const parts = key.split(':'); squadDevPick(parts[2], parts.slice(3).join(':')); return; }
+  if (key.indexOf('sq:kick:') === 0) {
+    const id = key.slice(8); if (!id) return;
+    if (st.kickAsk === id && Date.now() - st.kickAt < 4000) {
+      st.kickAsk = ''; haptic(16);
+      squadPost('/api/squad/kick', { memberId: id }, 9000).then(res => {
+        if (res && res.ok !== false) { st.toast = { text: T('已移出该队员'), type: 'dim', at: Date.now() }; squadRefresh(); }
+      }).catch(() => {});
+    } else { st.kickAsk = id; st.kickAt = Date.now(); st.toast = { text: T('再次点击确认踢出'), type: 'orange', at: Date.now() }; }
+    return;
+  }
+  if (key.indexOf('sq_field:') === 0) {
+    const f = key.slice(9), el = $('sq_' + f);
+    try { if (el) el.focus({ preventScroll: true }); } catch (_) {}
+    return;
+  }
+}
+// ---- input overlay: real DOM <input> elements sit exactly over the canvas field rects
+function squadHideInputs() { const c = $('sqInputs'); if (c) c.hidden = true; try { S.squadFocus = ''; } catch (_) {} }
+function squadSyncInputs(show, rects, pal) {
+  const c = $('sqInputs'); if (!c) return;
+  if (!show || !rects) { if (!c.hidden) { c.hidden = true; try { if (document.activeElement && document.activeElement.id && document.activeElement.id.indexOf('sq_') === 0) document.activeElement.blur(); } catch (_) {} } S._sqInSig = ''; return; }
+  if (c.hidden) c.hidden = false;
+  const st = squadState();
+  ['room', 'host', 'code', 'invite'].forEach(f => {
+    const el = $('sq_' + f), r = rects[f]; if (!el) return;
+    if (!r) { el.style.display = 'none'; return; }
+    el.style.display = 'block';
+    const k = Math.max(0.3, S.scale || 1);
+    const left = ((S.cvL || 0) + S.tx + r.x * k), top = ((S.cvT || 0) + S.ty + r.y * k);
+    const w = r.w * k, h = r.h * k, fs = Math.round((r.fs || 17) * k * 10) / 10, pad = Math.round((r.pad || 16) * k * 10) / 10;
+    const sig = [Math.round(left), Math.round(top), Math.round(w), Math.round(h), fs, pal.cream, pal.bg].join('|');
+    if (el._sqSig !== sig) {
+      el._sqSig = sig;
+      el.style.left = left + 'px'; el.style.top = top + 'px'; el.style.width = w + 'px'; el.style.height = h + 'px';
+      el.style.fontSize = fs + 'px'; el.style.paddingLeft = pad + 'px'; el.style.color = argb(pal.cream, 0.98);
+    }
+    if (document.activeElement !== el && el.value !== (st.form[f] || '')) el.value = st.form[f] || '';
+  });
+}
+function squadField(c, r, placeholder, value, key, pal, fs, phFs, pad, hi) {
+  // c: canvas ctx (Web uses shared ctx); kept signature simple for both ends
+  // 17.0.6Beta adjust: 字号/内边距可调（移动端放大），真实 DOM input 精确叠在同一矩形上（原生支持点按中间定位光标）
+  // 17.0.6Beta v5: hi=true → 高亮描边（「邀请码」主输入栏，提示这是加入小队的唯一必填项）
+  pad = pad === undefined ? 16 : pad;
+  bevelBox(r.x, r.y, r.w, r.h, 10, hi ? argb(mixColor(pal.bg, pal.mint, 0.10), 0.86) : argb(pal.bg, 0.74), hi ? argb(pal.mint, 0.92) : argb(pal.line2, 0.72), hi ? 2.2 : 1.4);
+  // 已输入内容由叠在上面的真实 DOM input 绘制（原生光标、选区、点按中间定位由浏览器保证）
+  if (!value) fitTxt(T(placeholder), r.x + pad, r.y + r.h / 2, phFs || 16.5, 9.5, argb(hi ? lighten(pal.mint, 0.25) : pal.dim, hi ? 0.85 : 0.70), 'left', false, false, r.w - pad * 2);
+  addHit('sq_field:' + key, r);
+}
+function squadBtn(r, label, en, key, pal, kind, pressed) {
+  // kind: 'primary' | 'ghost' | 'danger' | 'toggle-on' | 'toggle-off'
+  const pr = !!pressed;
+  let fill, stroke, col, sw = 1.6;
+  if (kind === 'primary') { fill = argb(lighten(pal.mint, pr ? 0.30 : 0.18), 0.96); stroke = lighten(pal.mint, 0.36); col = inkCss(0.96); sw = 2.0; }
+  else if (kind === 'danger') { fill = argb(mixColor(pal.red, pal.bg, 0.34), 0.96); stroke = lighten(pal.red, pr ? 0.28 : 0.10); col = argb(pal.cream, 0.97); sw = 1.8; }
+  else if (kind === 'toggle-on') { fill = argb(mixColor(pal.panel2, pal.mint, 0.26), 0.95); stroke = pal.mint; col = argb(pal.cream, 0.98); sw = 2.0; }
+  else { fill = argb(pr ? pal.panel2 : pal.panel, 0.95); stroke = argb(pr ? pal.mint : pal.line2, 0.86); col = argb(pal.cream, 0.96); sw = 1.5; }
+  bevelBox(r.x, r.y, r.w, r.h, 11, fill, stroke, sw);
+  const mb = MOBILE_UI;
+  if (en) {
+    fitTxt(T(label), r.x + r.w / 2, r.y + r.h * (mb ? 0.43 : 0.40), Math.min(mb ? 34 : 21, Math.max(14, r.h * (mb ? 0.40 : 0.40))), 11, col, 'center', true, false, r.w - 18);
+    txt(en, r.x + r.w / 2, r.y + r.h - (mb ? 10 : 12), mb ? 13.5 : 9.5, kind === 'primary' ? inkCss(0.66) : argb(pal.dim, 0.9), 'center', true, true);
+  } else {
+    fitTxt(T(label), r.x + r.w / 2, r.y + r.h / 2, Math.min(mb ? 28 : 21, Math.max(13, r.h * (mb ? 0.42 : 0.42))), 10, col, 'center', true, false, r.w - 16);
+  }
+  if (key) addHit(key, r);
+}
+function squadStateColor(disp, pal) {
+  if (disp === 'offline') return pal.dim2;
+  if (disp === 'stale') return pal.dim;
+  if (disp === 'dead') return lighten(pal.red, 0.12);
+  if (disp === 'downed' || disp === 'critical') return pal.red;
+  if (disp === 'hurt') return pal.orange;
+  return pal.lime;
+}
+function squadDispState(m) {
+  if (!m) return 'offline';
+  if (!m.online) return 'offline';
+  const s = m.state || (m.dead ? 'dead' : (m.downed ? 'downed' : 'ok'));
+  if ((s === 'ok' || s === 'hurt') && m.stale) return 'stale';
+  return s;
+}
+function squadStateLabel(disp) {
+  if (disp === 'offline') return T('离线');
+  if (disp === 'stale') return T('数据延迟');
+  if (disp === 'dead') return T('阵亡');
+  if (disp === 'downed') return T('倒地');
+  if (disp === 'critical') return T('危险');
+  if (disp === 'hurt') return T('受损');
+  return T('正常');
+}
+function squadPill(r, text, col, pal, alignRight, fs) {
+  fs = fs || 14;
+  const h = fs + 14, w = Math.min(r.w, measureT(T(text), fs, true, false) + 26);
+  const x = alignRight ? r.x + r.w - w : r.x, y = r.y + r.h / 2 - h / 2;
+  bevelBox(x, y, w, h, 8, argb(mixColor(col, pal.bg, 0.68), 0.95), argb(col, 0.92), 1.5);
+  txt(T(text), x + w / 2, y + h / 2 + 0.5, fs, argb(lighten(col, 0.38), 0.98), 'center', true, false);
+  return w;
+}
+function squadPillSized(r, text, col, pal, fs) {
+  bevelBox(r.x, r.y, r.w, r.h, 8, argb(mixColor(col, pal.bg, 0.68), 0.95), argb(col, 0.92), 1.5);
+  txt(T(text), r.x + r.w / 2, r.y + r.h / 2 + 0.5, fs, argb(lighten(col, 0.38), 0.98), 'center', true, false);
+}
+function squadBadge(x, y, text, col, pal) { return squadBadgeSized(x, y, text, col, pal, 12); }
+function squadBadgeSized(x, y, text, col, pal, fs) {
+  const w = measureT(T(text), fs, true, false) + (fs + 8), h = fs + 11;
+  bevelBox(x, y, w, h, 7, argb(mixColor(col, pal.bg, 0.70), 0.94), argb(col, 0.86), 1.3);
+  txt(T(text), x + w / 2, y + h / 2 + 0.5, fs, argb(lighten(col, 0.35), 0.98), 'center', true, false);
+  return w;
+}
+function squadBar(x, y, w, frac, col, pal, h, fs) {
+  // label row is drawn by caller; this draws the bar itself + percent
+  const bh = h || 12;
+  rr(x, y, w, bh, bh / 2, argb(pal.bg, 0.86), argb(pal.line2, 0.42), 1);
+  if (frac !== null && frac !== undefined && isFinite(frac)) {
+    const f = clamp01(Number(frac));
+    if (f > 0.004) rr(x + 1.5, y + 1.5, Math.max(bh - 3, (w - 3) * f), bh - 3, (bh - 3) / 2, argb(col, 0.95));
+  }
+}
+function squadPct(v) { return (v === null || v === undefined || !isFinite(Number(v))) ? '—' : Math.round(clamp01(Number(v)) * 100) + '%'; }
+function squadFracColor(v, pal) {
+  if (v === null || v === undefined || !isFinite(Number(v))) return pal.dim2;
+  const f = clamp01(Number(v));
+  if (f <= 0.25) return pal.red;
+  if (f <= 0.6) return pal.orange;
+  return pal.mint;
+}
+function squadShipLine(m) {
+  if (!m.ship || !(m.ship.name || m.ship.className)) return '';
+  const nm = String(m.ship.name || m.ship.className || '').replace(/\n/g, ' ').trim();
+  const mk = String(m.ship.maker || '').trim();
+  return mk ? nm + ' · ' + mk : nm;
+}
+function squadQuantumInfo(m) {
+  const q = m && m.ship && m.ship.quantum;
+  if (!q || !q.state) return { active: false, dest: '', eta: null };
+  const st = String(q.state);
+  const eta = (q.etaSeconds !== null && q.etaSeconds !== undefined && isFinite(Number(q.etaSeconds))) ? Number(q.etaSeconds) : null;
+  const traveling = /TRAVEL|SPOOL|CALIB|ALIGN/i.test(st) || eta !== null;
+  if (!traveling) return { active: false, dest: '', eta: null };
+  return { active: true, dest: String(q.dest || '').trim(), eta };
+}
+function squadIsNav(m) { return !!m && !!m.ship && String(m.ship.mode || '').toUpperCase() === 'NAV'; }
+function squadAbnormalList(m) {
+  const out = [];
+  const v = (m && m.vitals) || {};
+  const val = (x) => (x === null || x === undefined || !isFinite(Number(x))) ? null : Number(x);
+  const hunger = val(v.hunger), thirst = val(v.thirst), drug = val(v.drug), rad = val(v.radiation);
+  if (hunger !== null && hunger < 0.5) out.push({ key: 'hunger', text: T('饥饿') + ' ' + Math.round(hunger * 100) + '%', col: 'orange' });
+  if (thirst !== null && thirst < 0.5) out.push({ key: 'thirst', text: T('水分') + ' ' + Math.round(thirst * 100) + '%', col: 'orange' });
+  if (drug !== null && drug > 0.2) out.push({ key: 'drug', text: T('血药浓度') + ' ' + Math.round(drug * 100) + '%', col: 'yellow' });
+  if (rad !== null && rad > 0.1) out.push({ key: 'rad', text: T('辐射') + ' ' + T('过高'), col: 'red' });
+  return out;
+}
+// short hit flashes + heal glow per member (delta detection on each incoming snapshot)
+function squadFx(st, m, now) {
+  const id = String(m.id || ''); const map = st.track; let tr = map[id];
+  const vit = m.vitals || {}, sh = m.ship || {};
+  const nv = (x) => (x === undefined || x === null || !isFinite(Number(x))) ? null : Number(x);
+  const cur = { hp: nv(vit.health), shd: nv(sh.shield), hull: nv(sh.health) };
+  if (!tr) { tr = map[id] = { hp: cur.hp, shd: cur.shd, hull: cur.hull, flash: null, healUntil: 0 }; return tr; }
+  const pal = P(), EPS = 0.002;
+  const nav = squadIsNav(m);
+  let flash = null;
+  // 成员血量减少 → 红色
+  if (tr.hp !== null && cur.hp !== null && cur.hp < tr.hp - EPS) flash = { col: pal.red, at: now };
+  // 船体完整度减少：>50% 橙，≤50% 红
+  if (tr.hull !== null && cur.hull !== null && cur.hull < tr.hull - EPS) {
+    const col = cur.hull > 0.5 ? pal.orange : pal.red;
+    if (!flash) flash = { col: col, at: now };
+  }
+  // 护盾减少（巡航/非战斗模式不告警）：剩余 >50% 白，25%~50% 黄，0~25% 红
+  if (!nav && tr.shd !== null && cur.shd !== null && cur.shd < tr.shd - EPS) {
+    const col = cur.shd > 0.5 ? 0xFFFFFFFF : (cur.shd >= 0.25 ? pal.yellow : pal.red);
+    if (!flash) flash = { col: col, at: now };
+  }
+  if (flash) tr.flash = flash;
+  // 回血：绿色告警光，回血时亮起，回血结束（数值稳定）后散去
+  if (tr.hp !== null && cur.hp !== null && cur.hp > tr.hp + EPS) tr.healUntil = now + 900;
+  tr.hp = cur.hp; tr.shd = cur.shd; tr.hull = cur.hull;
+  return tr;
+}
+// 17.0.6Beta adjust: 量子中断（黄色成员栏警告 4 秒）/ 成员状态四项 / 静态尺寸
+function squadInterruptActive(st, m, now) {
+  if (!st || !st.interruptAt || !m || !m.id) return false;
+  const u = st.interruptAt[m.id];
+  return !!(u && u > now);
+}
+function squadVitalCells(m) {
+  const v = (m && m.vitals) || {};
+  const num = (x) => (x === null || x === undefined || !isFinite(Number(x))) ? null : Number(x);
+  const hunger = num(v.hunger), thirst = num(v.thirst), drug = num(v.drug), rad = num(v.radiation);
+  const pct = (x) => x === null ? '—' : (Math.round(x * 100) + '%');
+  return [
+    { key: 'hunger', label: '饥饿值', txt: pct(hunger), warn: hunger !== null && hunger < 0.5, lvl: 'orange' },
+    { key: 'thirst', label: '水分值', txt: pct(thirst), warn: thirst !== null && thirst < 0.5, lvl: 'orange' },
+    { key: 'drug', label: '血药浓度', txt: pct(drug), warn: drug !== null && drug > 0.2, lvl: 'yellow' },
+    { key: 'rad', label: '辐射值', txt: pct(rad), warn: rad !== null && rad > 0.1, lvl: 'red' }
+  ];
+}
+/** 成员栏告警配色（成员栏主题 → 中心圈小光点颜色共用）：正常/离线=纯白、阵亡/倒地红、异常/量子中断黄、受损橙、受击闪色、回血绿。 */
+function squadMemberTone(st, m, now, pal) {
+  if (!m) return 0xFFFFFF;
+  const disp = squadDispState(m);
+  const hpv = m.vitals && m.vitals.health !== undefined && m.vitals.health !== null ? Number(m.vitals.health) : null;
+  const dead = !!m.online && (disp === 'dead' || (hpv !== null && isFinite(hpv) && hpv <= 0.0001));
+  if (dead) return lighten(pal.red, 0.12);
+  if (squadInterruptActive(st, m, now) || (m.online && squadAbnormalList(m).length > 0)) return pal.yellow;
+  const tr = st && st.track && st.track[m.id];
+  if (tr) {
+    if (tr.flash && now - tr.flash.at >= 0 && now - tr.flash.at < 680) return tr.flash.col;
+    if (tr.healUntil > now) return pal.lime;
+  }
+  if (disp === 'ok' || disp === 'offline' || disp === 'stale') return 0xFFFFFF;
+  return squadStateColor(disp, pal);
+}
+function sqMemberH() { return MOBILE_UI ? 166 : SQ_MEMBER_H; }
+// v4：底栏改为单行高整齐排布（关闭/保持开启/按下说话 + 麦克风/扬声器开关 + 两组「图标+倒三角+音量滑条」 + 按住说话/状态）
+function sqBarH() { return MOBILE_UI ? 124 : 98; }
+const SQ_MEMBER_H = 138, SQ_MEMBER_GAP = 10, SQ_BAR_H = 98;
+function squadPanelMetrics(m, isHost, selfId) {
+  const q = squadQuantumInfo(m);
+  const abn = squadAbnormalList(m);
+  const kick = !!(isHost && m.id !== selfId);
+  const rowH = MOBILE_UI ? 48 : 38;
+  const blockH = 74 + rowH * 2 + 8;
+  return { h: 12 + blockH + (kick ? 12 + 46 : 10) + 8, abn, q, kick, rowH, blockH };
+}
+function drawSquadChevron(cx, cy, sz, rot, col, alpha) {
+  ctx.save(); ctx.globalAlpha *= alpha; ctx.translate(cx, cy); ctx.rotate(rot);
+  ctx.fillStyle = col; ctx.beginPath();
+  ctx.moveTo(-sz, -sz * 0.55); ctx.lineTo(sz, -sz * 0.55); ctx.lineTo(0, sz * 0.6); ctx.closePath(); ctx.fill();
+  ctx.restore();
+}
+function drawSquadOffBadge(x, y, kind, pal, sz) {
+  // small badge: mic / speaker turned off by that member (placed right after the ID badges: 我 / 房主)
+  const s = sz || 28, k = s / 28;
+  bevelBox(x, y, s, s, 7 * k, argb(mixColor(pal.panel2, pal.red, 0.30), 0.96), argb(pal.orange, 0.95), 1.5);
+  ctx.save(); ctx.translate(x + 14 * k, y + 14 * k); ctx.scale(k, k);
+  const col = argb(pal.cream, 0.95);
+  if (kind === 'mic') {
+    rr(-3.5, -9, 7, 12, 3.5, col);
+    arc(0, -1.5, 8, 0.15 * Math.PI, 0.85 * Math.PI, col, 1.8);
+    line(0, 7, 0, 9.5, col, 1.8);
+  } else {
+    ctx.fillStyle = col; ctx.beginPath();
+    ctx.moveTo(-9, -3.5); ctx.lineTo(-4.5, -3.5); ctx.lineTo(0.5, -8.5); ctx.lineTo(0.5, 8.5); ctx.lineTo(-4.5, 3.5); ctx.lineTo(-9, 3.5); ctx.closePath(); ctx.fill();
+    arc(1, 0, 6.5, -0.28 * Math.PI, 0.28 * Math.PI, col, 1.8);
+  }
+  line(-9, 9, 9, -9, argb(pal.red, 0.98), 2.4);
+  ctx.restore();
+}
+function drawSquadKickBtn(r, label, pal, kind, pressed) {
+  // same look as squadBtn but never registers a hit (the room list registers scroll-aware hits itself)
+  const pr = !!pressed;
+  let fill, stroke, col, sw = 1.6;
+  if (kind === 'danger') { fill = argb(mixColor(pal.red, pal.bg, 0.34), 0.96); stroke = lighten(pal.red, pr ? 0.28 : 0.10); col = argb(pal.cream, 0.97); sw = 1.8; }
+  else { fill = argb(pr ? pal.panel2 : pal.panel, 0.95); stroke = argb(pr ? pal.mint : pal.line2, 0.86); col = argb(pal.cream, 0.96); sw = 1.5; }
+  bevelBox(r.x, r.y, r.w, r.h, 11, fill, stroke, sw);
+  fitTxt(T(label), r.x + r.w / 2, r.y + r.h / 2, Math.min(18, Math.max(13, r.h * 0.44)), 10, col, 'center', true, false, r.w - 14);
+}
+function drawSquadMemberBar(st, m, r, opt) {
+  const pal = opt.pal, selfId = st.selfId, isHost = !!st.isHost, now = opt.now, t = S.lastNow || now;
+  const mb = MOBILE_UI;
+  const disp = squadDispState(m);
+  const isSelf = m.id === selfId;
+  const alive = disp === 'downed' || disp === 'critical';
+  const pulse = alive ? 0.5 + 0.5 * fxWave(t, 700, 0) : 0;
+  const nav = squadIsNav(m);
+  const tr = squadFx(st, m, now);
+  const abn = opt.met.abn;
+  const interrupt = squadInterruptActive(st, m, now);
+  const hpv = m.vitals && m.vitals.health !== undefined && m.vitals.health !== null ? Number(m.vitals.health) : null;
+  const online = !!m.online;
+  const deadTheme = online && (disp === 'dead' || (hpv !== null && isFinite(hpv) && hpv <= 0.0001));
+  const abnormal = !deadTheme && online && (abn.length > 0 || interrupt);
+  const stateCol = squadStateColor(disp, pal);
+  const fa = disp === 'offline' ? 0.55 : (disp === 'stale' ? 0.78 : 1);
+  // 17.0.6Beta adjust: 移动端整体放大字号（易读易操作）
+  const fsName = mb ? 30 : 24, fsLoc = mb ? 21 : 15.5, fsShip = mb ? 23 : 17;
+  const fsPill = mb ? 17.5 : 14, fsBadge = mb ? 14.5 : 12, fsBarLab = mb ? 17.5 : 13, fsBarVal = mb ? 19.5 : 15;
+  const offSz = mb ? 32 : 26, bH = mb ? 14 : 12;
+  ctx.save(); ctx.globalAlpha *= fa;
+  let fill, stroke, accent, sw;
+  if (deadTheme) { fill = argb(mixColor(pal.panel, pal.red, 0.44), 0.94); stroke = argb(lighten(pal.red, 0.12), 0.95); accent = lighten(pal.red, 0.3); sw = 2.3; }
+  else if (abnormal) { fill = argb(mixColor(pal.panel, pal.yellow, 0.20 + (interrupt ? 0.08 * (0.5 + 0.5 * fxWave(t, 520, 0)) : 0)), 0.92); stroke = argb(pal.yellow, interrupt ? 0.80 + 0.18 * fxWave(t, 520, 0) : 0.88); accent = pal.yellow; sw = interrupt ? 2.2 : 1.9; }
+  else { fill = argb(isSelf ? mixColor(pal.panel2, pal.mint, 0.08) : pal.panel, 0.90); stroke = argb(stateCol, disp === 'offline' ? 0.45 : 0.60 + 0.28 * pulse); accent = stateCol; sw = alive ? 2.2 + 0.8 * pulse : 1.5; }
+  bevelBox(r.x, r.y, r.w, r.h, 14, fill, stroke, sw);
+  rr(r.x + 10, r.y + 14, 6, r.h - 28, 3, argb(accent, 0.95));
+  // ---- row 1: name + ID badges (我 / 房主) + mic/speaker-off badges (ordered right of the ID badges), location centered, state pill + chevron right
+  const y1 = r.y + (mb ? 38 : 31);
+  let nx = r.x + 28;
+  const nm = String(m.name || '—');
+  const nmW0 = measureT(nm, fsName, true, false);
+  const locMax = mb ? Math.min(360, r.w * 0.30) : Math.min(300, r.w * 0.30);
+  const nameArea = Math.max(90, Math.min(mb ? 420 : 320, r.x + r.w / 2 - locMax / 2 - 16 - nx));
+  const nameW = Math.min(nameArea, nmW0);
+  fitTxt(nm, nx, y1 + (mb ? 3 : 0), fsName, 14, argb(deadTheme ? lighten(pal.red, 0.55) : pal.cream, 0.98), 'left', true, false, nameArea);
+  nx += nameW + (mb ? 12 : 10);
+  if (isSelf) nx += squadBadgeSized(nx, y1 - (mb ? 14 : 11), '我', pal.mint, pal, fsBadge) + 6;
+  if (m.role === 'host' || (isHost && isSelf)) nx += squadBadgeSized(nx, y1 - (mb ? 14 : 11), '房主', pal.hot, pal, fsBadge) + 6;
+  // ordered audio-off badges: 麦克风 right after ID badges, then 扬声器
+  if (m.micOn === false) { drawSquadOffBadge(nx, y1 - offSz / 2, 'mic', pal, offSz); nx += offSz + 6; }
+  if (m.speakerOn === false) { drawSquadOffBadge(nx, y1 - offSz / 2, 'spk', pal, offSz); nx += offSz + 6; }
+  // location — centered exactly on the bar, on the same row as the ID/name
+  const loc = String(m.location || '').trim();
+  fitTxt(loc || T('未知位置'), r.x + r.w / 2, y1 + (mb ? 3 : 0), fsLoc, 10, argb(loc ? pal.cream : pal.dim, loc ? 0.78 : 0.62), 'center', true, false, locMax);
+  // right cluster: chevron button, state pill
+  const chevX = r.x + r.w - 28, chevY = y1 - 1;
+  drawSquadChevron(chevX, chevY, mb ? 13 : 11, (opt.an || 0) * Math.PI, argb(lighten(pal.cream, 0.25), 0.82), 0.95);
+  const lbl = squadStateLabel(disp);
+  const pillCol = deadTheme ? lighten(pal.red, 0.18) : (abnormal ? pal.yellow : stateCol);
+  const pillW = measureT(lbl, fsPill, true, false) + (mb ? 30 : 26);
+  squadPillSized({ x: r.x + r.w - 52 - pillW, y: y1 - (mb ? 17 : 15), w: pillW, h: mb ? 34 : 30 }, lbl, pillCol, pal, fsPill);
+  // ---- row 2: ship line
+  const y2 = r.y + (mb ? 82 : 63);
+  const shipTxt = squadShipLine(m);
+  if (shipTxt) fitTxt(shipTxt, r.x + 28, y2, fsShip, 11, argb(deadTheme ? lighten(pal.red, 0.45) : pal.cream, 0.92), 'left', true, false, r.w - (mb ? 180 : 140));
+  else txt(T('未驾驶飞船'), r.x + 28, y2, mb ? 20 : 15, argb(pal.dim, 0.82), 'left', false, false);
+  if (m.transport) txt(String(m.transport).toUpperCase(), r.x + r.w - 20, y2, mb ? 13.5 : 10.5, argb(pal.dim, 0.8), 'right', true, true);
+  // ---- row 3: hull / shield / hp bars
+  const hull = m.ship && m.ship.health !== undefined && m.ship.health !== null ? m.ship.health : null;
+  const shd = m.ship && m.ship.shield !== undefined && m.ship.shield !== null ? m.ship.shield : null;
+  const vit = hpv;
+  const bx0 = r.x + 28, bwAll = r.w - 56, bGap = 20, colW = (bwAll - bGap * 2) / 3, by = r.y + (mb ? 113 : 86);
+  const shdCol = nav ? pal.dim : (shd !== null && shd <= 0.05 ? pal.red : (shd !== null && shd <= 0.3 ? pal.orange : pal.sky));
+  const cols3 = [[T('船体'), hull, squadFracColor(hull, pal)], [T('护盾'), shd, shdCol], [T('血量'), vit, squadFracColor(vit, pal)]];
+  for (let i = 0; i < 3; i++) {
+    const x = bx0 + i * (colW + bGap), v = cols3[i][1];
+    txt(cols3[i][0], x, by, fsBarLab, argb(pal.dim, 0.95), 'left', true, false);
+    txt(squadPct(v), x + colW, by, fsBarVal, argb(cols3[i][2], 0.98), 'right', true, false);
+    squadBar(x, by + (mb ? 14 : 11), colW, v, cols3[i][2], pal, bH);
+  }
+  // ---- short hit flash (whole bar)
+  if (tr.flash) {
+    const age = now - tr.flash.at, dur = 680;
+    if (age >= 0 && age < dur) {
+      const k = 1 - age / dur, kk = k * k, fc = tr.flash.col;
+      ctx.save();
+      bevelPath(r.x, r.y, r.w, r.h, 14);
+      ctx.fillStyle = argb(fc, 0.10 + 0.30 * kk); ctx.fill();
+      ctx.strokeStyle = argb(fc, 0.35 + 0.65 * k); ctx.lineWidth = 2.2 + 3.4 * k; ctx.stroke();
+      ctx.restore();
+    } else if (age >= dur) tr.flash = null;
+  }
+  // ---- heal glow: lit while hp is climbing, fades away once it stops (same green recovery language as the player view)
+  if (tr.healUntil > now) {
+    const rem = clamp01((tr.healUntil - now) / 600);
+    const pul = 0.70 + 0.30 * fxWave(t, 620, 0);
+    const gcol = pal.lime;
+    ctx.save();
+    bevelPath(r.x, r.y, r.w, r.h, 14);
+    ctx.fillStyle = argb(gcol, 0.16 * rem * pul); ctx.fill();
+    ctx.strokeStyle = argb(gcol, 0.95 * rem * pul); ctx.lineWidth = 3.2; ctx.stroke();
+    ctx.restore();
+  }
+  ctx.restore();
+  return { deadTheme, abnormal };
+}
+function drawSquadMemberPanel(st, m, r, opt) {
+  // 17.0.6Beta adjust：二级面板改为左右两块 —— 左「量子跃迁」（约 1/3 宽，竖向两行：跃迁目的地 / 剩余到达时间，
+  // 未跃迁显示 NONE）；右「成员状态」（2×2：饥饿值 / 水分值 / 血药浓度 / 辐射值，始终显示，与左块两行对齐）。
+  const pal = opt.pal, met = opt.met, mb = MOBILE_UI;
+  bevelBox(r.x, r.y + 2, r.w, r.h - 2, 12, argb(mixColor(pal.panel2, pal.bg, 0.42), 0.94), argb(pal.line2, 0.55), 1.3);
+  const x0 = r.x + 20, x1 = r.x + r.w - 20, innerW = x1 - x0, gap = 16;
+  const leftW = Math.round((innerW - gap) / 3), rightW = innerW - gap - leftW;
+  const bx0 = x0, bx1 = bx0 + leftW, rx0 = bx1 + gap, rx1 = x1;
+  const by = r.y + 12, bh = met.blockH, rowH = met.rowH;
+  const fsTitle = mb ? 19 : 14.5, fsEn = mb ? 11.5 : 9.5, fsLab = mb ? 18.5 : 14, fsVal = mb ? 20.5 : 15.5;
+  // sub-block backgrounds (same bevel / line language as the rest of the box)
+  bevelBox(bx0, by, leftW, bh, 10, argb(pal.bg, 0.34), argb(pal.line2, 0.42), 1.2);
+  bevelBox(rx0, by, rightW, bh, 10, argb(pal.bg, 0.34), argb(pal.line2, 0.42), 1.2);
+  const titleY = by + (mb ? 32 : 27);
+  // ---- left: 量子跃迁
+  const q = met.q || squadQuantumInfo(m);
+  rr(bx0 + 12, titleY - (mb ? 17 : 14), 4, mb ? 20 : 16, 2, argb(pal.mint, 0.92));
+  const lTitle = T('量子跃迁');
+  txt(lTitle, bx0 + 24, titleY, fsTitle, argb(pal.mint, 0.95), 'left', true, false);
+  txt('QUANTUM JUMP', bx0 + 24 + measureT(lTitle, fsTitle, true, false) + 8, titleY, fsEn, argb(pal.dim, 0.85), 'left', true, true);
+  const qRows = [
+    { lab: '跃迁目的地', val: q.active ? (q.dest || '—') : 'NONE', hot: q.active },
+    { lab: '剩余到达时间', val: q.active && q.eta !== null ? starEtaWeb(q.eta) : 'NONE', hot: q.active && q.eta !== null }
+  ];
+  for (let i = 0; i < 2; i++) {
+    const top = by + (mb ? 54 : 46) + i * rowH, base = top + rowH * 0.64;
+    if (i > 0) line(bx0 + 14, top - 2, bx1 - 14, top - 2, argb(pal.line2, 0.35), 1);
+    txt(T(qRows[i].lab), bx0 + 16, base, fsLab, argb(pal.cream, 0.72), 'left', true, false);
+    const maxV = Math.max(40, (bx1 - bx0) - 32 - measureT(T(qRows[i].lab), fsLab, true, false) - 12);
+    fitTxt(qRows[i].val, bx1 - 16, base, fsVal, 11, argb(qRows[i].hot ? (i === 1 ? lighten(pal.mint, 0.22) : pal.cream) : pal.dim, 0.98), 'right', true, false, maxV);
+  }
+  // ---- right: 成员状态 2×2
+  rr(rx0 + 12, titleY - (mb ? 17 : 14), 4, mb ? 20 : 16, 2, argb(pal.mint, 0.92));
+  const rTitle = T('成员状态');
+  const anyWarn = met.abn && met.abn.length > 0;
+  txt(rTitle, rx0 + 24, titleY, fsTitle, argb(anyWarn ? pal.yellow : pal.mint, 0.95), 'left', true, false);
+  txt('MEMBER STATUS', rx0 + 24 + measureT(rTitle, fsTitle, true, false) + 8, titleY, fsEn, argb(pal.dim, 0.85), 'left', true, true);
+  const cells = squadVitalCells(m);
+  const cellW = (rightW - 24 - 12) / 2;
+  for (let i = 0; i < 4; i++) {
+    const row = i >> 1, colI = i & 1;
+    const cx0 = rx0 + 12 + colI * (cellW + 12);
+    const top = by + (mb ? 54 : 46) + row * rowH, base = top + rowH * 0.64;
+    if (row > 0 && colI === 0) line(rx0 + 14, top - 2, rx1 - 14, top - 2, argb(pal.line2, 0.35), 1);
+    if (colI === 1 && row === 0) line(cx0 - 6, top + 4, cx0 - 6, top + rowH - 4, argb(pal.line2, 0.30), 1);
+    const it = cells[i];
+    const col = it.txt === '—' ? pal.dim2 : (it.warn ? (it.lvl === 'red' ? pal.red : (it.lvl === 'yellow' ? pal.yellow : pal.orange)) : pal.cream);
+    circle(cx0 + 6, base - 5, mb ? 3.8 : 3, argb(col, 0.95));
+    txt(T(it.label), cx0 + 16, base, fsLab, argb(it.warn ? lighten(col, 0.15) : pal.cream, it.warn ? 0.96 : 0.80), 'left', true, false);
+    txt(it.txt, cx0 + cellW - 12, base, fsVal, argb(it.warn ? lighten(col, 0.22) : col, 0.98), 'right', true, false);
+  }
+  // ---- host kick (inside the expandable panel)
+  if (met.kick) {
+    const kw = mb ? 124 : 110, kh = mb ? 42 : 36;
+    const kr = { x: x1 - kw, y: r.y + r.h - 10 - kh, w: kw, h: kh };
+    const ask = st.kickAsk === m.id;
+    drawSquadKickBtn(kr, ask ? '确认踢出？' : '踢出', pal, ask ? 'danger' : 'ghost', S.pressed === 'sq:kick:' + m.id);
+  }
+}
+// ===== 17.0.6Beta v5：小队未连接页（手动创建 / 手动加入）+ 两版远程连接教程 =====
+const SQUAD_HOST_STEPS = [
+  '填写房间名（可留空），点「创建小队」。',
+  '创建后点「复制邀请码」，把邀请码发给队友（微信、QQ 等都可以）。',
+  '这条邀请码在本次小队存续期间一直有效：不用重复复制，队友掉线后仍可用同一条重新加入。',
+  '保持星盒与桥接运行并留在小队页，队友加入后会自动出现在成员列表。',
+  '同 Wi‑Fi 的队友自动走局域网；异网自动打洞，打洞失败自动改走中继。结束后点「解散小队」，邀请码随即失效。'
+];
+const SQUAD_MEMBER_STEPS = [
+  '向房主要这条邀请码（一整串 SBX1- 开头的字符）。',
+  '把邀请码粘贴到「邀请码」栏（整段聊天文字直接粘贴也可以）。',
+  '点「加入小队」并等待 2–20 秒：同 Wi‑Fi 秒连；异网自动打洞，失败自动改走中继。',
+  '成功后即可看到队友；掉线或重进时粘贴同一条邀请码，再点「加入小队」即可。',
+  '如果连不上：确认双方都运行新版星盒与桥接、房主留在小队页；仍失败请让房主配置中继后再试。'
+];
+const SQUAD_INVITE_LABEL = '邀请码（房主发来的 SBX1- 开头的一整串字符）';
+const SQUAD_INVITE_PH = '把房主发来的邀请码粘贴到这里';
+const SQUAD_INVITE_HINT = '只需粘贴邀请码再点「加入小队」，其他都不用填';
+const SQUAD_LAN_LABEL = '同一 Wi‑Fi 直连（可选，异网不用填）';
+const SQUAD_HOST_SUB = '填写房间名并创建小队，然后把邀请码发给队友';
+const SQUAD_MEMBER_SUB = '拿到房主的邀请码，粘贴到「邀请码」栏再点「加入小队」';
+function squadWrapLines(text, size, bold, maxW) {
+  const s = String(T(text) == null ? '' : T(text));
+  const out = []; let ln = '';
+  for (const ch of s) {
+    if (ch === '\n') { out.push(ln); ln = ''; continue; }
+    if (ln && measureT(ln + ch, size, bold, false) > maxW) { out.push(ln); ln = ''; }
+    ln += ch;
+  }
+  if (ln) out.push(ln);
+  return out.length ? out : [''];
+}
+function squadNumW(fs) { return measureT('00. ', fs, true, false) + 4; }
+function squadStepsH(steps, fs, lineH, gap, w) {
+  const numW = squadNumW(fs);
+  let h = 0;
+  for (let i = 0; i < steps.length; i++) h += squadWrapLines(steps[i], fs, false, w - 18 - numW).length * lineH + gap;
+  return h;
+}
+function squadTutWeb(x, y, w, title, steps, pal, fsH, fs, lineH, gap) {
+  const numW = squadNumW(fs), oneLine = fsH + 10;
+  const total = oneLine + 10 + squadStepsH(steps, fs, lineH, gap, w) + 8;
+  rr(x, y, w, total, 12, argb(pal.bg, 0.42), argb(pal.line2, 0.45), 1.2);
+  rr(x + 14, y + 13, 6, fsH - 4, 3, argb(pal.mint, 0.92));
+  txt(T(title), x + 30, y + 12 + fsH / 2 - 1, fsH, argb(lighten(pal.mint, 0.22), 0.99), 'left', true, false);
+  line(x + 16, y + oneLine - 4, x + w - 16, y + oneLine - 4, argb(pal.line2, 0.35), 1);
+  let yy = y + oneLine + 18;
+  for (let i = 0; i < steps.length; i++) {
+    txt((i + 1) + '.', x + 18, yy, fs, argb(pal.mint, 0.96), 'left', true, false);
+    const lines = squadWrapLines(steps[i], fs, false, w - 18 - numW);
+    for (let k = 0; k < lines.length; k++) { txt(lines[k], x + 18 + numW, yy, fs, argb(pal.cream, 0.92), 'left', false, false); yy += lineH; }
+    yy += gap;
+  }
+  return y + total;
+}
+function squadTutTotalH(steps, fsH, fs, lineH, gap, w) { return (fsH + 10) + 10 + squadStepsH(steps, fs, lineH, gap, w) + 8; }
+// 17.0.6Beta v5: 移动端小队未连接页 —— 上下两板块（创建在上 / 加入在下）、可上下滑动、整体放大字号；
+// 每个板块空白处写完整远程连接教程（如果您是房主 / 如果您是成员）；加入板块以「邀请码」栏为唯一醒目的必填项。
+function drawSquadFormMobileWeb(t, st, pal, W, DH) {
+  const M = 16, x0 = M + 10, x1 = W - M - 10, y0 = 96, y1 = DH - M - 10, vh = y1 - y0, cw = x1 - x0, gap = 22, padX = 28;
+  const fsTitle = 36, fsEn = 14, fsSub = 20, fsLabel = 27, fsField = 27, fsPh = 24, fsSmall = 22, fsErr = 23;
+  const fieldH = 78, btnH = 92, inW = cw - padX * 2;
+  const tutFsH = 30, tutFs = 23, tutLineH = 33, tutGap = 12, tutW = inW - 20;
+  // ---- layout pass (scroll height)
+  const hostTutTop = 404;
+  const cH = hostTutTop + squadTutTotalH(SQUAD_HOST_STEPS, tutFsH, tutFs, tutLineH, tutGap, tutW) + 24;
+  const jTitleLines = squadWrapLines(SQUAD_MEMBER_SUB, fsSub, false, inW);
+  const jLabelLines = squadWrapLines(SQUAD_INVITE_LABEL, 25, true, inW);
+  const jHintLines = squadWrapLines(SQUAD_INVITE_HINT, 21, false, inW);
+  const jErrLines = (st.errorMsg && st.errorFor === 'join') ? squadWrapLines(st.errorMsg, fsErr, true, inW) : [];
+  let yy = 150;
+  const jLabelTop = yy; yy += jLabelLines.length * 32 + 10;
+  const jFieldTop = yy; yy += 86 + 12;
+  const jHintTop = yy; yy += jHintLines.length * 29 + 6;
+  const jBtnTop = yy; yy += 96 + 14;
+  const jErrTop = yy; if (jErrLines.length) yy += jErrLines.length * 31 + 8;
+  const jLanLabelTop = yy + 4; yy += 30;
+  const jLanTop = yy; yy += 66 + 18;
+  const jTutTop = yy + 4;
+  const jH = jTutTop + squadTutTotalH(SQUAD_MEMBER_STEPS, tutFsH, tutFs, tutLineH, tutGap, tutW) + 24;
+  const total = cH + gap + jH + 8;
+  // smooth scroll (drag / wheel)
+  if (st.formScroll === undefined) st.formScroll = 0;
+  if (st.formScrollTarget === undefined) st.formScrollTarget = 0;
+  st.formScrollMax = Math.max(0, total - vh);
+  st.formScrollTarget = clamp(st.formScrollTarget, 0, st.formScrollMax);
+  const now = Date.now(), dt = Math.min(0.05, Math.max(0.001, (now - (st.formLast || now)) / 1000)); st.formLast = now;
+  st.formScroll = clamp(st.formScroll + (st.formScrollTarget - st.formScroll) * (1 - Math.exp(-dt * 22)), 0, st.formScrollMax);
+  if (Math.abs(st.formScroll - st.formScrollTarget) < 0.3) st.formScroll = st.formScrollTarget;
+  const sc = st.formScroll;
+  st.rects = {};
+  const prevHitDy = S.hitDy || 0;
+  S.hitDy = -sc;
+  const hitStart = S.hits.length;
+  ctx.save(); ctx.beginPath(); ctx.rect(x0 - 4, y0 - 6, cw + 8, vh + 12); ctx.clip();
+  ctx.save(); ctx.translate(0, -sc);
+  const setRect = (key, r) => { const sy = r.y - sc; st.rects[key] = (sy + r.h > y0 + 2 && sy < y1 - 2) ? { x: r.x, y: sy, w: r.w, h: r.h, fs: fsField, pad: 18 } : null; };
+  const card = (px, py, pw, ph, cn, en, sub, subColor) => {
+    bevelBox(px, py, pw, ph, 18, argb(pal.panel, 0.88), argb(pal.line2, 0.58), 1.6);
+    rr(px + 26, py + 30, 7, 42, 3.5, argb(pal.mint, 0.9));
+    const tw = measureT(T(cn), fsTitle, true, false);
+    txt(T(cn), px + 46, py + 64, fsTitle, argb(pal.cream, 0.98), 'left', true, false);
+    txt(en, px + 46 + tw + 14, py + 62, fsEn, argb(pal.dim, 0.9), 'left', true, true);
+    fitTxt(T(sub), px + padX, py + 106, fsSub, 15, argb(subColor || pal.dim, 0.96), 'left', false, false, pw - padX * 2);
+  };
+  // ---- top card: create (manual)
+  {
+    const px = x0, py = y0, pw = cw;
+    card(px, py, pw, cH, '创建小队', 'CREATE SQUAD', st.busy === 'create' ? '正在创建小队…' : SQUAD_HOST_SUB);
+    txt(T('房间名'), px + padX, py + 168, fsLabel, argb(pal.mint, 0.96), 'left', true, false);
+    const fr = { x: px + padX, y: py + 186, w: pw - padX * 2, h: fieldH };
+    squadField(null, fr, '可留空，默认自动起名', st.form.room, 'room', pal, fsField, fsPh, 18); setRect('room', fr);
+    const cr = { x: px + padX, y: py + 290, w: pw - padX * 2, h: btnH };
+    squadBtn(cr, st.busy === 'create' ? '创建中…' : '创建小队', 'CREATE SQUAD', 'sq:create', pal, 'primary', S.pressed === 'sq:create');
+    squadTutWeb(px + padX - 4, py + hostTutTop, tutW + 8, '如果您是房主', SQUAD_HOST_STEPS, pal, tutFsH, tutFs, tutLineH, tutGap);
+  }
+  // ---- bottom card: join (manual, invite-code first)
+  {
+    const px = x0, py = y0 + cH + gap, pw = cw;
+    card(px, py, pw, jH, '加入小队', 'JOIN SQUAD', st.busy === 'join' ? '正在连接房主的小队…' : SQUAD_MEMBER_SUB);
+    for (let i = 0; i < jLabelLines.length; i++) txt(jLabelLines[i], px + padX, py + jLabelTop + 12 + i * 32, 25, argb(lighten(pal.mint, 0.2), 0.99), 'left', true, false);
+    const ir = { x: px + padX, y: py + jFieldTop, w: pw - padX * 2, h: 86 };
+    squadField(null, ir, SQUAD_INVITE_PH, st.form.invite, 'invite', pal, fsField, fsPh, 18, true); setRect('invite', ir);
+    for (let i = 0; i < jHintLines.length; i++) txt(jHintLines[i], px + padX, py + jHintTop + 14 + i * 29, 21, argb(pal.dim, 0.96), 'left', false, false);
+    const jr = { x: px + padX, y: py + jBtnTop, w: pw - padX * 2, h: 96 };
+    squadBtn(jr, st.busy === 'join' ? '加入中…' : '加入小队', 'JOIN SQUAD', 'sq:join', pal, 'primary', S.pressed === 'sq:join');
+    for (let i = 0; i < jErrLines.length; i++) txt(jErrLines[i], px + padX, py + jErrTop + 14 + i * 31, fsErr, argb(pal.red, 0.98), 'left', true, false);
+    // optional LAN direct fields (secondary, small)
+    txt(T(SQUAD_LAN_LABEL), px + padX, py + jLanLabelTop + 12, 21, argb(pal.dim, 0.94), 'left', true, false);
+    const halfW = (pw - padX * 2 - 14) / 2;
+    const hr = { x: px + padX, y: py + jLanTop, w: halfW, h: 66 };
+    squadField(null, hr, '如 192.168.1.20:8787', st.form.host, 'host', pal, 23, 20, 16); setRect('host', hr);
+    const kr = { x: px + padX + halfW + 14, y: py + jLanTop, w: halfW, h: 66 };
+    squadField(null, kr, '6 位小队码', st.form.code, 'code', pal, 23, 20, 16); setRect('code', kr);
+    squadTutWeb(px + padX - 4, py + jTutTop, tutW + 8, '如果您是成员', SQUAD_MEMBER_STEPS, pal, tutFsH, tutFs, tutLineH, tutGap);
+  }
+  ctx.restore();
+  ctx.restore();
+  S.hitDy = prevHitDy;
+  for (let i = hitStart; i < S.hits.length; i++) {
+    const h = S.hits[i];
+    if (h.t < y0 - 4) h.t = y0 - 4;
+    if (h.b > y1 + 4) h.b = y1 + 4;
+    if (h.b <= h.t) S.hits.splice(i--, 1);
+  }
+  // slim scroll indicator on the right edge
+  if (st.formScrollMax > 1.5) {
+    const railX = W - M + 2, railY = y0 + 4, railH = vh - 8;
+    rr(railX, railY, 4, railH, 2, argb(pal.line2, 0.35));
+    const th = Math.max(46, railH * vh / total);
+    const ty = railY + (railH - th) * clamp(sc / st.formScrollMax, 0, 1);
+    rr(railX, ty, 4, th, 2, argb(pal.mint, 0.80));
+  }
+  // a focused input scrolled out of view should not keep an invisible native caret
+  try {
+    const ae = document.activeElement;
+    if (ae && ae.id && ae.id.indexOf('sq_') === 0) { const f = ae.id.slice(3); if (!st.rects[f]) ae.blur(); }
+  } catch (_) {}
+}
+function drawSquadFormWeb(t, st, pal, W, DH) {
+  if (MOBILE_UI) { drawSquadFormMobileWeb(t, st, pal, W, DH); return; }
+  const M = 16, x0 = M + 10, x1 = W - M - 10, y0 = 96, y1 = DH - M - 10, gap = 18;
+  const pw = (x1 - x0 - gap) / 2, ph = y1 - y0, padX = 26, inW = pw - padX * 2;
+  st.rects = {};
+  // tutorial metrics shared by both cards
+  const tutFsH = 21, tutFs = 14.5, tutLineH = 21, tutGap = 7, tutW = inW;
+  // ---- left: create (host)
+  {
+    const px = x0, py = y0;
+    bevelBox(px, py, pw, ph, 16, argb(pal.panel, 0.86), argb(pal.line2, 0.58), 1.5);
+    rr(px + 24, py + 30, 6, 34, 3, argb(pal.mint, 0.9));
+    txt(T('创建小队'), px + 40, py + 46, 27, argb(pal.cream, 0.98), 'left', true, false);
+    txt('CREATE SQUAD', px + 40 + measureT(T('创建小队'), 27, true, false) + 14, py + 48, 11.5, argb(pal.dim, 0.9), 'left', true, true);
+    fitTxt(T(st.busy === 'create' ? '正在创建小队…' : SQUAD_HOST_SUB), px + padX, py + 86, 14.5, 11, argb(st.busy === 'create' ? pal.mint : pal.dim, 0.95), 'left', false, false, inW);
+    txt(T('房间名'), px + padX, py + 126, 16, argb(pal.mint, 0.95), 'left', true, false);
+    const fr = { x: px + padX, y: py + 140, w: inW, h: 56 };
+    st.rects.room = fr; squadField(null, fr, '可留空，默认自动起名', st.form.room, 'room', pal);
+    const cr = { x: px + padX, y: py + 208, w: inW, h: 66 };
+    squadBtn(cr, st.busy === 'create' ? '创建中…' : '创建小队', 'CREATE SQUAD', 'sq:create', pal, 'primary', S.pressed === 'sq:create');
+    if (st.errorMsg && st.errorFor === 'create') {
+      const el = squadWrapLines(st.errorMsg, 14.5, true, inW); // max 1-2 lines reserved under button
+      for (let i = 0; i < Math.min(2, el.length); i++) txt(el[i], px + padX, py + 286 + i * 20, 14.5, argb(pal.red, 0.98), 'left', true, false);
+    }
+    squadTutWeb(px + padX - 6, py + 310, tutW + 12, '如果您是房主', SQUAD_HOST_STEPS, pal, tutFsH, tutFs, tutLineH, tutGap);
+    fitTxt(T('任何远程消息都不会触发游戏按键或自动化操作'), px + padX, py + ph - 22, 13.5, 10, argb(pal.dim, 0.9), 'left', false, false, inW);
+  }
+  // ---- right: join (member, invite-code first)
+  {
+    const px = x0 + pw + gap, py = y0;
+    bevelBox(px, py, pw, ph, 16, argb(pal.panel, 0.86), argb(pal.line2, 0.58), 1.5);
+    rr(px + 24, py + 30, 6, 34, 3, argb(pal.mint, 0.9));
+    txt(T('加入小队'), px + 40, py + 46, 27, argb(pal.cream, 0.98), 'left', true, false);
+    txt('JOIN SQUAD', px + 40 + measureT(T('加入小队'), 27, true, false) + 14, py + 48, 11.5, argb(pal.dim, 0.9), 'left', true, true);
+    fitTxt(T(st.busy === 'join' ? '正在连接房主的小队…' : SQUAD_MEMBER_SUB), px + padX, py + 86, 14.5, 11, argb(st.busy === 'join' ? pal.mint : pal.dim, 0.95), 'left', false, false, inW);
+    // prominent invite-code label
+    const lab = squadWrapLines(SQUAD_INVITE_LABEL, 17, true, inW);
+    const labTop = py + 106;
+    for (let i = 0; i < lab.length; i++) txt(lab[i], px + padX, labTop + 12 + i * 24, 17, argb(lighten(pal.mint, 0.2), 0.99), 'left', true, false);
+    const fTop = labTop + lab.length * 24 + 4;
+    const ir = { x: px + padX, y: fTop, w: inW, h: 64 };
+    st.rects.invite = ir; squadField(null, ir, SQUAD_INVITE_PH, st.form.invite, 'invite', pal, 20, 17.5, 18, true);
+    const hintY = fTop + 64 + 20;
+    fitTxt(T(SQUAD_INVITE_HINT), px + padX, hintY, 14, 10.5, argb(pal.dim, 0.96), 'left', false, false, inW);
+    const jr = { x: px + padX, y: hintY + 16, w: inW, h: 66 };
+    squadBtn(jr, st.busy === 'join' ? '加入中…' : '加入小队', 'JOIN SQUAD', 'sq:join', pal, 'primary', S.pressed === 'sq:join');
+    let cy = jr.y + 66 + 8;
+    if (st.errorMsg && st.errorFor === 'join') {
+      const el = squadWrapLines(st.errorMsg, 14.5, true, inW);
+      for (let i = 0; i < Math.min(2, el.length); i++) txt(el[i], px + padX, cy + 12 + i * 20, 14.5, argb(pal.red, 0.98), 'left', true, false);
+      cy += Math.min(2, el.length) * 20 + 4;
+    }
+    // optional LAN direct fields
+    fitTxt(T(SQUAD_LAN_LABEL), px + padX, cy + 12, 14, 10, argb(pal.dim, 0.94), 'left', true, false, inW);
+    const ly = cy + 26, halfW = (inW - 12) / 2;
+    const hr = { x: px + padX, y: ly, w: halfW, h: 46 };
+    st.rects.host = hr; squadField(null, hr, '如 192.168.1.20:8787', st.form.host, 'host', pal, 16, 14, 14);
+    const kr = { x: px + padX + halfW + 12, y: ly, w: halfW, h: 46 };
+    st.rects.code = kr; squadField(null, kr, '6 位小队码', st.form.code, 'code', pal, 16, 14, 14);
+    squadTutWeb(px + padX - 6, ly + 46 + 20, tutW + 12, '如果您是成员', SQUAD_MEMBER_STEPS, pal, tutFsH, tutFs, tutLineH, tutGap);
+  }
+}
+function drawSquadSlider(st, r, key, label, value, pal) {
+  const mb = MOBILE_UI;
+  const labelFs = mb ? 19 : 13.5, valFs = mb ? 20 : 14, ty = r.y + (mb ? 34 : 25), th = mb ? 17 : 13, f = clamp01(value / 200);
+  st.sliderRects[key] = r;
+  fitTxt(label, r.x, r.y + (mb ? 14 : 9), labelFs, 9.5, argb(pal.dim, 0.95), 'left', true, false, r.w - (mb ? 80 : 54));
+  txt(Math.round(value) + '%', r.x + r.w, r.y + (mb ? 14 : 9), valFs, argb(pal.mint, 0.96), 'right', true, false);
+  rr(r.x, ty, r.w, th, th / 2, argb(pal.bg, 0.88), argb(pal.line2, 0.5), 1.1);
+  if (f > 0.01) rr(r.x + 1.5, ty + 1.5, Math.max(th - 3, (r.w - 3) * f), th - 3, (th - 3) / 2, argb(pal.mint, 0.92));
+  circle(r.x + 3 + (r.w - 6) * f, ty + th / 2, mb ? 10.5 : 8, argb(lighten(pal.mint, 0.3), 0.98), argb(pal.cream, 0.92), 1.5);
+  addHit(key, { x: r.x - 10, y: r.y - 24, w: r.w + 20, h: r.h + 48 });
+}
+function drawSquadRoomWeb(t, st, pal, W, DH) {
+  const M = 16, x0 = M + 10, x1 = W - M - 10, now = Date.now();
+  const room = st.room, members = Array.isArray(room.members) ? room.members : [];
+  const isHost = st.role === 'host';
+  st.isHost = isHost;
+  st.rects = {};
+  const dt = Math.min(0.05, Math.max(0.001, (now - (st.lastDraw || now)) / 1000)); st.lastDraw = now;
+  // ---- strip: room name + host buttons + local voice-alert toggle (17.0.6Beta: 移动端整体放大)
+  const mb = MOBILE_UI;
+  const strip = { x: x0, y: 92, w: x1 - x0, h: mb ? 76 : 62 };
+  bevelBox(strip.x, strip.y, strip.w, strip.h, 14, argb(pal.panel, 0.88), argb(pal.line2, 0.60), 1.5);
+  rr(strip.x + 14, strip.y + 12, 5, strip.h - 24, 2.5, argb(pal.mint, 0.9));
+  const bh = mb ? 52 : 40, by = strip.y + (strip.h - bh) / 2;
+  const btns = [];
+  btns.push({ key: 'sq:leave', label: T(isHost ? '解散小队' : '离开小队'), w: mb ? 168 : 124, kind: 'danger' });
+  if (isHost) {
+    btns.push({ key: 'sq:invite', label: T('复制邀请码'), w: mb ? 178 : 132, kind: 'ghost' });
+    btns.push({ key: 'sq:rotate', label: T('重新生成'), w: mb ? 158 : 118, kind: 'ghost' });
+  }
+  btns.push({ key: 'sq:alerts', label: T('语音告警') + ' ' + T(st.voiceAlerts ? '开' : '关'), w: mb ? 180 : 128, kind: st.voiceAlerts ? 'toggle-on' : 'ghost' });
+  let bxx = strip.x + strip.w - 12;
+  for (let i = btns.length - 1; i >= 0; i--) {
+    bxx -= btns[i].w;
+    squadBtn({ x: bxx, y: by, w: btns[i].w, h: bh }, btns[i].label, '', btns[i].key, pal, btns[i].kind, S.pressed === btns[i].key);
+    bxx -= mb ? 10 : 8;
+  }
+  const textMax = Math.max(120, bxx - (strip.x + 24));
+  fitTxt(String(room.roomName || T('小队')), strip.x + 24, strip.y + (mb ? 30 : 22), mb ? 29 : 23, 14, argb(pal.cream, 0.98), 'left', true, false, textMax);
+  const roleLbl = isHost ? T('房主') : T('队员');
+  const trLbl = { lan: T('局域网'), p2p: T('直连'), relay: T('中继'), local: T('本机') }[st.transport] || T('本机');
+  const capTxt = room.maxMembers > 0 ? ('/' + room.maxMembers) : '';
+  let sub = String(room.roomId || st.code || '') + '  ·  ' + T('小队码') + ' ' + (st.code || '------') + '  ·  ' + roleLbl + '  ·  ' + trLbl + '  ·  ' + members.length + capTxt;
+  fitTxt(sub, strip.x + 24, strip.y + (mb ? 56 : 45), mb ? 17 : 12.5, 10, argb(pal.dim, 0.95), 'left', true, false, textMax);
+  // ---- single-column scrollable member list (collapsible bars + sliding second-level panel)
+  const barH = sqBarH(), hm = sqMemberH();
+  const listX = x0, listW = x1 - x0, cy0 = strip.y + strip.h + 8, cy1 = DH - M - 10 - barH - 12, listH = Math.max(80, cy1 - cy0);
+  if (!st.expanded) st.expanded = {};
+  if (!st.expAnim) st.expAnim = {};
+  if (!st.track) st.track = {};
+  if (st.scroll === undefined) st.scroll = 0;
+  if (st.scrollTarget === undefined) st.scrollTarget = 0;
+  if (typeof st.bgAnim !== 'number') st.bgAnim = 1;
+  const items = []; let total = 0;
+  for (let i = 0; i < members.length; i++) {
+    const m = members[i]; if (!m) continue;
+    const id = String(m.id || ('i' + i));
+    const met = squadPanelMetrics(m, isHost, st.selfId);
+    const want = st.expanded[id] ? 1 : 0;
+    let an = st.expAnim[id] === undefined ? want : st.expAnim[id];
+    an += (want - an) * (1 - Math.exp(-dt * 15));
+    if (Math.abs(want - an) < 0.002) an = want;
+    st.expAnim[id] = an;
+    items.push({ m: m, id: id, met: met, an: an, y: total, hBase: hm, hPanel: met.h });
+    total += hm + met.h * an + (mb ? 12 : SQ_MEMBER_GAP);
+  }
+  if (members.length <= 1) total += 52;
+  const maxScroll = Math.max(0, total - listH + 8);
+  st.scrollMax = maxScroll;
+  st.scrollTarget = clamp(st.scrollTarget, 0, maxScroll);
+  st.scroll = clamp(st.scroll + (st.scrollTarget - st.scroll) * (1 - Math.exp(-dt * 22)), 0, maxScroll);
+  if (Math.abs(st.scroll - st.scrollTarget) < 0.3) st.scroll = st.scrollTarget;
+  ctx.save(); ctx.beginPath(); ctx.rect(listX, cy0, listW, listH); ctx.clip();
+  const prevHitDy = S.hitDy || 0;
+  S.hitDy = -(st.scroll || 0);
+  const hitStart = S.hits.length;
+  ctx.save(); ctx.translate(0, -(st.scroll || 0));
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    const r = { x: listX, y: cy0 + it.y, w: listW, h: it.hBase };
+    drawSquadMemberBar(st, it.m, r, { pal: pal, now: now, met: it.met, an: it.an });
+    addHit('sq:mem:' + it.id, r);
+    if (it.an > 0.01) {
+      const pr = { x: listX, y: r.y + it.hBase - 2, w: listW, h: it.hPanel + 2 };
+      ctx.save(); ctx.beginPath(); ctx.rect(pr.x, pr.y, pr.w, pr.h * it.an); ctx.clip();
+      drawSquadMemberPanel(st, it.m, pr, { pal: pal, now: now, met: it.met, an: it.an });
+      ctx.restore();
+      if (it.an > 0.5 && it.met.kick) {
+        const kw = mb ? 124 : 110, kh = mb ? 44 : 36;
+        addHit('sq:kick:' + it.id, { x: listX + listW - 20 - kw, y: r.y + it.hBase + it.hPanel - 10 - kh, w: kw, h: kh });
+      }
+    }
+  }
+  if (members.length <= 1) {
+    const yHint = cy0 + total - 30;
+    fitTxt(T(isHost ? '还没有队友，把邀请码发给朋友加入' : '等待队友加入…'), listX + listW / 2, yHint, mb ? 23 : 17, 12, argb(pal.dim, 0.95), 'center', true, false, listW - 80);
+  }
+  ctx.restore();
+  S.hitDy = prevHitDy;
+  for (let i = hitStart; i < S.hits.length; i++) {
+    const h = S.hits[i];
+    if (h.t < cy0) h.t = cy0;
+    if (h.b > cy1) h.b = cy1;
+  }
+  ctx.restore();
+  // slim scroll indicator
+  if (maxScroll > 1) {
+    const railX = x1 - 5;
+    rr(railX, cy0 + 4, 3, listH - 8, 1.5, argb(pal.line2, 0.35));
+    const th = Math.max(34, (listH - 8) * listH / Math.max(1, total));
+    const ty = cy0 + 4 + ((listH - 8) - th) * clamp(st.scroll / maxScroll, 0, 1);
+    rr(railX, ty, 3, th, 1.5, argb(pal.mint, 0.78));
+  }
+  // ---- bottom bar（v4）：去除左侧水印「SQUAD RADIO」与文字堆叠 —— 通讯组件以一行高整齐排布；提示改为底栏上方浮动气泡
+  const bar = { x: x0, y: DH - M - 10 - barH, w: x1 - x0, h: barH };
+  bevelBox(bar.x, bar.y, bar.w, bar.h, 16, argb(pal.panel, 0.88), argb(pal.line2, 0.60), 1.5);
+  const radio = st.radio || squadRadioDefaults();
+  const mode = radio.mode;
+  ctx.save(); bevelPath(bar.x, bar.y, bar.w, bar.h, 16); ctx.clip();
+  const barPad = 14;
+  const rowH = mb ? 56 : 46;
+  const rowY = bar.y + (bar.h - rowH) / 2;
+  const segW = mb ? 136 : 124, segGap = 6;
+  const togW = mb ? 156 : 142, togGap = 6;
+  const pttW = mb ? 240 : 208;
+  const gapA = 12;
+  const innerW = bar.w - barPad * 2;
+  const volW = Math.max(200, Math.floor((innerW - segW * 3 - segGap * 2 - gapA - togW * 2 - togGap - gapA * 3 - pttW) / 2));
+  let bx = bar.x + barPad;
+  const offR = { x: bx, y: rowY, w: segW, h: rowH }; bx += segW + segGap;
+  const voxR = { x: bx, y: rowY, w: segW, h: rowH }; bx += segW + segGap;
+  const pttModeR = { x: bx, y: rowY, w: segW, h: rowH }; bx += segW + gapA;
+  const micR = { x: bx, y: rowY, w: togW, h: rowH }; bx += togW + togGap;
+  const spkR = { x: bx, y: rowY, w: togW, h: rowH }; bx += togW + gapA;
+  const micVolR = { x: bx, y: rowY, w: volW, h: rowH }; bx += volW + gapA;
+  const spkVolR = { x: bx, y: rowY, w: volW, h: rowH };
+  const pttR = { x: bar.x + bar.w - barPad - pttW, y: rowY, w: pttW, h: rowH };
+  squadBtn(offR, T('关闭'), '', 'sq:radio:off', pal, 'ghost', S.pressed === 'sq:radio:off');
+  squadBtn(voxR, T('保持开启'), '', 'sq:radio:vox', pal, mode === 'vox' ? 'toggle-on' : 'ghost', S.pressed === 'sq:radio:vox');
+  squadBtn(pttModeR, T('按下说话'), '', 'sq:radio:ptt', pal, mode === 'ptt' ? 'toggle-on' : 'ghost', S.pressed === 'sq:radio:ptt');
+  squadBtn(micR, T('麦克风') + ' ' + T(radio.micOn ? '开' : '关'), '', 'sq:radio:mic', pal, radio.micOn ? 'toggle-on' : 'ghost', S.pressed === 'sq:radio:mic');
+  squadBtn(spkR, T('扬声器') + ' ' + T(radio.speakerOn ? '开' : '关'), '', 'sq:radio:spk', pal, radio.speakerOn ? 'toggle-on' : 'ghost', S.pressed === 'sq:radio:spk');
+  st.sliderRects = st.sliderRects || {};
+  st.volRects = { mic: micVolR, spk: spkVolR };
+  drawSquadVolBlock(st, micVolR, 'mic', T('麦克风音量'), radio.micVolume, pal, radio.micDeviceName || '', radio.micDevice || '');
+  drawSquadVolBlock(st, spkVolR, 'spk', T('接收音量'), radio.speakerVolume, pal, radio.speakerDeviceName || '', radio.speakerDevice || '');
+  if (mode === 'ptt') {
+    const down = !!st.pttVoxDown || !!radio.transmitting;
+    const pul = fxWave(t, 800, 0);
+    if (down) {
+      bevelBox(pttR.x - 3, pttR.y - 3, pttR.w + 6, pttR.h + 6, 18, null, argb(pal.mint, 0.30 + 0.40 * pul), 3.4);
+      bevelBox(pttR.x, pttR.y, pttR.w, pttR.h, 15, argb(lighten(pal.mint, 0.22), 0.97), argb(lighten(pal.mint, 0.4), 1), 2.2);
+      circle(pttR.x + 30, pttR.y + pttR.h / 2, 7 + 2.5 * pul, argb(mixColor(pal.red, pal.bg, 0.25), 0.95));
+      fitTxt(T('正在发射…'), pttR.x + pttR.w / 2 + 12, pttR.y + pttR.h / 2, mb ? 24 : 20, 13, inkCss(0.96), 'center', true, false, pttR.w - 62);
+    } else {
+      bevelBox(pttR.x, pttR.y, pttR.w, pttR.h, 15, argb(mixColor(pal.panel2, pal.mint, 0.18), 0.96), argb(pal.mint, 0.9), 1.8);
+      const mx = pttR.x + 30, my = pttR.y + pttR.h / 2;
+      rr(mx - 5, my - 12, 10, 16, 5, argb(pal.mint, 0.95));
+      arc(mx, my - 2, 10, 0.15 * Math.PI, 0.85 * Math.PI, argb(pal.mint, 0.9), 2.0);
+      line(mx, my + 8, mx, my + 13, argb(pal.mint, 0.9), 2.0); line(mx - 6, my + 13, mx + 6, my + 13, argb(pal.mint, 0.9), 2.0);
+      fitTxt(T('按住说话'), pttR.x + pttR.w / 2 + 12, pttR.y + pttR.h / 2, mb ? 24 : 20, 13, argb(pal.cream, 0.98), 'center', true, false, pttR.w - 62);
+    }
+    addHit('sq:radio:pttv', pttR);
+  } else {
+    const okVox = mode === 'vox';
+    let lbl, col;
+    if (radio.available === false) { lbl = T('音频不可用'); col = pal.red; }
+    else if (okVox) { lbl = T('保持开启中'); col = pal.mint; }
+    else { lbl = T('对讲机未开启'); col = pal.dim; }
+    bevelBox(pttR.x, pttR.y, pttR.w, pttR.h, 15, argb(pal.bg, 0.55), argb(col, mode === 'off' ? 0.45 : 0.8), 1.5);
+    const pul = okVox ? 0.55 + 0.45 * fxWave(t, 900, 0) : 0.6;
+    circle(pttR.x + 26, pttR.y + pttR.h / 2, 5.5, argb(col, pul));
+    if (okVox && radio.transmitting) {
+      for (let i = 0; i < 5; i++) {
+        const bh = 6 + 16 * Math.abs(Math.sin((t / 240) + i * 0.8));
+        rr(pttR.x + pttR.w - 66 + i * 10, pttR.y + pttR.h / 2 + 12 - bh, 6, bh, 2, argb(pal.mint, 0.9));
+      }
+    }
+    fitTxt(lbl, pttR.x + 38, pttR.y + pttR.h / 2, mb ? 23 : 19, 12, argb(lighten(col, 0.25), 0.96), 'left', true, false, pttR.w - 84);
+  }
+  ctx.restore();
+  // 提示气泡：浮动在底栏正上方居中（不再占用左侧文字区）
+  const pt = st.toast;
+  if (pt && pt.text && now - (pt.at || 0) < 4200) {
+    const tc = squadToastColor(pt.type, pal);
+    const fsT = mb ? 22 : 18;
+    const tw2 = Math.min(bar.w - 80, Math.max(160, measureT(String(pt.text), fsT, true, false) + 76));
+    const th2 = mb ? 52 : 44;
+    const tx2 = bar.x + (bar.w - tw2) / 2, ty2 = bar.y - 10 - th2;
+    const k2 = clamp01((now - pt.at) / 160);
+    ctx.save(); ctx.globalAlpha *= k2;
+    bevelBox(tx2, ty2, tw2, th2, th2 / 2, argb(mixColor(pal.panel, pal.bg, 0.25), 0.97), argb(tc, 0.9), 1.8);
+    circle(tx2 + 26, ty2 + th2 / 2, mb ? 6.5 : 5.5, argb(tc, 0.95));
+    fitTxt(String(pt.text), tx2 + 42, ty2 + th2 / 2, fsT, 11, argb(lighten(tc, 0.30), 0.98), 'left', true, false, tw2 - 58);
+    ctx.restore();
+  }
+  drawSquadDevMenu(st, pal, bar, W, DH, now, t);
+}
+// v4：音量区 = 图案标志（上方带可点击倒三角 ▼）+ 设备名小字 + 数值 + 滑条，自成一个整齐的单行块
+function drawSquadVolBlock(st, r, kind, label, value, pal, devName, devId) {
+  const mb = MOBILE_UI, mic = kind === 'mic';
+  const col = mic ? pal.mint : pal.lime;
+  const open = st.devMenu === kind;
+  const iw = mb ? 50 : 44;
+  const iconR = { x: r.x, y: r.y, w: iw, h: r.h };
+  bevelBox(iconR.x, iconR.y, iconR.w, iconR.h, 11, argb(open ? mixColor(pal.panel2, col, 0.24) : pal.bg, 0.55), argb(col, open ? 0.95 : 0.55), open ? 1.8 : 1.2);
+  const icx = iconR.x + iconR.w / 2;
+  // 倒三角（位于图案标志正上方）
+  const triY = iconR.y + (mb ? 12 : 9), triS = mb ? 8 : 6.5;
+  ctx.fillStyle = argb(open ? lighten(col, 0.3) : col, 0.96);
+  ctx.beginPath(); ctx.moveTo(icx - triS, triY); ctx.lineTo(icx + triS, triY); ctx.lineTo(icx, triY + triS * 1.15); ctx.closePath(); ctx.fill();
+  const icy = iconR.y + r.h * 0.60;
+  if (mic) {
+    rr(icx - 4.5, icy - 13, 9, 16, 4.5, argb(col, 0.95));
+    line(icx, icy + 3, icx, icy + 9, argb(col, 0.92), 2.2);
+    line(icx - 7, icy + 9, icx + 7, icy + 9, argb(col, 0.92), 2.2);
+  } else {
+    ctx.fillStyle = argb(col, 0.95); ctx.beginPath();
+    ctx.moveTo(icx - 12, icy - 4.5); ctx.lineTo(icx - 4.5, icy - 4.5); ctx.lineTo(icx + 4.5, icy - 12);
+    ctx.lineTo(icx + 4.5, icy + 11); ctx.lineTo(icx - 4.5, icy + 3.5); ctx.lineTo(icx - 12, icy + 3.5); ctx.closePath(); ctx.fill();
+  }
+  addHit('sq:dev:' + kind, { x: iconR.x - 3, y: iconR.y - 3, w: iconR.w + 6, h: iconR.h + 6 });
+  // 右侧文字 + 滑条
+  const tx = iconR.x + iconR.w + (mb ? 10 : 8), tw = Math.max(60, r.x + r.w - tx);
+  const topY = r.y + (mb ? 18 : 14);
+  fitTxt(label, tx, topY, mb ? 17 : 13.5, 9.5, argb(pal.cream, 0.9), 'left', true, false, tw * 0.52);
+  txt(Math.round(value) + '%', r.x + r.w, topY, mb ? 18 : 14, argb(lighten(col, 0.22), 0.97), 'right', true, false);
+  fitTxt(devName || T('自动（系统默认）'), tx, topY + (mb ? 19 : 15), mb ? 12.5 : 10, 7.5, argb(pal.dim, 0.9), 'left', false, false, tw);
+  const th = mb ? 15 : 11, ty = r.y + r.h - (mb ? 21 : 16);
+  st.sliderRects['sq:slider:' + kind] = { x: tx, y: ty, w: tw - 4, h: th };
+  const f = clamp01(value / 200);
+  rr(tx, ty, tw - 4, th, th / 2, argb(pal.bg, 0.88), argb(pal.line2, 0.5), 1.1);
+  if (f > 0.01) rr(tx + 1.5, ty + 1.5, Math.max(th - 3, (tw - 7) * f), th - 3, (th - 3) / 2, argb(col, 0.92));
+  circle(tx + 4 + (tw - 12) * f, ty + th / 2, mb ? 9 : 7.5, argb(lighten(col, 0.3), 0.98), argb(pal.cream, 0.92), 1.5);
+  addHit('sq:slider:' + kind, { x: tx - 8, y: r.y - 4, w: tw + 12, h: r.h + 8 });
+}
+// v4：设备选择菜单（由音量图标上方倒三角拉出；列出桥接电脑自动识别到的麦克风 / 扬声器）
+function drawSquadDevMenu(st, pal, bar, W, DH, now, t) {
+  if (!st.devMenu) return;
+  const mb = MOBILE_UI, kind = st.devMenu, mic = kind === 'mic', col = mic ? pal.mint : pal.lime;
+  addHit('sq:devclose', { x: 0, y: 0, w: W, h: DH });
+  const dv = st.dev || {};
+  const all = Array.isArray(dv.devices) ? dv.devices : [];
+  const list = all.filter(d => d && d.kind === (mic ? 'in' : 'out'));
+  const curId = mic ? (st.radio.micDevice || '') : (st.radio.speakerDevice || '');
+  const items = [{ id: '', name: T('自动（系统默认）'), sub: mic ? (st.radio.micDeviceName || '') : (st.radio.speakerDeviceName || '') }]
+    .concat(list.map(d => ({ id: String(d.id), name: String(d.name || ('设备 ' + d.id)), sub: d.default ? T('系统默认') : String(d.hostapi || '') })));
+  const anchor = (st.volRects && st.volRects[kind]) || { x: bar.x + bar.w * 0.5, w: 0 };
+  const mw = mb ? 480 : 410, ih = mb ? 54 : 44, hh = mb ? 52 : 44;
+  const maxItems = Math.min(items.length, 8);
+  const ph = hh + Math.max(1, maxItems) * ih + 10;
+  const px = clamp(anchor.x + anchor.w / 2 - mw / 2, 14, Math.max(14, W - mw - 14));
+  const py = Math.max(88, bar.y - 10 - ph);
+  const a0 = clamp01((now - (st.devAt || 0)) / 140);
+  ctx.save(); ctx.globalAlpha *= a0;
+  bevelBox(px, py, mw, ph, 16, argb(pal.panel, 0.985), argb(col, 0.85), 1.8);
+  fitTxt(mic ? T('选择麦克风设备') : T('选择扬声器设备'), px + 18, py + (mb ? 33 : 28), mb ? 20 : 16, 11, argb(lighten(col, 0.22), 0.98), 'left', true, false, mw - 126);
+  const rf = { x: px + mw - 104, y: py + 7, w: 90, h: hh - 16 };
+  bevelBox(rf.x, rf.y, rf.w, rf.h, 9, argb(pal.bg, 0.5), argb(pal.line2, 0.7), 1.2);
+  fitTxt(T('刷新列表'), rf.x + rf.w / 2, rf.y + rf.h / 2, mb ? 14.5 : 11.5, 8, argb(pal.cream, 0.92), 'center', true, false, rf.w - 10);
+  addHit('sq:devrefresh', rf);
+  if (!list.length) {
+    const wait = !dv.at || now - dv.at < 900;
+    fitTxt(wait ? T('正在识别音频设备…') : (dv.message ? String(dv.message) : T('未检测到音频设备')), px + 18, py + hh + ih / 2, mb ? 17 : 13.5, 10, argb(pal.dim, 0.95), 'left', false, false, mw - 36);
+  }
+  for (let i = 0; i < maxItems; i++) {
+    const it = items[i], iy = py + hh + i * ih;
+    const on = String(it.id) === String(curId);
+    const key = 'sq:devpick:' + kind + ':' + it.id;
+    const ir = { x: px + 8, y: iy + 2, w: mw - 16, h: ih - 4 };
+    if (on) bevelBox(ir.x, ir.y, ir.w, ir.h, 10, argb(mixColor(pal.panel2, col, 0.26), 0.95), argb(col, 0.9), 1.6);
+    else if (S.pressed === key) bevelBox(ir.x, ir.y, ir.w, ir.h, 10, argb(pal.panel2, 0.8), argb(pal.line2, 0.65), 1.2);
+    circle(ir.x + 16, iy + ih / 2, mb ? 5 : 4.2, argb(on ? col : pal.line2, on ? 0.98 : 0.9));
+    fitTxt(it.name, ir.x + 30, iy + ih / 2, mb ? 18 : 14, 9.5, argb(on ? lighten(pal.cream, 0.08) : pal.cream, 0.96), 'left', true, false, ir.w - (on ? 56 : 42));
+    if (on) {
+      const ck = ir.x + ir.w - 20, cky = iy + ih / 2;
+      line(ck - 8, cky, ck - 2, cky + 6, argb(col, 0.98), 2.6); line(ck - 2, cky + 6, ck + 9, cky - 7, argb(col, 0.98), 2.6);
+    }
+    addHit(key, ir);
+  }
+  if (items.length > maxItems) fitTxt(T('仅显示前 8 个设备'), px + mw - 16, py + ph - 9, mb ? 12 : 9.5, 7, argb(pal.dim, 0.85), 'right', false, false, mw - 36);
+  ctx.restore();
+}
+function drawSquadWeb(t) {
+  const pal = P(), W = S.W, DH = S.DH, M = 16;
+  const st = squadState();
+  st.at = st.at || Date.now();
+  const a = clamp01((t - st.at) / 240);
+  ctx.save(); ctx.globalAlpha *= a;
+  ctx.fillStyle = argb(pal.bg, 1); ctx.fillRect(0, 0, W, DH);
+  for (let i = 0; i < 5; i++) { const x = -W * 0.1 + W * 1.25 * fxSmooth(clamp01((t - st.at) / 520)) + i * 90; line(x, 0, x - 120, DH, argb(pal.line2, 0.10), 1); }
+  brackets(M - 2, M - 2, W - 2 * M + 4, DH - 2 * M + 4, 22, argb(pal.mint, 0.58), 1.6);
+  // header (same geometry as the settings page)
+  txt(T('小队'), M + 10, 58, 32, argb(pal.cream, 0.97), 'left', true, false);
+  const titleW = measureT(T('小队'), 32, true, false);
+  txt('SQUAD  ·  STARBOX ' + VERSION, M + 10 + titleW + 16, 56, 12.5, argb(pal.dim, 0.9), 'left', false, true);
+  txt('StarBox', W / 2, 47, 34, argb(lighten(pal.cream, 0.12), 0.98), 'center', true, false);
+  line(W / 2 - 46, 66, W / 2 + 46, 66, argb(pal.mint, 0.72), 2);
+  line(M + 10, 80, W - M - 10, 80, argb(pal.line2, 0.45), 1.2);
+  // v4：右上角「返回」按键稍微放大（176×48 → 204×60，字号 21 → 25）
+  const EX_W = 204, EX_H = 60, EX_Y = 47 - EX_H / 2, EX_X = W - M - 86 - EX_W;
+  const back = { x: EX_X, y: EX_Y, w: EX_W, h: EX_H };
+  const bp = S.pressed === '__squadback';
+  bevelBox(back.x, back.y, back.w, back.h, 16, argb(mixColor(pal.panel2, pal.mint, bp ? 0.34 : 0.14), 0.96), argb(pal.mint, 0.92), bp ? 2.6 : 1.9);
+  ctx.strokeStyle = argb(pal.cream, 0.95); ctx.lineWidth = 2.8; ctx.beginPath(); ctx.moveTo(back.x + 52, back.y + 19); ctx.lineTo(back.x + 36, back.y + 30); ctx.lineTo(back.x + 52, back.y + 41); ctx.stroke();
+  txt(T('返回'), back.x + 68, back.y + 39, 25, argb(pal.cream, 0.97), 'left', true, false);
+  addHit('__squadback', back);
+  if (st.room && Array.isArray(st.room.members)) drawSquadRoomWeb(t, st, pal, W, DH);
+  else drawSquadFormWeb(t, st, pal, W, DH);
+  ctx.restore();
+  squadSyncInputs(true, st.rects, pal);
+}
+function squadOpen() {
+  const st = squadState();
+  S.overlays.squad = true; st.at = Date.now(); st.inited = true;
+  st.formScroll = 0; st.formScrollTarget = 0; st.formLast = Date.now();
+  st.devMenu = '';
+  if (S.vb) S.vb.active = false;
+  S.overlays.settings = S.overlays.theme = S.overlays.lang = S.overlays.cust = false;
+  squadRefresh();
+  if (S.token && !S.preview) { setTimeout(() => squadDevicesLoad(false), 400); }
+  setTimeout(() => { try { squadSyncInputs(true, squadState().rects, P()); } catch (_) {} }, 30);
+}
+// 17.0.6Beta v5：不再监听窗口焦点去自动读剪贴板（由玩家自己粘贴邀请码并点「加入小队」）
+
 function draw(now) {
   S.lastNow = now;
   if (ctx.reset) { try { ctx.reset(); } catch (_) {} }
@@ -5518,7 +7122,11 @@ function drawScene(now) {
   const waitTailWeb = (ss, liveWord) => {
     drawTopBand(ss, now);
     if (ringAllowed()) addHit('__ringcenter', { x: 0, y: 0, w: 0, h: 0 }, { circle: { cx: (S.ringC || {}).cx || L.cx, cy: (S.ringC || {}).cy || L.cy, r: ((S.ringC || {}).r || L.ringR) - 2 } });
-    if (S.overlays.settings || S.overlays.theme || S.overlays.lang || S.overlays.cust) {
+    if (S.overlays.squad) {
+      if (S.ringOpen) closeRing(false);
+      S.hits = [];
+      drawSquadWeb(now);
+    } else if (S.overlays.settings || S.overlays.theme || S.overlays.lang || S.overlays.cust) {
       if (S.ringOpen) closeRing(false);
       // 叠层打开时只保留叠层自己的命中区，避免底层等待页的不可见命中区造成错误的悬停高亮
       S.hits = [];
@@ -5526,7 +7134,12 @@ function drawScene(now) {
       else if (S.overlays.theme) drawThemePanel(now);
       else if (S.overlays.lang) drawLangPanel(now);
       else { const so = ss || S._demo || (S._demo = demoSnapshot()); drawCustPanel(now); drawCustSlotLayer(so, now); }
-    } else if (ringAllowed() && (S.ringOpen || (S.ringCloseAt && now - S.ringCloseAt < RING_CLOSE_MS))) drawRingMenu(ss, now);
+    } else {
+      squadSyncInputs(false);
+      if (ringAllowed() && (S.ringOpen || (S.ringCloseAt && now - S.ringCloseAt < RING_CLOSE_MS))) drawRingMenu(ss, now);
+      // 17.0.6Beta v5：点击小光点后的成员 ID 标签画在最上层
+      drawOrbitDotLabelWeb();
+    }
     drawIntro(now);
     drawStarFailWeb(now);
   };
@@ -5643,13 +7256,17 @@ function drawScene(now) {
   if (S.alert.alpha > 0.005) drawAlertLayer(alertColor(S.alert.lvl), S.alert.alpha, S.alert.lvl, now, false);
   if (ringAllowed() && (S.ringOpen || (S.ringCloseAt && now - S.ringCloseAt < RING_CLOSE_MS))) drawRingMenu(s, now);
   else if (!ringAllowed() && S.ringOpen) closeRing(false);
+  // 17.0.6Beta adjust: long-press the centre ring → big voice-recognition bubble under the ring (main scene only)
+  if (!S.overlays.squad && !S.overlays.settings && !S.overlays.theme && !S.overlays.lang && !S.overlays.cust) { drawOrbitDotLabelWeb(); drawVoiceBubble(now); }
   // overlays
   if (S.overlays.notifSettings) S.overlays.notifSettings = false;
-  else if (S.overlays.settings) { S.hits = []; drawSettingsWeb(now); }
-  else if (S.overlays.theme) { S.hits = []; drawThemePanel(now); }
-  else if (S.overlays.lang) { S.hits = []; drawLangPanel(now); }
-  else if (S.overlays.cust) { S.hits = []; drawCustPanel(now); drawCustSlotLayer(s, now); }
-  else if (S.emoteDrag && S.emoteDrag.moved) { drawEmoteDragGhost(now); }
+  if (S.overlays.squad) { S.hits = []; drawSquadWeb(now); }
+  else if (S.overlays.settings) { S.hits = []; squadSyncInputs(false); drawSettingsWeb(now); }
+  else if (S.overlays.theme) { S.hits = []; squadSyncInputs(false); drawThemePanel(now); }
+  else if (S.overlays.lang) { S.hits = []; squadSyncInputs(false); drawLangPanel(now); }
+  else if (S.overlays.cust) { S.hits = []; squadSyncInputs(false); drawCustPanel(now); drawCustSlotLayer(s, now); }
+  else if (S.emoteDrag && S.emoteDrag.moved) { squadSyncInputs(false); drawEmoteDragGhost(now); }
+  else squadSyncInputs(false);
   drawIntro(now);
   if (S.connected && !S.preview) drawBoardingWeb(now);
   // essential notices / failures stay above every other layer
@@ -6237,6 +7854,12 @@ function fireClick(key, hit) {
   if (S.fb.sound > 0 && !key.startsWith('__setsnd:') && !key.startsWith('__sound_src:') && key !== '__setcustom' && key !== '__setexit') playKeyTone(S.fb.sound);
   if (key === '__ringcenter') { toggleRing(); return; }
   if (key.indexOf('__ring:') === 0) { fireRing(key); return; }
+  // 17.0.6Beta: squad overlay owns every tap while open
+  if (S.overlays.squad) {
+    if (key !== '__squadopen') squadClick(key);
+    return;
+  }
+  if (key === '__squadopen') { haptic(14); squadOpen(); return; }
   if (S.ringOpen) closeRing(true);
   if (S.overlays.cust) {
     if (key === '__custclose') { closeCustomizer(); return; }
@@ -6357,6 +7980,27 @@ function onPointerDown(ev) {
   const p = vxy(ev), hit = hitAt(p.x, p.y);
   S.down = { x: p.x, y: p.y, ox: p.x, oy: p.y, hit, moved: false, scroll: null, at: Date.now() };
   S.lpFired = false; S.holdFired = false;
+  // 17.0.6Beta v5：点击中心圈小光点 → 在其旁边显示对应成员 ID 3 秒
+  if (!S.overlays.squad && !S.overlays.settings && !S.overlays.cust && !S.ringOpen && !(S.vb && S.vb.active)) {
+    const did = orbitDotAt(p.x, p.y);
+    if (did) { S.down.dotId = did; S.pressed = null; S.hold = null; return; }
+  }
+  // 17.0.6Beta adjust: squad overlay gestures — hold-to-talk radio, volume sliders, list drag-to-scroll
+  if (S.overlays.squad) {
+    const st = squadState();
+    if (hit && hit.key === 'sq:radio:pttv') {
+      st.pttVoxDown = true; S.pressed = null; S.hold = null; S.down.pttVox = true; haptic(14);
+      squadRadioPost(st, { ptt: true });
+      return;
+    }
+    if (hit && String(hit.key).indexOf('sq:slider:') === 0) {
+      S.sqSliderDrag = hit.key; S.pressed = null; S.hold = null;
+      squadSliderSet(st, hit.key, p.x);
+      return;
+    }
+    if (st.room) S.down.sqScroll = { y: p.y, start: st.scrollTarget || 0 };
+    else if (MOBILE_UI && st.formScrollMax > 0) S.down.sqScroll = { y: p.y, start: st.formScrollTarget || 0, form: true };
+  }
   // scroll gesture inside customiser area
   if (S.overlays.cust && (!hit || !hit.key.startsWith('cust:'))) {
     S.down.scroll = { y: p.y, start: S.custScroll || 0, inPanel: p.x >= L.cust.x && p.x <= L.cust.x + L.cust.w && p.y >= L.cust.y && p.y <= L.cust.y + L.cust.h };
@@ -6377,6 +8021,13 @@ function onPointerDown(ev) {
   S.pressed = hit ? hit.key : null; S.pressedAt = Date.now(); S.hold = hit;
   if (hit) S.fx.press[hit.key] = S.pressedAt;
   clearTimeout(S.lpTimer);
+  // 17.0.6Beta adjust: long-press the centre ring → voice bubble (short tap still opens the voice ring)
+  if (hit && hit.key === '__ringcenter') {
+    S.down.vb = true;
+    S.vbTimer = setTimeout(() => {
+      if (S.down && S.down.vb && !S.down.moved) { S.vbTimer = 0; vbBegin(); }
+    }, 460);
+  }
   // 表情按钮：按下即可直接拖拽（无需长按）；不拖动时松开仍是普通点击
   if (hit && hit.long === 'emote') {
     const rid = String(hit.key).replace(/^emote:/, '');
@@ -6395,6 +8046,24 @@ function onPointerMove(ev) {
   ev.preventDefault();
   const p = vxy(ev);
   S.down.x = p.x; S.down.y = p.y;
+  if (S.sqSliderDrag) { squadSliderSet(squadState(), S.sqSliderDrag, p.x); return; }
+  if (S.down.vb) {
+    if (!(S.vb && S.vb.active) && Math.hypot(p.x - S.down.ox, p.y - S.down.oy) > 14) {
+      if (S.vbTimer) { clearTimeout(S.vbTimer); S.vbTimer = 0; }
+      S.down.moved = true; clearTimeout(S.lpTimer);
+    }
+    return;
+  }
+  if (S.down.sqScroll) {
+    const dy = S.down.sqScroll.y - p.y;
+    if (!S.down.moved && Math.abs(dy) > 9) { S.down.moved = true; clearTimeout(S.lpTimer); S.pressed = null; haptic(6); }
+    if (S.down.moved) {
+      const st = squadState();
+      if (S.down.sqScroll.form) st.formScrollTarget = clamp(S.down.sqScroll.start + dy, 0, st.formScrollMax || 0);
+      else st.scrollTarget = clamp(S.down.sqScroll.start + dy, 0, st.scrollMax || 0);
+    }
+    return;
+  }
   if (S.sliderDrag) { updateWebSlider(S.sliderDrag, p.x); return; }
   if (S.themeDrag) {
     const td = S.themeDrag;
@@ -6456,6 +8125,30 @@ function onPointerUp(ev) {
   ev.preventDefault();
   clearTimeout(S.lpTimer);
   const d = S.down; S.down = null;
+  if (d && d.dotId) {
+    // v5：光点点按 → 显示成员 ID 3 秒
+    if (!d.moved) {
+      const orb = S.squad && S.squad.orbit;
+      if (orb) { orb.label = { id: d.dotId, until: Date.now() + ORBIT_LABEL_MS }; haptic(10); }
+    }
+    return;
+  }
+  // 17.0.6Beta adjust: voice bubble release / radio hold / squad slider / squad list scroll
+  if (d && d.vb) {
+    if (S.vbTimer) { clearTimeout(S.vbTimer); S.vbTimer = 0; }
+    const v = S.vb;
+    if (v && v.active && v.state === 'listening') { vbEnd(); return; }
+    if (v && v.active) return;          // long press already fired: never also toggle the ring
+    if (S.lpFired) return;
+    // short tap → fall through, normal click toggles the ring
+  }
+  if (d && d.pttVox) { const st = squadState(); st.pttVoxDown = false; squadRadioPost(st, { ptt: false }); return; }
+  if (S.sqSliderDrag) {
+    const sk = S.sqSliderDrag; S.sqSliderDrag = null; const st = squadState();
+    if (sk === 'sq:slider:mic') squadRadioPost(st, { micVolume: st.radio.micVolume }); else squadRadioPost(st, { speakerVolume: st.radio.speakerVolume });
+    return;
+  }
+  if (d && d.sqScroll && d.moved) { S.pressed = null; return; }
   if (S.holdPress) { const hp0 = S.holdPress; S.holdPress = null; if (hp0.id) clearTimeout(S.lpTimer); return; }
   if (S.themeDrag) {
     const td = S.themeDrag; S.themeDrag = null; S.pressed = null;
@@ -6486,7 +8179,14 @@ function onPointerUp(ev) {
     else if (key === 'emote_drop_center') fireClick(key, hit);
   }
 }
-function onPointerCancel() { clearTimeout(S.lpTimer); S.themeDrag = null; S.down = null; S.pressed = null; S.custDrag = null; S.emoteDrag = null; S.sliderDrag = null; S.holdPress = null; }
+function onPointerCancel() {
+  clearTimeout(S.lpTimer);
+  if (S.vbTimer) { clearTimeout(S.vbTimer); S.vbTimer = 0; }
+  if (S.vb && S.vb.active && S.vb.state === 'listening') vbEnd();
+  if (S.sqSliderDrag) S.sqSliderDrag = null;
+  if (S.squad && S.squad.pttVoxDown) { S.squad.pttVoxDown = false; squadRadioPost(S.squad, { ptt: false }); }
+  S.themeDrag = null; S.down = null; S.pressed = null; S.custDrag = null; S.emoteDrag = null; S.sliderDrag = null; S.holdPress = null;
+}
 
 // ------------------------------------------------------------------ AI 大脑 modal (VerseCopilot optional)
 function openAiModal() {
@@ -6789,6 +8489,16 @@ S.fb.volume = clamp(Math.round(S.fb.volume === undefined ? 80 : S.fb.volume), 0,
   canvas.addEventListener('pointerdown', onPointerDown, { passive: false });
   canvas.addEventListener('pointermove', onPointerMove, { passive: false });
   canvas.addEventListener('pointerup', onPointerUp, { passive: false });
+  // 17.0.6Beta adjust: never leave the radio transmitting / voice recognition listening when the pointer leaves the canvas
+  canvas.addEventListener('pointerleave', () => {
+    try {
+      if (S.down && S.down.vb) {
+        if (S.vbTimer) { clearTimeout(S.vbTimer); S.vbTimer = 0; }
+        if (S.vb && S.vb.active && S.vb.state === 'listening') vbEnd();
+      }
+      if (S.squad && S.squad.pttVoxDown) { S.squad.pttVoxDown = false; squadRadioPost(S.squad, { ptt: false }); }
+    } catch (_) {}
+  });
   canvas.addEventListener('pointercancel', onPointerCancel, { passive: false });
   // 17.0.4-r2 exe 桌面鼠标悬停：记录指针位置，统一绘制“待点击”边框高亮
   canvas.addEventListener('pointermove', ev => {
@@ -6798,6 +8508,20 @@ S.fb.volume = clamp(Math.round(S.fb.volume === undefined ? 80 : S.fb.volume), 0,
   canvas.addEventListener('pointerleave', () => { if (S.mouse) S.mouse.inside = false; });
   canvas.addEventListener('contextmenu', e => e.preventDefault());
   canvas.addEventListener('wheel', (e) => {
+    // 17.0.6Beta adjust: squad member list scrolls with the mouse wheel on desktop
+    if (S.overlays.squad) {
+      const st = squadState();
+      const dy = (e.deltaMode === 1 ? e.deltaY * 32 : (e.deltaMode === 2 ? e.deltaY * 600 : e.deltaY));
+      if (st.room) {
+        e.preventDefault();
+        st.scrollTarget = clamp((st.scrollTarget || 0) + dy / Math.max(0.35, S.scale || 1), 0, st.scrollMax || 0);
+        st.scroll = st.scrollTarget;
+      } else if (MOBILE_UI && st.formScrollMax > 0) {
+        e.preventDefault();
+        st.formScrollTarget = clamp((st.formScrollTarget || 0) + dy / Math.max(0.35, S.scale || 1), 0, st.formScrollMax || 0);
+      }
+      return;
+    }
     if (S.overlays.settings) {
       // 设置页：鼠标滚轮上下滚动（关于星盒长页面），所有栏目都响应
       if (S.setTab !== 3) return;
@@ -6813,7 +8537,7 @@ S.fb.volume = clamp(Math.round(S.fb.volume === undefined ? 80 : S.fb.volume), 0,
   }, { passive: false });
   // DOM modals
   $('linkCancel').onclick = closeLinkModal;
-  $('linkModal').onclick = e => { if (e.target === $('linkModal')) closeLinkModal(); };
+  // 17.0.6Beta adjust: 点击外侧模糊区域不再关闭游戏连接菜单 —— 仅「关闭」按钮或连接成功后自动关闭
   $('linkOk').onclick = async () => {
     const host = normalizeLinkHost($('inHost').value);
     const token = $('inToken').value.trim();
@@ -6896,7 +8620,31 @@ S.fb.volume = clamp(Math.round(S.fb.volume === undefined ? 80 : S.fb.volume), 0,
   });
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape' && !$('linkModal').hidden) { e.preventDefault(); closeLinkModal(); }
+    else if (e.key === 'Escape' && S.overlays.squad && !(document.activeElement && String(document.activeElement.id || '').indexOf('sq_') === 0)) {
+      e.preventDefault(); S.overlays.squad = false; squadHideInputs();
+    }
   });
+  // 17.0.6Beta: squad input overlay — real <input> elements positioned over the canvas fields
+  ['room', 'host', 'code', 'invite'].forEach(f => {
+    const el = $('sq_' + f); if (!el) return;
+    el.addEventListener('input', () => {
+      let v = el.value;
+      if (f === 'code') { v = v.replace(/\D/g, '').slice(0, 6); if (el.value !== v) el.value = v; }
+      else if (f === 'invite') { v = v.replace(/\s+/g, ''); if (el.value !== v) el.value = v; }
+      else if (f === 'host') { v = v.replace(/\s+/g, ''); if (el.value !== v) el.value = v; }
+      if (f === 'invite' && v) { v = v.slice(0, 2048); }
+      const st = squadState(); st.form[f] = v; if (st.errorMsg) st.errorMsg = ''; saveSquadForm();
+    });
+    el.addEventListener('focus', () => { S.squadFocus = f; try { if (el.setSelectionRange) { const n = el.value.length; el.setSelectionRange(n, n); } } catch (_) {} });
+    el.addEventListener('blur', () => { if (S.squadFocus === f) S.squadFocus = ''; });
+    el.addEventListener('keydown', ev => {
+      if (ev.key === 'Enter') { ev.preventDefault(); try { el.blur(); } catch (_) {} if (f === 'room') squadCreate(); else squadJoin(); }
+      else if (ev.key === 'Escape') { ev.preventDefault(); try { el.blur(); } catch (_) {} S.overlays.squad = false; squadHideInputs(); }
+      else if (ev.key === 'Tab') { ev.preventDefault(); const order = ['room', 'host', 'code', 'invite']; const cur = order.indexOf(f); const nx = $('sq_' + order[(cur + 1) % order.length]); try { if (nx && nx.style.display !== 'none') nx.focus({ preventScroll: true }); } catch (_) {} }
+    });
+  });
+  window.addEventListener('blur', () => { try { if (S.squad && S.squad.pttVoxDown) { S.squad.pttVoxDown = false; squadRadioPost(S.squad, { ptt: false }); } if (S.vb && S.vb.active && S.vb.state === 'listening') vbEnd(); } catch (_) {} });
+  document.addEventListener('visibilitychange', () => { try { if (document.hidden && S.squad && S.squad.pttVoxDown) { S.squad.pttVoxDown = false; squadRadioPost(S.squad, { ptt: false }); } } catch (_) {} });
   // AI 大脑（VerseCopilot）弹层
   $('aiCancel').onclick = closeAiModal;
   $('aiModal').onclick = e => { if (e.target === $('aiModal')) closeAiModal(); };
@@ -6990,6 +8738,6 @@ if ('serviceWorker' in navigator && !/[?&]nosw=1/.test(location.search) && (loca
 }
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
 // 调试/自动化预览钩子（仅在 ?debug=1 时暴露，不影响正常使用）
-if (/[?&]debug=1/.test(location.search)) window.__SBVM = { parseSnapshot, S, L, computeLayout, enterPreview, togglePreviewMode, trackStarBarWeb, demoSnapshot, powerOn, bottomShowsStartWeb, applySeatIdentityWeb, leavingWaitWeb, tickLeavingWeb, seatLabelIdentityWeb, classToModelNameWeb, boardingIdentityWeb, refreshBoardWeb, isGroundVehicleWeb, isAvail, boardInfoReadyWeb, normalizeGroundSnapWeb, prepareGroundSnapWeb, groundSimWebAction, resolveGroundActionWeb, btnInfo, heartStoppedWeb, tickBoardClock, cancelBoardWeb, playerPages, playerPageIds, drawGiantMarqueeWeb, drawSpectrumWeb, handlePayloadData, boardWaitingWeb, draw, drawWaitingWeb, drawActionButton, backdropStatic, chevronsFlowWeb, normalizeVehicleClassWeb, normalizeVehicleNameWeb, oneKeyStartWeb, cancelShipStartWeb, beginShipStartWeb, pickPowerStartActionWeb, startBoardWeb, drawBoardingWeb, trackPilotPowerMemoryWeb, seatPowerHeldWeb, pilotShipKeyWeb, shipPowerSigWeb, openLinkModal, closeLinkModal, fitLinkPanelScale, saveLink, restoreLink, applyLinkTheme, setPlayerThemeWeb, applyCurrentTheme, initDesktopChrome };
+if (/[?&]debug=1/.test(location.search)) window.__SBVM = { parseSnapshot, S, L, computeLayout, enterPreview, togglePreviewMode, trackStarBarWeb, demoSnapshot, powerOn, bottomShowsStartWeb, applySeatIdentityWeb, leavingWaitWeb, tickLeavingWeb, seatLabelIdentityWeb, classToModelNameWeb, boardingIdentityWeb, refreshBoardWeb, isGroundVehicleWeb, isAvail, boardInfoReadyWeb, normalizeGroundSnapWeb, prepareGroundSnapWeb, groundSimWebAction, resolveGroundActionWeb, btnInfo, heartStoppedWeb, tickBoardClock, cancelBoardWeb, playerPages, playerPageIds, drawGiantMarqueeWeb, drawSpectrumWeb, handlePayloadData, boardWaitingWeb, draw, drawWaitingWeb, drawActionButton, backdropStatic, chevronsFlowWeb, normalizeVehicleClassWeb, normalizeVehicleNameWeb, oneKeyStartWeb, cancelShipStartWeb, beginShipStartWeb, pickPowerStartActionWeb, startBoardWeb, drawBoardingWeb, trackPilotPowerMemoryWeb, seatPowerHeldWeb, pilotShipKeyWeb, shipPowerSigWeb, openLinkModal, closeLinkModal, fitLinkPanelScale, saveLink, restoreLink, applyLinkTheme, setPlayerThemeWeb, applyCurrentTheme, initDesktopChrome, squadState, squadOpen, squadApplyRoom, squadApplyState, squadOnEvent, squadClick };
 })();
 

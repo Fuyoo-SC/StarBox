@@ -19,6 +19,13 @@ public class TelemetryClient {
     public interface Listener {
         void onSnapshot(Snapshot s);
         void onDisconnected(String reason);
+        /** 17.0.6Beta: squad room snapshot pushed over the same SSE stream. */
+        default void onSquadRoom(SquadState.Room room) {}
+        /** 17.0.6Beta: squad event (member.downed / member.dead / member.shield_break / …). */
+        default void onSquadEvent(SquadState.Ev ev) {}
+    }
+    public interface ApiCb {
+        void done(boolean ok, JSONObject json, String err);
     }
     public interface ActionCb {
         void done(boolean ok, String msg);
@@ -113,6 +120,16 @@ public class TelemetryClient {
     private void handle(String event, String data) {
         try {
             JSONObject payload = new JSONObject(data);
+            if ("squad".equals(event)) {
+                final SquadState.Room room = SquadState.parseRoom(payload);
+                if (room != null && running) main.post(() -> listener.onSquadRoom(room));
+                return;
+            }
+            if ("squad_event".equals(event)) {
+                final SquadState.Ev ev = SquadState.parseEvent(payload);
+                if (ev != null && running) main.post(() -> listener.onSquadEvent(ev));
+                return;
+            }
             final Snapshot snap = Snapshot.parse(payload);
             if (running) main.post(() -> listener.onSnapshot(snap));
         } catch (Exception ignored) {}
@@ -244,6 +261,84 @@ public class TelemetryClient {
             final String fmsg = msg;
             main.post(() -> cb.done(fok, fmsg));
         }, "sc-mfd-session");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    // ------------------------------------------------------------------ 17.0.6Beta squad / voice JSON
+
+    /** Raw JSON GET against the local bridge (token header attached); callback runs on the main thread. */
+    public void apiGet(final String path, final int readTimeoutMs, final ApiCb cb) {
+        Thread t = new Thread(() -> {
+            boolean ok = false;
+            JSONObject j = null;
+            String err = "";
+            try {
+                j = getJson(path, readTimeoutMs);
+                ok = j != null;
+                if (!ok) err = "empty";
+            } catch (Exception e) {
+                err = e.getMessage() == null ? "err" : e.getMessage();
+            }
+            final boolean fok = ok;
+            final JSONObject fj = j;
+            final String fe = err;
+            if (cb != null) main.post(() -> cb.done(fok, fj, fe));
+        }, "sc-mfd-api-get");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /**
+     * Raw JSON POST against the local bridge. Unlike postJson() this also reads the error stream of a
+     * 4xx/5xx answer, because the squad API reports conflicts (room_full / bad_code / p2p_failed) as
+     * JSON bodies on error statuses. Callback runs on the main thread.
+     */
+    public void apiPost(final String path, final JSONObject body, final int readTimeoutMs, final ApiCb cb) {
+        Thread t = new Thread(() -> {
+            boolean ok = false;
+            JSONObject j = null;
+            String err = "";
+            HttpURLConnection c = null;
+            try {
+                URL u = new URL("http://" + host + path);
+                c = (HttpURLConnection) u.openConnection();
+                c.setConnectTimeout(4500);
+                c.setReadTimeout(readTimeoutMs);
+                c.setUseCaches(false);
+                c.setRequestMethod("POST");
+                c.setDoOutput(true);
+                c.setRequestProperty("Content-Type", "application/json");
+                if (!token.isEmpty()) c.setRequestProperty("X-MFD-Token", token);
+                OutputStream os = c.getOutputStream();
+                os.write((body == null ? new JSONObject() : body).toString().getBytes("UTF-8"));
+                os.flush();
+                os.close();
+                int code = c.getResponseCode();
+                java.io.InputStream is = code >= 400 ? c.getErrorStream() : c.getInputStream();
+                StringBuilder sb = new StringBuilder();
+                if (is != null) {
+                    BufferedReader r = new BufferedReader(new InputStreamReader(is, "UTF-8"));
+                    String l;
+                    while ((l = r.readLine()) != null) sb.append(l);
+                    r.close();
+                }
+                String raw = sb.toString().trim();
+                if (!raw.isEmpty()) {
+                    try { j = new JSONObject(raw); } catch (Exception ignored) {}
+                }
+                if (j != null) ok = true;
+                else err = "HTTP " + code;
+            } catch (Exception e) {
+                err = e.getMessage() == null ? "err" : e.getMessage();
+            } finally {
+                if (c != null) c.disconnect();
+            }
+            final boolean fok = ok;
+            final JSONObject fj = j;
+            final String fe = err;
+            if (cb != null) main.post(() -> cb.done(fok, fj, fe));
+        }, "sc-mfd-api-post");
         t.setDaemon(true);
         t.start();
     }

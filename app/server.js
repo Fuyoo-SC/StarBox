@@ -46,8 +46,22 @@ function sendKeySoundToBridge(msg) {
 const grpc = require('@grpc/grpc-js');
 const protoLoader = require('@grpc/proto-loader');
 const { VoiceManager } = require('./voice-manager');
+// 17.0.6Beta 小队远程信息共享：状态文件路径统一走 statePath()（支持 SB_STATE_DIR 多开）
+const squadState = require('./squad-state');
+const { createSquad } = require('./squad-room');
+function statePath(name) { return squadState.statePath(name); }
+squadState.ensureStateDir();
 
 const VERSION = '2.0.0V';
+// 17.0.6 修复：运行时指纹（版本号 + 内嵌包内容指纹）。桥接 exe 用它确认 8787 上监听的
+// 是不是自己刚解压出来的那一套运行时，旧版本/其它目录残留的桥接会被强制切换。
+const RUNTIME_STAMP = (() => {
+  try {
+    const env = String(process.env.STARBOX_RUNTIME_STAMP || '').trim();
+    if (env) return env;
+    return fs.readFileSync(path.join(__dirname, '..', 'runtime.version'), 'utf8').trim();
+  } catch (_) { return ''; }
+})();
 const DEMO = process.argv.includes('--demo') || process.env.MFD_DEMO === '1';
 const PORT = Number(process.env.PORT || (DEMO ? 8788 : 8787));
 const GAME_ENDPOINT = process.env.SC_TELEMETRY_HOST || '127.0.0.1:2942';
@@ -95,7 +109,7 @@ function authMeta() {
 // Pairing code — the only thing that lets a phone on the LAN read telemetry or
 // trigger game actions. Generated once, kept in app/.pairing, printed on start.
 // ---------------------------------------------------------------------------
-const PAIRING_FILE = path.join(__dirname, '.pairing');
+const PAIRING_FILE = statePath('.pairing');
 
 function loadOrCreatePairing() {
   try {
@@ -127,7 +141,7 @@ function tokenEquals(given, expected) {
 // sending its secret across the LAN; the pairing code itself is still accepted
 // for older builds and the web dashboard.
 // ---------------------------------------------------------------------------
-const DEVICE_TOKEN_FILE = path.join(__dirname, '.device-token');
+const DEVICE_TOKEN_FILE = statePath('.device-token');
 function loadOrCreateDeviceToken() {
   try {
     const v = fs.readFileSync(DEVICE_TOKEN_FILE, 'utf8').trim();
@@ -286,6 +300,53 @@ const voice = new VoiceManager({
   getLink: () => ({ endpoint: gameEndpoint(), passphrase: getPassphrase() }),
 });
 
+// 17.0.6Beta 小队：房主聚合 / 成员上报 / LAN HTTP + UDP P2P + 自建中继。
+// 本机 UI 只连本机桥接：状态经主 /events 的 `event: squad` / `event: squad_event` 下发（独立于 frame 节流）。
+const squad = createSquad({
+  version: VERSION,
+  log: (...a) => console.log(...a),
+  broadcastSquad: (snap) => broadcastSquad(snap),
+  broadcastSquadEvent: (ev) => broadcastSquadEvent(ev),
+  httpPort: PORT,
+  // v2 对讲机：语音 worker 的音频引擎钩子（无 worker 时自动降级为 available:false）
+  radioGet: () => (voice && typeof voice.radioSnapshot === 'function' ? voice.radioSnapshot() : { available: false, message: '语音引擎不可用' }),
+  radioSet: (cfg) => (voice && typeof voice.radioSet === 'function' ? voice.radioSet(cfg) : Promise.resolve({ ok: false })),
+  radioPlay: (pcm) => (voice && typeof voice.radioPlay === 'function' ? voice.radioPlay(pcm) : false),
+  // v4：音频设备枚举（麦克风 / 扬声器选择菜单）
+  radioDevices: (force) => (voice && typeof voice.radioDevices === 'function' ? voice.radioDevices(!!force) : Promise.resolve({ ok: false, devices: [], message: '语音引擎不可用' })),
+});
+if (voice && typeof voice.setRadioAudioHandler === 'function') {
+  voice.setRadioAudioHandler((pcm) => { try { squad.onLocalRadioAudio(pcm); } catch (_) {} });
+}
+
+/** 严格 JSON 读取：格式错误返回 400，超过上限返回 413（小队本地/远程 API 用）。 */
+function readStrictJson(req, res, limit, cb) {
+  const chunks = [];
+  let size = 0;
+  let done = false;
+  req.on('data', (c) => {
+    if (done) return;
+    size += c.length;
+    if (size > limit) {
+      done = true;
+      try { sendJson(res, { ok: false, error: 'payload_too_large', hint: '请求体过大' }, 413); } catch (_) {}
+      return;
+    }
+    chunks.push(c);
+  });
+  req.on('error', () => {});
+  req.on('end', () => {
+    if (done) return;
+    done = true;
+    const text = Buffer.concat(chunks).toString('utf8').trim();
+    if (!text) { cb({}); return; }
+    let j;
+    try { j = JSON.parse(text); } catch (_) { sendJson(res, { ok: false, error: 'bad_json', hint: 'JSON 格式错误' }, 400); return; }
+    if (!j || typeof j !== 'object' || Array.isArray(j)) { sendJson(res, { ok: false, error: 'bad_json', hint: 'JSON 必须是对象' }, 400); return; }
+    cb(j);
+  });
+}
+
 function readJsonBody(req, res, limit, cb) {
   let body = '';
   let done = false;
@@ -317,6 +378,7 @@ function voiceStateInfo() {
 function publicStatus() {
   return {
     version: VERSION,
+    runtimeStamp: RUNTIME_STAMP,
     demo: DEMO,
     connected: state.connected,
     status: state.status,
@@ -337,6 +399,7 @@ function publicStatus() {
 function discoveryStatus() {
   return {
     version: VERSION,
+    runtimeStamp: RUNTIME_STAMP,
     demo: DEMO,
     status: state.status,
     ...voiceStateInfo(),
@@ -380,6 +443,8 @@ function onFrame(frame) {
     if (dt > 0) state.hz = (state.frameTimes.length - 1) * 1000 / dt;
   }
   scheduleBroadcast();
+  // 17.0.6Beta 小队摘要采集（每帧 ingest，2Hz 节流在 squad 内部，不阻塞 20Hz 广播）
+  try { squad.onFrame(frame); } catch (_) {}
 }
 
 function scheduleBroadcast() {
@@ -403,6 +468,22 @@ function broadcastNow() {
   });
   for (const res of sseClients) {
     try { res.write('event: frame\ndata: ' + payload + '\n\n'); } catch (_) { /* handled by close */ }
+  }
+}
+
+// 小队事件通道：直接写主 /events SSE，不经过 frame 的 45ms 节流，不影响 20Hz 帧率。
+function broadcastSquad(snapshot) {
+  if (!snapshot || sseClients.size === 0) return;
+  const payload = JSON.stringify(snapshot);
+  for (const res of sseClients) {
+    try { res.write('event: squad\ndata: ' + payload + '\n\n'); } catch (_) {}
+  }
+}
+function broadcastSquadEvent(ev) {
+  if (!ev || sseClients.size === 0) return;
+  const payload = JSON.stringify(ev);
+  for (const res of sseClients) {
+    try { res.write('event: squad_event\ndata: ' + payload + '\n\n'); } catch (_) {}
   }
 }
 
@@ -736,7 +817,9 @@ const server = http.createServer((req, res) => {
   // /api/hello only answers an HMAC challenge, /api/pair trades the pairing code for the device token.
   // /api/update only proxies the public GitHub release feed (no telemetry, no secrets).
   const authed = authorized(req, u);
-  const publicApi = p === '/api/status' || p === '/api/hello' || p === '/api/pair' || p === '/api/update';
+  // 17.0.6Beta：远程小队端点只认小队码（在各 handler 内校验 + 每 IP 限流），不开放本机 /api/squad/state 等
+  const publicApi = p === '/api/status' || p === '/api/hello' || p === '/api/pair' || p === '/api/update'
+    || p.startsWith('/api/squad/remote/');
   if ((p === '/events' || p.startsWith('/api/')) && !publicApi && !authed) {
     sendJson(res, { ok: false, error: 'unauthorized', authRequired: true }, 401);
     return;
@@ -756,6 +839,11 @@ const server = http.createServer((req, res) => {
     res.write('event: status\ndata: ' + JSON.stringify({ now: Date.now(), status: publicStatus() }) + '\n\n');
     if (state.frame) {
       res.write('event: frame\ndata: ' + JSON.stringify({ now: Date.now(), status: publicStatus(), frame: state.frame }) + '\n\n');
+    }
+    // 17.0.6Beta：若本机桥接已在小队房间，连接建立时立即补发一次 squad 快照
+    {
+      const sq = squad.uiRoom();
+      if (sq) { try { res.write('event: squad\ndata: ' + JSON.stringify(sq) + '\n\n'); } catch (_) {} }
     }
     // 2 秒状态心跳：让网页/桌面端及时发现桥接已关闭，也避免被 WebView2 的静默 SSE 断线拖住
     const hb = setInterval(() => {
@@ -860,7 +948,7 @@ const server = http.createServer((req, res) => {
   if (p === '/api/voice/settings' && req.method === 'POST') {
     readJsonBody(req, res, 16384, (j) => {
       const payload = {};
-      for (const k of ['mute', 'volume', 'voice_id', 'voice_fx', 'voice_rate', 'sfx_enabled', 'preset', 'language', 'alert_frequency', 'cooldown_seconds', 'shield_critical_pct', 'hydrogen_fuel_low_pct', 'quantum_fuel_low_pct', 'thirst_low_pct', 'hunger_low_pct', 'countermeasure_low_count']) {
+      for (const k of ['mute', 'volume', 'voice_id', 'voice_fx', 'voice_rate', 'sfx_enabled', 'preset', 'language', 'alert_frequency', 'cooldown_seconds', 'shield_critical_pct', 'hydrogen_fuel_low_pct', 'quantum_fuel_low_pct', 'thirst_low_pct', 'hunger_low_pct', 'countermeasure_low_count', 'squad_alerts']) {
         if (Object.prototype.hasOwnProperty.call(j, k)) payload[k] = j[k];
       }
       if (payload.preset && Object.keys(payload).length === 1) {
@@ -914,6 +1002,148 @@ const server = http.createServer((req, res) => {
     readJsonBody(req, res, 4096, (j) => {
       voice.call('autoland', { action: String(j.action || 'start') }, 12000).then((r) => sendJson(res, r, 200));
     });
+    return;
+  }
+  // 17.0.6Beta 小队语音：按住说话（PTT，走本机电脑麦克风；不监听任何全局热键）与通用播报（走 SpeechQueue）
+  if (p === '/api/voice/ptt' && req.method === 'POST') {
+    readJsonBody(req, res, 4096, (j) => {
+      const action = String(j.action || '').trim().toLowerCase();
+      let run;
+      if (action === 'press') {
+        // v2：语音识别长按期间挂起对讲机采集（release 后恢复）
+        try { squad.setVoicePttBusy(true); } catch (_) {}
+        run = voice.pttPress();
+      } else if (action === 'release') {
+        try { squad.setVoicePttBusy(false); } catch (_) {}
+        run = voice.pttRelease();
+      } else run = Promise.resolve({ ok: false, status: 'unavailable', message: 'action 只能是 press 或 release' });
+      run.then((r) => {
+        // 按住失败（无麦克风等）时立即恢复对讲机，避免一直挂起
+        if (action === 'press' && !(r && r.status === 'listening')) { try { squad.setVoicePttBusy(false); } catch (_) {} }
+        sendJson(res, r, 200);
+      }).catch((e) => {
+        if (action === 'press') { try { squad.setVoicePttBusy(false); } catch (_) {} }
+        sendJson(res, { ok: false, status: 'unavailable', message: String((e && e.message) || e) }, 200);
+      });
+    });
+    return;
+  }
+  if (p === '/api/voice/speak' && req.method === 'POST') {
+    readJsonBody(req, res, 8192, (j) => {
+      const text = String(j.text || '').trim().slice(0, 300);
+      if (!text) { sendJson(res, { ok: false, message: '缺少播报文本' }, 200); return; }
+      voice.speak(text, { ttl: j.ttl, priority: j.priority })
+        .then((r) => sendJson(res, r, 200))
+        .catch((e) => sendJson(res, { ok: false, message: String((e && e.message) || e) }, 200));
+    });
+    return;
+  }
+
+  // -------------------------------------------------------------------------
+  // 17.0.6Beta 小队远程信息共享 · 本机控制 API（已走上方 authorized() 鉴权）
+  // -------------------------------------------------------------------------
+  if (p === '/api/squad/state' && req.method === 'GET') {
+    // v2：语音内核就绪时同步拉一次对讲机最新状态（计数/available/message 保持实时，合并并发、超时 900ms）；
+    // 未就绪时仅异步触发一次探测，不阻塞本响应（就绪后 available 变 true）。
+    if (voice && typeof voice.refreshRadio === 'function' && voice.ready) {
+      voice.refreshRadio(900).then(() => sendJson(res, squad.getState())).catch(() => sendJson(res, squad.getState()));
+    } else {
+      if (voice && typeof voice.probeRadio === 'function') { try { voice.probeRadio(); } catch (_) {} }
+      sendJson(res, squad.getState());
+    }
+    return;
+  }
+  // v2 对讲机本机配置（需设备 token；不在公网白名单，绝不经 /api/squad/remote/* 暴露）
+  if (p === '/api/squad/radio' && req.method === 'POST') {
+    readStrictJson(req, res, 4096, (j) => {
+      squad.setRadio(j)
+        .then((r) => sendJson(res, r, 200))
+        .catch((e) => sendJson(res, { ok: false, error: 'internal', message: String((e && e.message) || e), radio: squad.radioState() }, 500));
+    });
+    return;
+  }
+  // v4：自动识别并枚举桥接电脑的麦克风 / 扬声器设备（?force=1 绕过 8 秒缓存）
+  if (p === '/api/squad/audio/devices' && req.method === 'GET') {
+    const force = /[?&]force=1/.test(String(req.url || ''));
+    squad.audioDevices(force)
+      .then((r) => sendJson(res, r, 200))
+      .catch((e) => sendJson(res, { ok: false, devices: [], message: String((e && e.message) || e) }, 500));
+    return;
+  }
+  if (p === '/api/squad/invite' && req.method === 'GET') {
+    sendJson(res, squad.getInvite());
+    return;
+  }
+  if (p === '/api/squad/create' && req.method === 'POST') {
+    readStrictJson(req, res, 16384, (j) => {
+      squad.create(j)
+        .then((r) => sendJson(res, r, 200))
+        .catch((e) => sendJson(res, { ok: false, error: 'internal', hint: String((e && e.message) || e) }, 500));
+    });
+    return;
+  }
+  if (p === '/api/squad/join' && req.method === 'POST') {
+    readStrictJson(req, res, 16384, (j) => {
+      squad.join(j)
+        .then((r) => sendJson(res, r, 200))
+        .catch((e) => sendJson(res, { ok: false, error: 'internal', hint: String((e && e.message) || e) }, 500));
+    });
+    return;
+  }
+  if (p === '/api/squad/leave' && req.method === 'POST') {
+    readStrictJson(req, res, 4096, () => { sendJson(res, squad.leave(), 200); });
+    return;
+  }
+  if (p === '/api/squad/rotate' && req.method === 'POST') {
+    readStrictJson(req, res, 4096, () => { sendJson(res, squad.rotate(), 200); });
+    return;
+  }
+  if (p === '/api/squad/kick' && req.method === 'POST') {
+    readStrictJson(req, res, 4096, (j) => { sendJson(res, squad.kick(j), 200); });
+    return;
+  }
+  if (p === '/api/squad/config' && req.method === 'POST') {
+    readStrictJson(req, res, 4096, (j) => { sendJson(res, squad.config(j), 200); });
+    return;
+  }
+  if (p === '/api/squad/relay' && req.method === 'POST') {
+    readStrictJson(req, res, 4096, (j) => {
+      squad.setRelay(j)
+        .then((r) => sendJson(res, r, 200))
+        .catch((e) => sendJson(res, { ok: false, error: 'internal', hint: String((e && e.message) || e) }, 500));
+    });
+    return;
+  }
+
+  // 小队远程 LAN 端点（供其他桥接调用；不走设备 token，内部校验小队码 + 每 IP 限流）
+  if (p.startsWith('/api/squad/remote/')) {
+    const rip = (req.socket && req.socket.remoteAddress) || '';
+    if (p === '/api/squad/remote/hello' && req.method === 'POST') {
+      readStrictJson(req, res, 16384, (j) => { const r = squad.remoteHello(j, rip); sendJson(res, r.body, r.status); });
+      return;
+    }
+    if (p === '/api/squad/remote/summary' && req.method === 'POST') {
+      readStrictJson(req, res, 16384, (j) => { const r = squad.remoteSummary(j, rip); sendJson(res, r.body, r.status); });
+      return;
+    }
+    if (p === '/api/squad/remote/events' && req.method === 'GET') {
+      squad.remoteEvents(req, res, {
+        roomId: u.searchParams.get('roomId') || '',
+        memberId: u.searchParams.get('memberId') || '',
+        code: u.searchParams.get('code') || '',
+      }, rip);
+      return;
+    }
+    if (p === '/api/squad/remote/leave' && req.method === 'POST') {
+      readStrictJson(req, res, 8192, (j) => { const r = squad.remoteLeave(j, rip); sendJson(res, r.body, r.status); });
+      return;
+    }
+    // v2 对讲机：成员 → 房主音频帧（小队码鉴权、8KB 以内、沿用错码限流；房主只做星型转发）
+    if (p === '/api/squad/remote/audio' && req.method === 'POST') {
+      readStrictJson(req, res, 4096, (j) => { const r = squad.remoteAudio(j, rip); sendJson(res, r.body, r.status); });
+      return;
+    }
+    sendJson(res, { ok: false, error: 'not_found' }, 404);
     return;
   }
 
@@ -1041,6 +1271,13 @@ function printPairingBanner() {
 loadActionsCache();
 loadShipIndex();
 if (DEMO) startDemo();
+// 17.0.6Beta 自建小队中继：SB_SQUAD_RELAY=1 或 --squad-relay（只按 room+id 转发密文，不持有会话密钥）
+if (process.argv.includes('--squad-relay') || process.env.SB_SQUAD_RELAY === '1') {
+  squad.startRelayServer().then((r) => {
+    if (r && r.ok) console.log(`[squad-relay] 中继模式已启动（UDP ${r.port}）`);
+    else console.log(`[squad-relay] 中继模式未启动：${(r && r.error) || 'unknown'}`);
+  }).catch((e) => console.log(`[squad-relay] 中继模式启动失败：${e.message}`));
+}
 server.on('error', (err) => {
   if (err && err.code === 'EADDRINUSE') {
     console.log('');
@@ -1052,8 +1289,31 @@ server.on('error', (err) => {
   console.error('[sc-mfd] server error:', err);
   process.exit(1);
 });
+// v4：进小队页自动建房 / 自动邀请 / P2P 打洞都需要放行 Windows 防火墙 —— 由星盒自动完成（有管理员权限时生效，失败静默忽略）
+let _squadFwTried = false;
+function ensureSquadFirewall() {
+  if (_squadFwTried || process.platform !== 'win32' || DEMO) return;
+  _squadFwTried = true;
+  try {
+    const udpPort = Number(process.env.SQUAD_UDP_PORT || 8788) || 8788;
+    const rules = [
+      ['StarBox Squad LAN', `protocol=TCP localport=${PORT}`],
+      ['StarBox Squad P2P', `protocol=UDP localport=${udpPort}`],
+    ];
+    for (const [name, spec] of rules) {
+      try {
+        const p = require('child_process').spawn('netsh',
+          ['advfirewall', 'firewall', 'add', 'rule', `name=${name}`, 'dir=in', 'action=allow', spec, 'profile=any', 'enable=yes'],
+          { windowsHide: true, stdio: 'ignore' });
+        p.on('error', () => {});
+      } catch (_) {}
+    }
+  } catch (_) {}
+}
+
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`[sc-mfd] v${VERSION} listening on http://0.0.0.0:${PORT}  (${DEMO ? 'DEMO' : 'LIVE bridge → ' + GAME_ENDPOINT})`);
+  ensureSquadFirewall();
   for (const u of lanUrls()) console.log(`[sc-mfd] LAN: ${u.url}  (${u.name})`);
   printPairingBanner();
   if (!DEMO) {
@@ -1095,6 +1355,7 @@ server.listen(PORT, '0.0.0.0', () => {
 });
 
 function shutdownVoice() {
+  try { squad.shutdown(); } catch (_) {}
   try { voice.shutdown(); } catch (_) {}
 }
 process.on('SIGINT', () => { shutdownVoice(); setTimeout(() => process.exit(0), 200); });

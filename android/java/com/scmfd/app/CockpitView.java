@@ -15,6 +15,9 @@ import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -106,6 +109,14 @@ public class CockpitView extends View {
         default void onOpenKofi() {}
         /** Bring up the system vibration / touch-feedback settings when the system blocks haptics. */
         default void onOpenSystemHaptics() {}
+        // ---- 17.0.6Beta 小队远程信息共享（本机桥接 /api/squad/* + /api/voice/ptt|speak）
+        default void onSquadApi(String action, JSONObject body) {}
+        default void onSquadInvite() {}
+        default void onSquadPtt(boolean press) {}
+        default void onSquadSpeak(String text) {}
+        default void onSquadCopy(String text) {}
+        default void onSquadClipboard() {}
+        default void onSquadVoiceAlerts(boolean enabled) {}
     }
 
     /** Design height of the cockpit canvas; taller screens grow DH instead of squeezing the width. */
@@ -647,6 +658,89 @@ public class CockpitView extends View {
     private final float[] setCloseR = new float[4];
     private final float[] langR = new float[4], langPanelR = new float[4], langCloseR = new float[4];
     private final float[] langCheckR = new float[4];
+    // ---- 17.0.6Beta 小队屏（与 Web cockpit.js 同版式；调整轮：单列可折叠成员栏 + 对讲机）
+    private boolean squadOpen = false, squadVoiceAlerts = true;
+    private long squadAt = 0L, squadToastAt = 0L, squadKickAt = 0L;
+    private SquadState.Ui squadUi = new SquadState.Ui();
+    private String squadBusy = null, squadErrMsg = "", squadToast = "", squadToastType = "", squadKickAsk = "";
+    private String squadFormRoom = "", squadFormHost = "", squadFormCode = "", squadFormInvite = "";
+    private static final String[] SQUAD_INPUT_KEYS = {"sq_room", "sq_host", "sq_code", "sq_invite"};
+    private final float[] squadBtnR = new float[4], squadBackR = new float[4], squadCreateR = new float[4], squadJoinR = new float[4],
+            squadLeaveR = new float[4], squadRotateR = new float[4], squadInviteR = new float[4], squadPttR = new float[4], squadAlertsR = new float[4],
+            sigR = new float[4];
+    private final float[][] squadFieldR = new float[4][4];     // 0 room, 1 host, 2 code, 3 invite
+    private final List<float[]> squadCardR = new ArrayList<>();
+    private final List<float[]> squadKickR = new ArrayList<>();
+    private final List<String> squadKickId = new ArrayList<>();
+    private boolean squadJoinRequested = false;
+    // ---- 17.0.6Beta adjust：成员栏（单列、可折叠、可滚动）+ 对讲机
+    // 17.0.6Beta adjust（移动端）：成员栏 / 底栏加高、字号放大（易读易操作）；成员栏与小队人数不设显示上限（16 仅用于中心圈小光点）
+    private static final float SQ_BAR_H = 108f, SQ_MEMBER_H = 166f, SQ_MEMBER_GAP = 12f, SQ_PANEL_GAP = 10f;
+    private static final int SQ_ORBIT_MAX = 16;
+    private static final float SQ_FIELD_FS = 27f, SQ_FIELD_MIN = 16f, SQ_FIELD_PAD = 18f;
+    // 量子中断（成员 id → 到期时间戳）：黄色成员栏警告持续 4 秒
+    private final java.util.Map<String, Long> sqInterruptAt = new java.util.HashMap<>();
+    // 移动端未连接页：上下两板块 + 滚动（内容坐标 → 屏幕坐标需减去 sqFormScroll）
+    private float sqFormScroll = 0f, sqFormScrollTarget = 0f, sqFormScrollMax = 0f, sqFormDragStart = 0f, sqFormDownX = 0f, sqFormDownY = 0f;
+    private boolean sqFormDragging = false, sqFormMoved = false;
+    private String sqFormPress = null;
+    private long sqFormLast = 0L;
+    // 中心圈小队光点（Web drawSquadOrbitDots 的 Android 版；每名成员一个，显示上限 16）
+    private static final class SqDot { float ang, rad, alpha, sc, seed, fx, fy, vx, vy; boolean leaving; int col = C.MINT; }
+    private final java.util.Map<String, SqDot> sqOrbit = new java.util.HashMap<>();
+    private final java.util.List<SqDot> sqOrbitOut = new java.util.ArrayList<>();
+    private int sqOrbitScene = -1;
+    private long sqOrbitLast = 0L;
+    // v5：光点固定在槽位原地漂浮（不再公转）；点击光点 → 在其旁显示对应成员 ID 3 秒
+    private static final long ORBIT_LABEL_MS = 3000L;
+    private final java.util.Map<String, float[]> sqOrbitHits = new java.util.HashMap<>();   // id → {x, y, r}（屏幕坐标，仅 alpha > 0.25）
+    private String sqOrbitLabelId = "";
+    private long sqOrbitLabelUntil = 0L;
+    private float sqOrbitLabelX = 0f, sqOrbitLabelY = 0f, sqOrbitLabelR = 0f;
+    private String sqDotDownId = "";
+    private float sqDotDownX = 0f, sqDotDownY = 0f;
+    private boolean sqDotMoved = false;
+
+    private boolean sqInterruptActive(String id, long now) {
+        if (id == null) return false;
+        Long u = sqInterruptAt.get(id);
+        return u != null && u > now;
+    }
+    private final java.util.Map<String, Boolean> sqExpanded = new java.util.HashMap<>();
+    private final java.util.Map<String, Float> sqExpAnim = new java.util.HashMap<>();
+    private float sqScroll = 0f, sqScrollTarget = 0f, sqScrollMax = 0f;
+    private long sqLastFrame = 0L;
+    private boolean sqDragScroll = false, sqTapMoved = false;
+    private float sqDownY = 0f, sqDownX = 0f, sqDragStartTarget = 0f;
+    private String sqTapId = null;
+    private boolean sqPttVoxDown = false;
+    private String sqSliderDrag = null;
+    private final float[][] sqSliderR = new float[2][4];       // 0 麦克风音量, 1 接收音量
+    private final float[] sqRadioOffR = new float[4], sqRadioVoxR = new float[4], sqRadioPttModeR = new float[4],
+            sqMicR = new float[4], sqSpkR = new float[4], sqPttBtnR = new float[4];
+    // ---- 17.0.6Beta v4：音频设备选择（点音量块图案标志上方倒三角 → 拉出设备菜单）+ 自动组队
+    private final float[] sqDevMicR = new float[4], sqDevSpkR = new float[4], sqDevPanelR = new float[4], sqDevRefreshR = new float[4];
+    private final List<float[]> sqDevItemR = new ArrayList<>();
+    private final List<String> sqDevItemKey = new ArrayList<>();
+    private String sqDevMenu = null, sqDevMsg = "";
+    private long sqDevAt = 0L, sqDevReqAt = 0L;
+    private JSONArray sqDevList = null;
+    private float sqListTop = 162f, sqListBottom = 600f, sqBarTop = 690f;
+    private final List<String> sqRowId = new ArrayList<>();
+    private final java.util.Map<String, float[]> sqTrack = new java.util.HashMap<>();  // id → {hp,shd,hull,flashCol,flashAt,healUntil}
+    // ---- 17.0.6Beta adjust：长按主界面中心圈 → 语音识别大气泡
+    private boolean vbActive = false, vbDown = false;
+    private String vbState = "", vbText = "", vbReply = "", vbMsg = "";
+    private long vbAt = 0L, vbUntil = 0L;
+    private final Runnable vbLong = new Runnable() {
+        @Override public void run() {
+            if (lpFired || pressedKey == null || !K_RING_CENTER.equals(pressedKey)) return;
+            if (!ringAllowed()) return;
+            lpFired = true; pressedKey = null;
+            if (ringOpen) closeRing(false);
+            vbBegin();
+        }
+    };
     private boolean langOpen = false;
     private long langAt = 0;
     private final List<float[]> langBtnR = new ArrayList<>();
@@ -1576,6 +1670,23 @@ public class CockpitView extends View {
         else if ("ai_key".equals(inputField)) aiDraftKey = inputText;
         else if ("ai_base".equals(inputField)) aiDraftBase = inputText;
         else if ("ai_model".equals(inputField)) aiDraftModel = inputText;
+        else if ("sq_code".equals(inputField)) {
+            String v = inputText.replaceAll("\\D", "");
+            if (v.length() > 6) v = v.substring(0, 6);
+            inputText = v; squadFormCode = v;
+        } else if ("sq_room".equals(inputField)) {
+            if (inputText.length() > 24) inputText = inputText.substring(0, 24);
+            squadFormRoom = inputText;
+        } else if ("sq_host".equals(inputField)) {
+            String v = inputText.replaceAll("\\s+", "");
+            if (v.length() > 64) v = v.substring(0, 64);
+            inputText = v; squadFormHost = v;
+        } else if ("sq_invite".equals(inputField)) {
+            String v = inputText.replaceAll("\\s+", "");
+            if (v.length() > 2048) v = v.substring(0, 2048);
+            inputText = v; squadFormInvite = v;
+        }
+        if (inputCursor > inputText.length()) inputCursor = inputText.length();
         invalidate();
     }
 
@@ -1594,6 +1705,11 @@ public class CockpitView extends View {
         else if ("ai_key".equals(inputField)) aiDraftKey = inputText;
         else if ("ai_base".equals(inputField)) aiDraftBase = inputText;
         else if ("ai_model".equals(inputField)) aiDraftModel = inputText;
+        else if ("sq_empty".equals(inputField)) { /* placeholder */ }
+        else if ("sq_room".equals(inputField)) squadFormRoom = inputText == null ? "" : inputText;
+        else if ("sq_host".equals(inputField)) squadFormHost = inputText == null ? "" : inputText.replaceAll("\\s+", "");
+        else if ("sq_code".equals(inputField)) { String v = inputText == null ? "" : inputText.replaceAll("\\D", ""); squadFormCode = v.length() > 6 ? v.substring(0, 6) : v; }
+        else if ("sq_invite".equals(inputField)) squadFormInvite = inputText == null ? "" : inputText.replaceAll("\\s+", "");
         inputField = null;
         invalidate();
     }
@@ -2677,13 +2793,15 @@ public class CockpitView extends View {
         float statusW = 226f, sideW = topH, starH = topH + 8f;
         set(statusR, M, M, statusW, topH);
         set(langR, statusR[2] + G, M, sideW, topH);
-        // 17.0.0: the settings button is now a square matching the top-bar height; its extra width
-        // is taken from the left 飞船模式 board so the star bar's left edge never moves.
-        // 17.0.0 final: 游戏连接 now grows left until it meets the mirrored 6-unit gap beside the
-        // star bar, so the right corner is visually symmetrical with the left controls cluster.
-        set(notifR, langR[2] + 6f, M, W - 2f * (langR[2] + 6f), starH);
-        set(teleR, notifR[2] + 6f, M, (W - M) - (notifR[2] + 6f), topH);
+        // 17.0.6Beta adjust (图2): [状态][设置][星动栏(绿框)][小队键(红框)][游戏连接(黄框，与正式版同一个盒子，含标题+状态+信号条)]
+        // 游戏连接 = 正式版宽度 330 - 小队键 96 - 间隔 6 = 228；星动栏保持正式版宽度。
+        float linkW = 228f;
+        set(teleR, W - M - linkW, M, linkW, topH);
+        set(squadBtnR, teleR[0] - 6f - sideW, M, sideW, topH);
+        set(notifR, langR[2] + 6f, M, Math.max(120f, squadBtnR[0] - 6f - (langR[2] + 6f)), starH);
+        set(sigR, 0, 0, 0, 0);
         set(themeR, 0, 0, 0, 0);   // 17.0.0: the C colour button moved into 设置 → 配色
+        layoutSquad();
 
         // ---- bottom row + page arrows (v7 size, big enough for a thumb)
         arrowH = 135f;
@@ -4940,10 +5058,42 @@ public class CockpitView extends View {
     private void rebuildHits() {
         hits.clear();
         topHits.clear();
-        if (ringOpen && !aiOpen && (updateOpen || overlay || notifSettings || langOpen || themeOpen || settingsOpen || custOpen)) {
+        if (ringOpen && !aiOpen && (updateOpen || overlay || notifSettings || langOpen || themeOpen || settingsOpen || custOpen || squadOpen)) {
             closeRing(false);
         }
 
+        if (squadOpen) {
+            hits.add(new Hit("sq:back", squadBackR[0], squadBackR[1], squadBackR[2], squadBackR[3]));
+            if (!squadJoined()) {
+                for (int i = 0; i < 4; i++) {
+                    float[] q = squadFieldR[i];
+                    hits.add(new Hit("sqfield:" + i, q[0], q[1], q[2], q[3]));
+                }
+                hits.add(new Hit("sq:create", squadCreateR[0], squadCreateR[1], squadCreateR[2], squadCreateR[3]));
+                hits.add(new Hit("sq:join", squadJoinR[0], squadJoinR[1], squadJoinR[2], squadJoinR[3]));
+            } else {
+                if ("host".equals(squadUi.role)) {
+                    hits.add(new Hit("sq:rotate", squadRotateR[0], squadRotateR[1], squadRotateR[2], squadRotateR[3]));
+                    hits.add(new Hit("sq:invite", squadInviteR[0], squadInviteR[1], squadInviteR[2], squadInviteR[3]));
+                }
+                hits.add(new Hit("sq:leave", squadLeaveR[0], squadLeaveR[1], squadLeaveR[2], squadLeaveR[3]));
+                for (int i = 0; i < squadKickR.size() && i < squadKickId.size(); i++) {
+                    float[] q = squadKickR.get(i);
+                    hits.add(new Hit("sq:kick:" + squadKickId.get(i), q[0], q[1], q[2], q[3]));
+                }
+                hits.add(new Hit("sq:alerts", squadAlertsR[0], squadAlertsR[1], squadAlertsR[2], squadAlertsR[3]));
+                // 17.0.6Beta adjust: 对讲机控件（模式三段 / 麦克风 / 扬声器 / 按住说话 / 两条音量滑条）
+                hits.add(new Hit("sq:radio:off", sqRadioOffR[0], sqRadioOffR[1], sqRadioOffR[2], sqRadioOffR[3]));
+                hits.add(new Hit("sq:radio:vox", sqRadioVoxR[0], sqRadioVoxR[1], sqRadioVoxR[2], sqRadioVoxR[3]));
+                hits.add(new Hit("sq:radio:ptt", sqRadioPttModeR[0], sqRadioPttModeR[1], sqRadioPttModeR[2], sqRadioPttModeR[3]));
+                hits.add(new Hit("sq:radio:mic", sqMicR[0], sqMicR[1], sqMicR[2], sqMicR[3]));
+                hits.add(new Hit("sq:radio:spk", sqSpkR[0], sqSpkR[1], sqSpkR[2], sqSpkR[3]));
+                hits.add(new Hit("sq:radio:pttv", sqPttBtnR[0], sqPttBtnR[1], sqPttBtnR[2], sqPttBtnR[3]));
+                hits.add(new Hit("sq:slider:mic", sqSliderR[0][0], sqSliderR[0][1] - 14f, sqSliderR[0][2], sqSliderR[0][3] + 14f));
+                hits.add(new Hit("sq:slider:spk", sqSliderR[1][0], sqSliderR[1][1] - 14f, sqSliderR[1][2], sqSliderR[1][3] + 14f));
+            }
+            return;
+        }
         if (updateOpen) {
             hits.add(new Hit(K_UPDATE_YES, updateYesR[0], updateYesR[1], updateYesR[2], updateYesR[3]));
             hits.add(new Hit(K_UPDATE_NO, updateNoR[0], updateNoR[1], updateNoR[2], updateNoR[3]));
@@ -5025,6 +5175,7 @@ public class CockpitView extends View {
 
         hits.add(new Hit(K_SETTINGS, statusR[0], statusR[1], statusR[2], statusR[3]));
         hits.add(new Hit("__setopen", langR[0], langR[1], langR[2], langR[3]));
+        hits.add(new Hit("__squadopen", squadBtnR[0], squadBtnR[1], squadBtnR[2], squadBtnR[3]));
         hits.add(new Hit(K_LINK, teleR[0], teleR[1], teleR[2], teleR[3]));
         // StarBoxVM: 星动栏 is a pure display — no tap / long-press hit box
 
@@ -5516,6 +5667,8 @@ public class CockpitView extends View {
         drawThemeSweep(canvas, t);
         if (intro >= SPLASH_MS + REVEAL_MS) drawRingMenu(canvas, t);
         else closeRing(false);
+        // v5：点击光点 → 光点旁显示成员 ID（3 秒，位于环形菜单之上、各覆盖层之下）
+        if (!overlay && !langOpen && !themeOpen && !settingsOpen && !custOpen && !squadOpen && !aiOpen) drawOrbitDotLabel(canvas, t);
         // UI wash: shifts every button / panel / label slightly toward the alert colour as it breathes
         if (alertPrev != ALERT_NONE && alertPrevAlpha > 0.004f) {
             boolean l = layer(canvas, alertPrevAlpha);
@@ -5527,6 +5680,8 @@ public class CockpitView extends View {
             drawAlertWash(canvas, t, curAlert);
             if (l) canvas.restore();
         }
+        // 17.0.6Beta adjust: 中心圈长按语音气泡（在环形菜单之上、各覆盖层之下）
+        if (!overlay && !langOpen && !themeOpen && !settingsOpen && !custOpen && !squadOpen && !aiOpen) drawVoiceBubble(canvas, t);
 
         // StarBoxVM: notification settings page removed with the notification centre
         if (overlay) {
@@ -5551,6 +5706,12 @@ public class CockpitView extends View {
             float a = clamp01((t - settingsAt) / (float) XFADE_MS);
             boolean l = layer(canvas, a);
             drawSettingsPanel(canvas, t);
+            if (l) canvas.restore();
+        }
+        if (squadOpen) {
+            float a = clamp01((t - squadAt) / (float) XFADE_MS);
+            boolean l = layer(canvas, a);
+            drawSquadPanel(canvas, t);
             if (l) canvas.restore();
         }
         if (aiOpen) {
@@ -6021,6 +6182,8 @@ public class CockpitView extends View {
 
         ring(c, cx, cy, size * 0.325f, C.al(C.MINT, (int) (235 * gain)), 2f);
         ring(c, cx, cy, size * 0.298f, C.al(C.MINT, (int) (105 * gain)), 1f);
+        // 17.0.6Beta v4：加入小队后，等待页 / 玩家模式 / 载具模式内环与蓝圈之间无缝显示动态小光点；切场景时旧点飞出淡出、新点渐显
+        if (!splash) drawSquadOrbitDots(c, cx, cy, size, t, mode);
 
         if (splash) {
             // entry animation: the manufacturer's English name, wrapped and shrunk so the whole
@@ -6042,6 +6205,171 @@ public class CockpitView extends View {
             textC(c, Lang.t("等待中") + dots(t), cx, cy + size * 0.045f, size * 0.115f, C.al(C.CREAM, 240), Paint.Align.CENTER, true);
             textM(c, "WAITING", cx, cy + size * 0.135f, size * 0.046f, C.al(C.DIM, 230), Paint.Align.CENTER, true);
         }
+    }
+
+    /** 小光点配色（与 Web squadMemberTone 一致）：阵亡红、量子中断/异常黄、受击闪光色、回血绿、正常绿。 */
+    private int squadDotTone(SquadState.Member m, long n) {
+        if (m == null) return C.DIM2;
+        String disp = SquadState.dispState(m);
+        boolean dead = m.online && (m.dead || "dead".equals(disp) || (m.vitals != null && m.vitals.has && m.vitals.health <= 0f));
+        if (dead) return C.lighten(C.RED, 0.12f);
+        if ("dead".equals(disp) && m.online) return C.lighten(C.RED, 0.12f);
+        if (sqInterruptActive(m.id, n) || (m.online && !SquadState.abnormalChips(m).isEmpty())) return C.YELLOW;
+        float[] tr = sqTrack.get(m.id == null ? "" : m.id);
+        if (tr != null) {
+            long fdt = n - (long) tr[4];
+            if (tr[3] != 0f && tr[4] > 0 && fdt >= 0 && fdt < 680) return (int) tr[3];
+            if (tr[5] > n && tr[5] - n <= 900) return C.LIME;
+        }
+        // v4：正常状态纯白（与 Web squadMemberTone 一致）；离线/陈旧不再变暗色，保持白色但低透明度由 alpha 区分（此处仍返回白）
+        if ("ok".equals(disp) || "offline".equals(disp) || "stale".equals(disp)) return 0xFFFFFFFF;
+        return squadDispColor(disp);
+    }
+
+    /**
+     * 中心圈小队光点（Android 版，与 Web drawSquadOrbitDots 同算法）：
+     * 每名成员一个（显示上限 16，成员/小队本身不设上限），置于内环边界(0.325*size)与护盾/生命蓝圈之间的环形带中线；
+     * 均匀环绕 + 缓慢公转 + 悬浮微动 + 柔光晕；进入界面渐显放大，离开界面/切换场景向随机方向飞出并淡出。
+     * 注意：t 为开机毫秒（~1e12），用 float 做相位运算会因精度丢失而完全冻结（v3 移动端光点不动的根因），这里全部改用 double。
+     */
+    private void drawSquadOrbitDots(Canvas c, float cx, float cy, float size, long t, int mode) {
+        long prev = sqOrbitLast;
+        double dt = prev > 0L && t >= prev ? Math.max(0.001, Math.min(0.05, (t - prev) / 1000.0)) : 0.016;
+        sqOrbitLast = t;
+        long n = now();
+        boolean joined = squadJoined() && squadUi.room != null && squadUi.room.members != null && !squadUi.room.members.isEmpty();
+        int scene = joined ? mode : -1;
+        if (scene != sqOrbitScene) {
+            // 进入 / 离开 / 切换「等待页·玩家模式·载具模式」：旧光点全部飞出淡出（离场动画），新场景光点从 alpha 0 渐显（进场动画）
+            for (SqDot d : sqOrbit.values()) spawnOrbitOut(d, cx, cy);
+            sqOrbit.clear();
+            sqOrbitScene = scene;
+        }
+        List<SquadState.Member> members = new ArrayList<>();
+        if (joined) {
+            for (SquadState.Member m : squadUi.room.members) {
+                if (m == null) continue;
+                members.add(m);
+                if (members.size() >= SQ_ORBIT_MAX) break;
+            }
+        }
+        int cnt = members.size();
+        sqOrbitHits.clear();
+        float rMid = size * 0.4125f + 9f;
+        float dotR = Math.max(6.5f, Math.min(10.5f, size * 0.0175f));
+        java.util.Set<String> want = new java.util.HashSet<>();
+        for (int i = 0; i < cnt; i++) {
+            SquadState.Member m = members.get(i);
+            String id = m.id == null || m.id.isEmpty() ? ("i" + i) : m.id;
+            want.add(id);
+            SqDot d = sqOrbit.get(id);
+            if (d == null) {
+                int s0 = 7;
+                for (int k = 0; k < id.length(); k++) s0 = (s0 * 31 + id.charAt(k)) & 0xffff;
+                d = new SqDot();
+                // v5：固定在槽位原地漂浮（不再绕圈公转）
+                d.ang = (float) (i * (Math.PI * 2) / cnt);
+                d.rad = size * 0.352f; d.alpha = 0f; d.sc = 0.35f; d.seed = (s0 % 628) / 100f; d.col = 0xFFFFFFFF;
+                sqOrbit.put(id, d);
+            }
+            double wantAng = i * (Math.PI * 2) / cnt;
+            double da = Math.atan2(Math.sin(wantAng - d.ang), Math.cos(wantAng - d.ang));
+            d.ang += (float) (da * (1.0 - Math.exp(-dt * 3.2)));
+            d.rad += (rMid - d.rad) * (float) (1.0 - Math.exp(-dt * 2.4));
+            d.alpha = Math.min(1f, d.alpha + (float) dt / 0.75f);
+            d.sc = Math.min(1f, d.sc + (float) dt / 0.75f);
+        }
+        java.util.Iterator<java.util.Map.Entry<String, SqDot>> it = sqOrbit.entrySet().iterator();
+        while (it.hasNext()) {
+            java.util.Map.Entry<String, SqDot> e = it.next();
+            if (want.contains(e.getKey())) continue;
+            spawnOrbitOut(e.getValue(), cx, cy);
+            it.remove();
+        }
+        for (int i = sqOrbitOut.size() - 1; i >= 0; i--) {
+            SqDot d = sqOrbitOut.get(i);
+            d.fx += (float) (d.vx * dt); d.fy += (float) (d.vy * dt);
+            d.alpha -= (float) dt / 0.46f;
+            boolean off = d.fx < -40f || d.fx > W + 40f || d.fy < -40f || d.fy > DH + 40f;
+            if (d.alpha <= 0f || off) sqOrbitOut.remove(i);
+        }
+        if (sqOrbit.isEmpty() && sqOrbitOut.isEmpty()) return;
+        int sc = c.save();
+        Paint gp = new Paint(Paint.ANTI_ALIAS_FLAG);
+        for (SqDot d : sqOrbitOut) drawOrbitDot(c, gp, d.fx, d.fy, dotR * d.sc, Math.max(0f, d.alpha), d.col);
+        double ts = t / 1000.0;
+        for (int i = 0; i < cnt; i++) {
+            SquadState.Member m = members.get(i);
+            String id = m.id == null || m.id.isEmpty() ? ("i" + i) : m.id;
+            SqDot d = sqOrbit.get(id);
+            if (d == null) continue;
+            d.col = squadDotTone(m, n);
+            double wob = Math.sin(ts * 1.6 + d.seed * 3.1) * 0.026 + Math.cos(ts * 0.9 + d.seed * 1.7) * 0.016;
+            float rad = d.rad + (float) Math.sin(ts * 1.3 + d.seed * 2.3) * size * 0.006f;
+            float x = cx + (float) Math.cos(d.ang + wob) * rad, y = cy + (float) Math.sin(d.ang + wob) * rad;
+            float dr = dotR * d.sc;
+            if (d.alpha > 0.25f) sqOrbitHits.put(id, new float[]{x, y, dr});
+            drawOrbitDot(c, gp, x, y, dr, d.alpha, d.col);
+        }
+        c.restoreToCount(sc);
+    }
+
+    private String orbitDotAt(float px, float py) {
+        String best = null;
+        float bestD = 1e9f;
+        for (java.util.Map.Entry<String, float[]> e : sqOrbitHits.entrySet()) {
+            float[] h = e.getValue();
+            if (h == null) continue;
+            float dx = px - h[0], dy = py - h[1];
+            float rr = Math.max(h[2] * 2.6f, 34f);
+            float dd = dx * dx + dy * dy;
+            if (dd <= rr * rr && dd < bestD) { bestD = dd; best = e.getKey(); }
+        }
+        return best;
+    }
+
+    /** v5：点击光点 → 在光点旁显示对应成员 ID 3 秒（最后 300ms 淡出）。 */
+    private void drawOrbitDotLabel(Canvas c, long t) {
+        if (sqOrbitLabelId == null || sqOrbitLabelId.isEmpty()) return;
+        long n = now();
+        if (n >= sqOrbitLabelUntil) { sqOrbitLabelId = ""; return; }
+        float fade = Math.min(1f, (sqOrbitLabelUntil - n) / 300f);
+        // 若光点还在屏幕上，标签跟随光点
+        float[] h = sqOrbitHits.get(sqOrbitLabelId);
+        float x = h != null ? h[0] : sqOrbitLabelX, y = h != null ? h[1] : sqOrbitLabelY, r = h != null ? h[2] : sqOrbitLabelR;
+        String s = "ID: " + sqOrbitLabelId;
+        float fs = clamp(r * 1.75f, 14f, 22f);
+        float tw = measureRaw(s, fs, true, false) + 26f, th = fs + 14f;
+        boolean left = x >= W * 0.5f;
+        float px = left ? x - r - 14f - tw : x + r + 14f;
+        float py = y - th / 2f;
+        px = clamp(px, 10f, W - tw - 10f);
+        py = clamp(py, 10f, DH - th - 10f);
+        int aa = (int) (fade * 255f);
+        // 引导线
+        line(c, left ? px + tw : px, y, left ? x - r - 2f : x + r + 2f, y, C.al(C.MINT, (int) (0.55f * aa)), 1.6f);
+        bevel(c, px, py, px + tw, py + th, 9f, C.al(C.mix(C.PANEL2, C.BG, 0.35f), (int) (0.94f * aa)), C.al(C.MINT, (int) (0.85f * aa)), 1.6f);
+        textC(c, s, px + tw / 2f, py + th * 0.5f + fs * 0.36f, fs, C.al(C.CREAM, aa), Paint.Align.CENTER, true);
+    }
+
+    private void spawnOrbitOut(SqDot d, float cx, float cy) {
+        d.fx = cx + (float) Math.cos(d.ang) * d.rad; d.fy = cy + (float) Math.sin(d.ang) * d.rad;
+        double a = Math.random() * Math.PI * 2, sp = 1250 + Math.random() * 900;
+        d.vx = (float) (Math.cos(a) * sp); d.vy = (float) (Math.sin(a) * sp);
+    }
+
+    private void drawOrbitDot(Canvas c, Paint gp, float x, float y, float r, float a, int col) {
+        float aCl = Math.min(1f, a);
+        if (aCl <= 0.01f || r <= 0.3f) return;
+        // v4：扁平纯色光点 + 柔光晕 —— 去掉高光圆点与球体明暗（不再是 3D 球状模拟阴影）
+        float halo = r * 2.5f;
+        gp.reset(); gp.setAntiAlias(true); gp.setStyle(Paint.Style.FILL);
+        gp.setShader(new RadialGradient(x, y, halo,
+                new int[]{C.al(col, (int) (0.40f * aCl * 255)), C.al(col, (int) (0.15f * aCl * 255)), C.al(col, 0)},
+                new float[]{0f, 0.55f, 1f}, Shader.TileMode.CLAMP));
+        c.drawCircle(x, y, halo, gp);
+        gp.setShader(null);
+        gp.setColor(C.al(col, (int) (0.98f * aCl * 255))); c.drawCircle(x, y, r, gp);
     }
 
     /**
@@ -6681,7 +7009,30 @@ public class CockpitView extends View {
     private void drawTopBand(Canvas c, Snapshot s, long t) {
         drawStatus(c, s, t);
         drawLangBtn(c, t);                 // 17.0.0: L → 设置 (gear icon)
+        // 17.0.6Beta adjust (图2): 星动栏（稍后绘制）→ 小队键 → 游戏连接（正式版盒子，含信号条）
+        drawSquadBtn(c, t);
         drawLinkBtn(c, s, t);
+    }
+
+    /** 顶部信号角（已并入游戏连接盒子，保留方法仅为兼容旧调用）。 */
+    private void drawSigBox(Canvas c, Snapshot s, long t) {
+        float l = sigR[0], tp = sigR[1], r = sigR[2], b = sigR[3];
+        boolean pressed = false;
+        String bs = s == null ? "none" : s.bridgeStatus;
+        int col = "live".equals(bs) ? C.MINT : "auth_error".equals(bs) ? C.RED
+                : ("stale".equals(bs) || "offline".equals(bs)) ? C.HOT : C.DIM;
+        bevel(c, l, tp, r, b, 16f, pressed ? C.al(C.PANEL2, 255) : C.al(C.PANEL, 215),
+                pressed ? C.lighten(C.MINT, 0.2f) : C.al(C.LINE2, 215), pressed ? 2.6f : 1.6f);
+        float bw2 = 7.2f, bgap = 7.2f;
+        float total = bw2 * 4f + bgap * 3f;
+        float bx = l + (r - l - total) / 2f, by = b - 26f;
+        for (int i = 0; i < 4; i++) {
+            float ph = (float) (((t / 620.0) + i * 0.22) % 1.0);
+            float hh = 8f + 22f * (0.35f + 0.65f * (float) Math.abs(Math.sin(ph * Math.PI)));
+            if (!"live".equals(bs)) hh = 6f + i * 2.5f;
+            rr(c, bx + i * (bw2 + bgap), by - hh, bx + i * (bw2 + bgap) + bw2, by, 2f, C.al(col, "live".equals(bs) ? 235 : 150));
+        }
+        dot(c, (l + r) / 2f, tp + 22f, 6f, col);
     }
 
     /** "C" button right of the notification bar: opens the theme-colour picker. */
@@ -7253,34 +7604,40 @@ public class CockpitView extends View {
     }
 
     private void drawLinkBtn(Canvas c, Snapshot s, long t) {
+        // 17.0.6Beta adjust (图2): 与正式版一致的游戏连接盒子（标题 + 状态/FPS + 右侧 4 根信号条 + 状态点），
+        // 宽度 228（正式版 330 减去小队键 96 与间隔 6）。
         float l = teleR[0], tp = teleR[1], r = teleR[2], b = teleR[3];
         boolean pressed = K_LINK.equals(pressedKey) || overlay;
         float lw = r - l, lh = b - tp;
-        float u = clamp(lw / 268f, 0.88f, 1.28f);   // every reading scales with the panel width
-        float tfs = Math.min(31f, 27f * u);
         String bs = s == null ? "none" : s.bridgeStatus;
-        int col = "live".equals(bs) ? C.MINT : "auth_error".equals(bs) ? C.RED
-                : ("stale".equals(bs) || "offline".equals(bs)) ? C.HOT : C.DIM;
+        boolean live = "live".equals(bs);
+        int col = live ? C.MINT : "auth_error".equals(bs) ? C.RED
+                : (("stale".equals(bs) || "offline".equals(bs)) ? C.HOT : C.DIM);
         bevel(c, l, tp, r, b, 16f, pressed ? C.al(C.PANEL2, 255) : C.al(C.PANEL, 215),
                 pressed ? C.lighten(C.MINT, 0.2f) : C.al(C.LINE2, 215), pressed ? 2.6f : 1.6f);
-        line(c, l + 20f, tp + 1.2f, l + 20f + 38f * u, tp + 1.2f, C.al(C.MINT, 215), 2.6f);
-        textC(c, "游戏连接", l + 20f, tp + lh * 0.44f, tfs, C.CREAM, Paint.Align.LEFT, true);
-        // signal bars + state dot stay on the title row so the second line is never crowded
-        float bw2 = 9f * Math.min(1.12f, u), bgap = 14f * Math.min(1.12f, u);
-        float bx = r - 22f - (bw2 * 4f + bgap * 3f), by = tp + lh * 0.46f;
+        float u = clamp(lw / 226f, 0.88f, 1.28f);
+        float tfs = Math.min(25f, 21f * u);
+        textCShrink(c, Lang.t("游戏连接"), l + 14f, tp + lh * 0.44f, tfs, 14f, C.CREAM, Paint.Align.LEFT, true, lw - 68f);
+        String sub;
+        if (preview) sub = Lang.t("预览模式");
+        else if (live) sub = perfSub(s);
+        else sub = "auth_error".equals(bs) ? Lang.t("口令被拒") : (("stale".equals(bs) || "offline".equals(bs)) ? Lang.t("数据停更") : Lang.t("等待游戏"));
+        textCShrink(c, sub, l + 14f, tp + lh * 0.80f, Math.min(17.5f, 15.5f * u), 9.5f,
+                live || preview ? C.CREAM : C.al(C.DIM, 235), Paint.Align.LEFT, true, lw - 68f);
+        // 信号条 + 状态点（同正式版盒子，仅按 228 宽缩放）
+        float bu = Math.min(1.16f, u), bw2 = 6f * bu, bgap = 9f * bu;
+        float sx = r - 12f - (3f * bgap + bw2), base = tp + lh * 0.42f;
         for (int i = 0; i < 4; i++) {
-            float ph = (float) (((t / 620.0) + i * 0.22) % 1.0);
-            float hh = (8f + 22f * (0.35f + 0.65f * (float) Math.abs(Math.sin(ph * Math.PI)))) * Math.min(1.18f, u);
-            if (!"live".equals(bs)) hh = 6f + i * 2.5f;
-            rr(c, bx + i * (bw2 + 5f * u), by - hh, bx + i * (bw2 + 5f * u) + bw2, by, 2f, C.al(col, "live".equals(bs) ? 235 : 150));
+            float hh = (7f + i * 5.5f) * bu;
+            if (live) {
+                double ph = ((t / 620.0) + i * 0.22) % 1.0;
+                hh *= 0.72f + 0.28f * (float) Math.abs(Math.sin(ph * Math.PI));
+            }
+            boolean on = live || preview || ("connecting".equals(bs) && i < 2);
+            rr(c, sx + i * (bw2 + bgap), base - hh, sx + i * (bw2 + bgap) + bw2, base, 1.5f * bu,
+                    C.al(on ? C.MINT : C.LINE2, on ? 235 : 120));
         }
-        dot(c, r - 22f, tp + 22f, 5f * Math.min(1.2f, u), col);
-        // second line carries the remaining two readings (latency is on the mode board) at the same
-        // size as the title; no ship name
-        String sub = "live".equals(bs) ? perfSub(s)
-                : ("auth_error".equals(bs) ? "口令被拒" : (("stale".equals(bs) || "offline".equals(bs)) ? "数据停更" : "等待游戏"));
-        textCShrink(c, sub, l + 20f, tp + lh * 0.82f, tfs, 16f,
-                "live".equals(bs) ? C.al(C.MINT, 240) : C.al(C.DIM, 225), Paint.Align.LEFT, true, lw - 40f);
+        dot(c, r - 14f, tp + 20f, 3.6f * Math.min(1.2f, u), col);
     }
 
     /**
@@ -10135,18 +10492,34 @@ public class CockpitView extends View {
             return true;
         }
         float px = ev.getX() / scale, py = ev.getY() / scale;
+        if (squadOpen) return onSquadTouch(ev, px, py);
         if (settingsOpen) return onSettingsTouch(ev, px, py);
         if (custOpen) return onCustTouch(ev, px, py);
         switch (ev.getActionMasked()) {
             case MotionEvent.ACTION_DOWN: {
                 lpFired = false;
                 holdBtn = null; holdFired = false;
+                // v5：点在中心圈光点上 → 记录，抬起时在光点旁显示成员 ID 3 秒
+                String dotHit = (!ringOpen && !vbActive && !overlay && !aiOpen) ? orbitDotAt(px, py) : null;
+                if (dotHit != null) {
+                    sqDotDownId = dotHit; sqDotDownX = px; sqDotDownY = py; sqDotMoved = false;
+                    pressedKey = null; downX = px; downY = py;
+                    invalidate();
+                    return true;
+                }
+                sqDotDownId = "";
                 Hit h = findHit(px, py);
                 pressedKey = h == null ? null : h.key;
                 downX = px; downY = py;
                 if (K_SETTINGS.equals(pressedKey) || K_NOTIF.equals(pressedKey)
                         || (pressedKey != null && (pressedKey.startsWith("emote:") || pressedKey.startsWith("ndel:")))) {
                     handler.postDelayed(longPress, pressedKey != null && pressedKey.startsWith("emote:") ? 420 : 650);
+                }
+                // 17.0.6Beta adjust: 长按中心圈 → 中心圈下方弹出语音识别大气泡（短按仍开/关环形菜单）
+                if (K_RING_CENTER.equals(pressedKey) && ringAllowed() && !aiOpen) {
+                    vbDown = true;
+                    handler.removeCallbacks(vbLong);
+                    handler.postDelayed(vbLong, 460);
                 }
                 // long-press any board tile or either card beside the health box → drag it to swap
                 int pending = -1;
@@ -10169,6 +10542,16 @@ public class CockpitView extends View {
                 return true;
             }
             case MotionEvent.ACTION_MOVE: {
+                if (!sqDotDownId.isEmpty()) {
+                    float mdx = px - sqDotDownX, mdy = py - sqDotDownY;
+                    if (mdx * mdx + mdy * mdy > 12f * 12f) { sqDotDownId = ""; sqDotMoved = true; }
+                    return true;
+                }
+                if (vbDown && !vbActive) {
+                    float ddx = px - downX, ddy = py - downY;
+                    if (ddx * ddx + ddy * ddy > 14f * 14f) { vbDown = false; handler.removeCallbacks(vbLong); pressedKey = null; invalidate(); }
+                    return true;
+                }
                 if (vitalsDrag) {
                     vitalDragX = px; vitalDragY = py;
                     int h = locAt(px, py);
@@ -10205,6 +10588,31 @@ public class CockpitView extends View {
             case MotionEvent.ACTION_UP: {
                 handler.removeCallbacks(longPress);
                 handler.removeCallbacks(vitalLong);
+                if (sqDotDownId != null && !sqDotDownId.isEmpty()) {
+                    String id = sqDotDownId; sqDotDownId = "";
+                    if (!sqDotMoved) {
+                        float[] hit = sqOrbitHits.get(id);
+                        sqOrbitLabelId = id;
+                        sqOrbitLabelUntil = now() + ORBIT_LABEL_MS;
+                        if (hit != null) { sqOrbitLabelX = hit[0]; sqOrbitLabelY = hit[1]; sqOrbitLabelR = hit[2]; }
+                        haptic(10);
+                    }
+                    invalidate();
+                    return true;
+                }
+                if (vbDown) {
+                    // v4 修复：长按已触发（lpFired/vbActive）→ 收尾语音气泡；短按（未触发长按）→ 正常开/关语音播报环形菜单（等待/断开/玩家/载具页均生效）
+                    vbDown = false;
+                    handler.removeCallbacks(vbLong);
+                    boolean wasLong = lpFired || vbActive;
+                    if (vbActive && "listening".equals(vbState)) vbEnd();
+                    if (!wasLong) {
+                        lpFired = false; pressedKey = null;
+                        haptic(14); toggleRing();
+                    }
+                    invalidate();
+                    return true;
+                }
                 if (vitalsDrag) {
                     int src = vitalDragLoc;
                     int dst = locAt(px, py);
@@ -10268,6 +10676,12 @@ public class CockpitView extends View {
             case MotionEvent.ACTION_CANCEL:
                 handler.removeCallbacks(longPress);
                 handler.removeCallbacks(vitalLong);
+                sqDotDownId = "";
+                if (vbDown || vbActive) {
+                    vbDown = false;
+                    handler.removeCallbacks(vbLong);
+                    if ("listening".equals(vbState)) vbEnd();
+                }
                 if (vitalsDrag) { cancelVitalDrag(); pressedKey = null; invalidate(); return true; }
                 if (holdBtn != null) { holdBtn.progress = 0f; holdBtn = null; }
                 dragging = false; dragId = null; dragHoverEmote = null; dragOver = false; pressedKey = null;
@@ -10279,6 +10693,27 @@ public class CockpitView extends View {
     }
 
     private void fire(String k) {
+        // 17.0.6Beta 小队屏 entry + overlay keys
+        if ("__squadopen".equals(k)) {
+            haptic(12);
+            commitInput();
+            if (settingsOpen || themeOpen || langOpen || custOpen || overlay) {
+                settingsOpen = false; themeOpen = false; langOpen = false; custOpen = false; overlay = false;
+            }
+            squadOpen = true; squadAt = now(); squadErrMsg = ""; squadKickAsk = "";
+            sqOrbit.clear(); sqOrbitOut.clear(); sqOrbitScene = -1;
+            sqOrbitHits.clear(); sqOrbitLabelId = ""; sqOrbitLabelUntil = 0L;
+            sqDevMenu = null; sqDevMsg = ""; sqDevAt = 0L;
+            vbActive = false; vbDown = false; handler.removeCallbacks(vbLong);
+            rebuildHits(); invalidate();
+            if (listener != null) listener.onSquadApi("state", new JSONObject());
+            if (!preview && listener != null) {
+                // v5：不再自动建房/自动读剪贴板 —— 由用户在「创建小队 / 加入小队」页手动操作
+                sqDevList = null; sqDevRequest(false);
+            }
+            return;
+        }
+        if (k != null && (k.startsWith("sq:") || k.startsWith("sqfield:"))) { haptic(12); fireSquad(k); return; }
         // 17.0.0 settings page navigation & actions
         if ("__setopen".equals(k)) { haptic(12); settingsOpen = true; settingsAt = now(); settingsTabAt = now(); settingsScroll = 0f; rebuildHits(); invalidate(); return; }
         if ("__setexit".equals(k)) { haptic(12); setSettingsOpen(false); return; }
@@ -10717,4 +11152,1871 @@ public class CockpitView extends View {
             else sendAction(holdBtn.id);
         }
     }
+
+    // =====================================================================
+    // 17.0.6Beta 小队远程信息共享 —— 全屏小队屏（与 app/public/cockpit.js 同版式同配色）
+    // =====================================================================
+    private static void set4(float[] r, float x, float y, float w, float h) { r[0] = x; r[1] = y; r[2] = x + w; r[3] = y + h; }
+
+    /** Static geometry of the squad page (called from layout(); circles/toggles are drawn from these). */
+    private void layoutSquad() {
+        set4(squadBackR, W - M - 186f - 102f, 19f, 204f, 58f);
+        float x0 = M + 10f, x1 = W - M - 10f, y0 = 96f, y1 = DH - M - 10f, gap = 18f;
+        float pw = (x1 - x0 - gap) / 2f;
+        float lx = x0, ly = y0;
+        set4(squadFieldR[0], lx + 26f, ly + 140f, pw - 52f, 62f);
+        set4(squadCreateR, lx + 26f, ly + 222f, pw - 52f, 70f);
+        float rx = x0 + pw + gap, ry = y0;
+        set4(squadFieldR[1], rx + 26f, ry + 140f, pw - 52f, 56f);
+        float halfW = (pw - 52f - 14f) / 2f;
+        set4(squadFieldR[2], rx + 26f, ry + 230f, halfW, 56f);
+        set4(squadFieldR[3], rx + 26f + halfW + 14f, ry + 230f, halfW, 56f);
+        set4(squadJoinR, rx + 26f, ry + 328f, pw - 52f, 70f);
+        // 17.0.6Beta v5：移动端小队未连接页 = 上下两板块（创建在上 / 加入在下）可滑动，高度按教程换行动态计算
+        layoutSquadForm(M + 10f, W - M - 10f, 96f);
+        sqFormScrollMax = Math.max(0f, sqFormTotal - (y1 - y0));
+        // ---- 已加入：顶条（重新生成 / 复制邀请码 / 离开 / 语音告警）+ 成员列表滚动区 + 对讲机底栏
+        float xl0 = M + 10f, xl1 = W - M - 10f;
+        // 17.0.6Beta adjust（移动端字号放大）：顶条更高、按钮更大
+        float bh = 52f, by = 92f + 12f;
+        float bx = xl1 - 12f;
+        bx -= 168f; set4(squadLeaveR, bx, by, 168f, bh); bx -= 10f;
+        bx -= 158f; set4(squadRotateR, bx, by, 158f, bh); bx -= 10f;
+        bx -= 178f; set4(squadInviteR, bx, by, 178f, bh); bx -= 10f;
+        bx -= 180f; set4(squadAlertsR, bx, by, 180f, bh);
+        // list / bottom-bar bands (shared with drawSquadRoom + onSquadTouch)
+        sqBarTop = DH - M - 10f - SQ_BAR_H;
+        sqListTop = 176f;
+        sqListBottom = sqBarTop - 12f;
+        // radio bottom bar（v4 单行重排，无左侧文字列 / 无水印）：
+        //   [关闭][保持开启][按下说话] | [麦克风 开][扬声器 开] | [图标+▼+麦克风音量] [图标+▼+接收音量] | [按住说话 / 状态]
+        float rowH = 78f, rowY = sqBarTop + (SQ_BAR_H - rowH) / 2f;
+        float barX = xl0 + 14f;
+        float segW = 112f, segGap = 6f;
+        set4(sqRadioOffR, barX, rowY, segW, rowH); barX += segW + segGap;
+        set4(sqRadioVoxR, barX, rowY, segW, rowH); barX += segW + segGap;
+        set4(sqRadioPttModeR, barX, rowY, segW, rowH); barX += segW + 12f;
+        float togW = 150f, togGap = 6f;
+        set4(sqMicR, barX, rowY, togW, rowH); barX += togW + togGap;
+        set4(sqSpkR, barX, rowY, togW, rowH); barX += togW + 12f;
+        float pttW = 196f;
+        float pttX = xl1 - 14f - pttW;
+        set4(sqPttBtnR, pttX, rowY, pttW, rowH);
+        float volGap = 10f;
+        float volW = Math.max(170f, (pttX - 12f - barX - volGap) / 2f);
+        set4(sqSliderR[0], barX, rowY, volW, rowH); barX += volW + volGap;
+        set4(sqSliderR[1], barX, rowY, Math.max(170f, pttX - 12f - barX), rowH);
+        // 设备菜单触发区：音量块左侧的图案标志（含其正上方的倒三角 ▼）
+        set4(sqDevMicR, sqSliderR[0][0], sqSliderR[0][1], 50f, rowH);
+        set4(sqDevSpkR, sqSliderR[1][0], sqSliderR[1][1], 50f, rowH);
+    }
+
+    private boolean squadJoined() {
+        return squadUi != null && squadUi.room != null && squadUi.room.members != null && !squadUi.room.members.isEmpty();
+    }
+
+    public boolean isSquadOpen() { return squadOpen; }
+
+    /** Back key / back button: leave the squad page (never leaves the room). */
+    public void closeSquad() {
+        if (!squadOpen) return;
+        commitInput();
+        squadStopPttHold();
+        squadOpen = false; pressedKey = null; squadKickAsk = ""; sqSliderDrag = null; sqTapId = null; sqDragScroll = false;
+        // 从小队页返回主界面：光点重新从 0 渐显（进场动画可见）
+        sqOrbit.clear(); sqOrbitOut.clear(); sqOrbitScene = -1;
+        sqOrbitHits.clear(); sqOrbitLabelId = ""; sqOrbitLabelUntil = 0L;
+        sqDevMenu = null;
+        sqFormPress = null; sqFormDragging = false; sqFormMoved = false;
+        rebuildHits(); invalidate();
+    }
+
+    /** Activity.onPause: never leave a press-to-talk / radio transmit request hanging in the background. */
+    public void onAppPause() {
+        squadStopPttHold();
+        if (vbDown || "listening".equals(vbState)) {
+            vbDown = false; handler.removeCallbacks(vbLong);
+            if ("listening".equals(vbState)) vbEnd();
+        }
+        if (inputField != null && inputField.startsWith("sq_")) commitInput();
+    }
+
+    /** 松开对讲机“按住说话” / 关闭 PTT 模式 / 离开页面时收尾，保证不会一直处于发射状态。 */
+    private void squadStopPttHold() {
+        if (sqPttVoxDown) {
+            sqPttVoxDown = false;
+            squadRadioPost("ptt", false);
+        }
+        sqSliderDrag = null;
+    }
+
+    public void setSquadVoiceAlerts(boolean on) { squadVoiceAlerts = on; invalidate(); }
+
+    private void squadToast(String text, String type) {
+        squadToast = text == null ? "" : text; squadToastType = type == null ? "dim" : type; squadToastAt = now();
+    }
+
+    private static String squadErrText(String code) {
+        if ("room_full".equals(code)) return Lang.t("房间已满");
+        if ("bad_code".equals(code)) return Lang.t("小队码错误或房间已关闭");
+        if ("unreachable".equals(code) || "p2p_failed".equals(code)) return Lang.t("无法连接房主，请检查同一 Wi‑Fi 与防火墙");
+        if ("bad_request".equals(code)) return Lang.t("请填写房主地址与 6 位小队码");
+        if ("squad_disabled".equals(code)) return Lang.t("当前版本桥接不支持小队");
+        if ("net".equals(code)) return Lang.t("桥接未响应");
+        return Lang.t("小队服务未就绪");
+    }
+
+    private void requestSquadState() { if (listener != null) listener.onSquadApi("state", new JSONObject()); }
+
+    private void requestInviteIfNeeded() {
+        if (squadUi == null || !"host".equals(squadUi.role)) return;
+        if (squadUi.invite != null && !squadUi.invite.isEmpty()) return;
+        if (listener != null) listener.onSquadInvite();
+    }
+
+    /** REST answers from MainActivity (state / create / join / leave / rotate / kick). */
+    public void onSquadApiResult(String action, boolean ok, JSONObject json, String err) {
+        boolean wasBusy = squadBusy != null;
+        squadBusy = null;
+        if ("state".equals(action)) {
+            if (ok && json != null) applySquadState(SquadState.parseState(json));
+            if (squadOpen && squadJoined() && !preview && "host".equals(squadUi.role)) requestInviteIfNeeded();
+            invalidate();
+            return;
+        }
+        if ("devices".equals(action)) {
+            // v4：音频设备枚举结果
+            if (ok && json != null) {
+                JSONArray arr = json.optJSONArray("devices");
+                sqDevList = arr == null ? new JSONArray() : arr;
+                if (squadUi.radio == null) squadUi.radio = new SquadState.Radio();
+                squadUi.radio.micDevice = json.optString("micDevice", "");
+                squadUi.radio.speakerDevice = json.optString("speakerDevice", "");
+                squadUi.radio.micDeviceName = json.optString("micDeviceName", "");
+                squadUi.radio.speakerDeviceName = json.optString("speakerDeviceName", "");
+                sqDevMsg = json.optString("message", "");
+            } else {
+                sqDevList = new JSONArray();
+                sqDevMsg = squadErrText("net");
+            }
+            invalidate();
+            return;
+        }
+        if ("radio".equals(action)) {
+            // 17.0.6Beta adjust: 对讲机设置 / PTT 状态回包 —— 以桥接返回的 radio 为准
+            if (ok && json != null) {
+                JSONObject ro = json.optJSONObject("radio");
+                if (ro != null) squadUi.radio = SquadState.parseRadio(ro);
+                if (!json.optBoolean("ok", true)) {
+                    String msg = json.optString("message", "");
+                    if (msg.isEmpty()) msg = json.optString("hint", "");
+                    squadToast(msg.isEmpty() ? squadErrText(json.optString("error", "")) : msg, "err");
+                }
+            } else {
+                // 桥接没响应：本地态回滚为“关闭”，避免一直误以为在发射
+                if (squadUi.radio != null) { squadUi.radio.mode = "off"; squadUi.radio.transmitting = false; squadUi.radio.active = false; }
+                squadToast(squadErrText("net"), "err");
+            }
+            invalidate();
+            return;
+        }
+        if (ok && json != null) {
+            boolean success = json.optBoolean("ok", true);
+            String ec = json.optString("error", "");
+            if (!"join".equals(action) && "bad_code".equals(ec)) success = false;
+            if ("create".equals(action) || "join".equals(action)) {
+                if (success) {
+                    applySquadState(SquadState.parseState(json));
+                    squadErrMsg = "";
+                    String okText;
+                    if ("join".equals(action)) okText = Lang.t("已加入小队");
+                    else okText = Lang.t("已创建小队，点「复制邀请码」发给队友");
+                    squadToast(okText, "ok");
+                    if ("host".equals(squadUi.role)) requestInviteIfNeeded();
+                    else if (ok) requestSquadState();
+                } else {
+                    String hint = json.optString("hint", "");
+                    squadErrMsg = hint.isEmpty() ? squadErrText(ec) : hint;
+                }
+            } else if ("leave".equals(action)) {
+                boolean wasHost = "host".equals(squadUi.role);
+                squadUi.room = null; squadUi.role = ""; squadUi.invite = ""; squadKickAsk = "";
+                squadStopPttHold(); sqExpanded.clear(); sqExpAnim.clear(); sqTrack.clear(); sqScroll = sqScrollTarget = sqScrollMax = 0f;
+                sqInterruptAt.clear(); sqOrbit.clear(); sqOrbitHits.clear(); sqOrbitLabelId = ""; sqOrbitLabelUntil = 0L;
+                squadToast(Lang.t(wasHost ? "已解散小队" : "已离开小队"), "ok");
+                requestSquadState();
+            } else if ("rotate".equals(action)) {
+                String inv = json.optString("invite", "");
+                if (!inv.isEmpty()) squadUi.invite = inv; else requestInviteIfNeeded();
+                squadToast(Lang.t("已重新生成邀请码"), "ok");
+                requestSquadState();
+            } else if ("kick".equals(action)) {
+                squadKickAsk = "";
+                squadToast(Lang.t("已移出该队员"), "dim");
+                requestSquadState();
+            }
+        } else {
+            String msg;
+            if (!ok || json == null) msg = squadErrText("net");
+            else {
+                String hint = json.optString("hint", "");
+                msg = hint.isEmpty() ? squadErrText(json.optString("error", "")) : hint;
+            }
+            if ("create".equals(action) || "join".equals(action)) squadErrMsg = msg; else squadToast(msg, "err");
+        }
+        if (wasBusy) rebuildHits();
+        invalidate();
+    }
+
+    public void applySquadState(SquadState.Ui ui) {
+        if (ui == null) return;
+        String oldSelf = squadUi == null ? "" : squadUi.selfId;
+        squadUi = ui;
+        if (squadUi.selfId == null || squadUi.selfId.isEmpty()) squadUi.selfId = oldSelf;
+        if (!squadJoined()) { squadUi.role = ""; squadUi.invite = ""; }
+        else if (squadUi.role == null || squadUi.role.isEmpty()) {
+            squadUi.role = (!squadUi.selfId.isEmpty() && squadUi.selfId.equals(squadUi.room.hostId)) ? "host" : "member";
+        }
+        if ("host".equals(squadUi.role) && squadOpen) requestInviteIfNeeded();
+        if (squadUi.room == null || squadUi.room.members == null || squadUi.room.members.isEmpty()) {
+            sqExpanded.clear(); sqExpAnim.clear(); sqTrack.clear(); sqScroll = sqScrollTarget = sqScrollMax = 0f;
+            sqInterruptAt.clear(); sqOrbit.clear();
+        }
+        rebuildHits(); invalidate();
+    }
+
+    /** SSE `squad`: full room snapshot (selfId is injected by the local bridge). */
+    public void onSquadRoom(SquadState.Room room) {
+        if (room == null) return;
+        if (squadUi == null) squadUi = new SquadState.Ui();
+        squadUi.room = room;
+        if (room.selfId != null && !room.selfId.isEmpty()) squadUi.selfId = room.selfId;
+        String role = (!squadUi.selfId.isEmpty() && squadUi.selfId.equals(room.hostId)) ? "host" : "member";
+        squadUi.role = role;
+        if ("member".equals(role)) squadUi.invite = "";
+        squadUi.error = "";
+        if (squadBusy != null && ("create".equals(squadBusy) || "join".equals(squadBusy))) squadBusy = null;
+        if ("host".equals(role) && squadOpen) requestInviteIfNeeded();
+        rebuildHits(); invalidate();
+    }
+
+    /** SSE `squad_event`: teammate downed/dead/low hull/shield break/offline or self kicked/disbanded. */
+    public void onSquadEvent(SquadState.Ev ev) {
+        if (ev == null || ev.type == null || ev.type.isEmpty()) return;
+        // 17.0.6Beta adjust：量子中断 —— 对应成员栏转黄并持续 4 秒（不弹横幅不播报）
+        if ("member.quantum_interrupt".equals(ev.type)) {
+            String mid = ev.memberId;
+            if ((mid == null || mid.isEmpty()) && ev.name != null && squadUi.room != null && squadUi.room.members != null) {
+                for (SquadState.Member mm : squadUi.room.members) if (ev.name.equals(mm.name)) { mid = mm.id; break; }
+            }
+            if (mid != null && !mid.isEmpty()) sqInterruptAt.put(mid, now() + 4000L);
+            invalidate(); return;
+        }
+        boolean self = ev.memberId != null && !ev.memberId.isEmpty() && ev.memberId.equals(squadUi.selfId);
+        String t = ev.type;
+        if ("room.disbanded".equals(t)) {
+            squadUi.room = null; squadUi.role = ""; squadUi.invite = ""; squadKickAsk = "";
+            squadToast(Lang.t("小队已解散"), "red"); haptic(22);
+            requestSquadState(); rebuildHits(); invalidate(); return;
+        }
+        if ("member.kicked".equals(t) && self) {
+            squadUi.room = null; squadUi.role = ""; squadUi.invite = ""; squadKickAsk = "";
+            squadToast(Lang.t("你已被房主移出小队"), "red"); haptic(22);
+            requestSquadState(); rebuildHits(); invalidate(); return;
+        }
+        if (self) return;
+        String n = ev.name == null || ev.name.isEmpty() ? Lang.t("队友") : ev.name;
+        String text = null, type = "dim";
+        boolean voice = false;
+        if ("member.downed".equals(t)) { text = Lang.f("队友 {0} 倒地，注意救援！", n); type = "red"; voice = true; }
+        else if ("member.dead".equals(t)) { text = Lang.f("队友 {0} 阵亡", n); type = "red"; voice = true; }
+        else if ("member.respawn".equals(t)) { text = Lang.f("队友 {0} 已重生", n); type = "ok"; voice = true; }
+        else if ("member.low_hull".equals(t)) { text = Lang.f("队友 {0} 船体过低", n); type = "orange"; voice = true; }
+        else if ("member.shield_break".equals(t)) {
+            // 17.0.6Beta adjust: 巡航模式 (NAV) 护盾关闭属正常现象 —— 不发提示、不播报
+            if (SquadState.isNav(squadMember(ev.memberId))) return;
+            text = Lang.f("队友 {0} 护盾被击破", n); type = "orange"; voice = true;
+        }
+        else if ("member.offline".equals(t)) { text = Lang.f("队友 {0} 已离线", n); type = "dim"; }
+        else if ("member.online".equals(t)) { text = Lang.f("队友 {0} 已上线", n); type = "ok"; }
+        else if ("member.kicked".equals(t)) { text = Lang.f("队友 {0} 已离开小队", n); type = "dim"; }
+        if (text == null) return;
+        squadToast(text, type);
+        if ("red".equals(type)) haptic(22);
+        if (voice && squadVoiceAlerts && listener != null) listener.onSquadSpeak(text);
+        invalidate();
+    }
+
+    public void onSquadInvite(String invite) {
+        if (invite != null && !invite.isEmpty()) {
+            squadUi.invite = invite;   // v5：只回填，不自动复制；由用户点「复制邀请码」
+            invalidate();
+        }
+    }
+
+    // ---- 17.0.6Beta adjust: 长按主界面中心圈 → 语音识别大气泡（原小队界面的语音识别整体移到这里）
+    private void vbBegin() {
+        vbActive = true; vbAt = now(); vbUntil = 0L; vbText = ""; vbReply = ""; vbMsg = ""; vbState = "listening";
+        haptic(20);
+        if (preview || listener == null) {
+            vbState = "error"; vbMsg = Lang.t("请先连接桥接以使用语音识别"); vbUntil = now() + 2600L;
+            invalidate(); return;
+        }
+        listener.onSquadPtt(true);
+        invalidate();
+    }
+
+    private void vbEnd() {
+        if (!"listening".equals(vbState)) return;
+        vbState = "busy"; vbAt = now();
+        haptic(8);
+        if (listener != null) listener.onSquadPtt(false);
+        invalidate();
+    }
+
+    public void onSquadPttResult(boolean press, boolean ok, JSONObject json, String err) {
+        if (!vbActive) { invalidate(); return; }
+        if (press) {
+            if (!"listening".equals(vbState)) { invalidate(); return; }
+            boolean fail = !ok || json == null;
+            String msg = "";
+            if (!fail) {
+                boolean jok = json.optBoolean("ok", true);
+                String st = json.optString("status", "");
+                if (!jok || (!st.isEmpty() && !"listening".equals(st))) {
+                    fail = true;
+                    msg = json.optString("message", "");
+                    if (msg.isEmpty()) msg = json.optString("hint", "");
+                }
+            }
+            if (fail) {
+                vbState = "error"; vbAt = now(); vbUntil = now() + 4000L;
+                vbMsg = msg.isEmpty() ? Lang.t("语音识别不可用") : msg;
+            }
+        } else {
+            if (ok && json != null) {
+                String text = json.optString("text", "");
+                String reply = json.optString("reply", "");
+                if (json.optBoolean("ok", false) || !text.isEmpty()) {
+                    vbState = "result"; vbAt = now(); vbText = text; vbReply = reply; vbMsg = "";
+                    vbUntil = now() + (reply.isEmpty() ? 7000L : 12000L);
+                } else {
+                    vbState = "error"; vbAt = now(); vbUntil = now() + 4500L;
+                    String msg = json.optString("message", "");
+                    if (msg.isEmpty()) msg = json.optString("hint", "");
+                    vbMsg = msg.isEmpty() ? Lang.t("未识别到语音") : msg;
+                }
+            } else {
+                vbState = "error"; vbAt = now(); vbUntil = now() + 4500L;
+                vbMsg = Lang.t("未能连接语音服务");
+            }
+        }
+        invalidate();
+    }
+
+    /** 中心圈下方弹出的大语音气泡：listening（波形）/ busy（转圈）/ result（识别文本 + 星声回复）/ error。 */
+    private void drawVoiceBubble(Canvas c, long t) {
+        if (!vbActive) return;
+        long n = now();
+        boolean listening = "listening".equals(vbState), busy = "busy".equals(vbState), result = "result".equals(vbState);
+        if (!listening && !busy && vbUntil > 0L && n > vbUntil) { vbActive = false; return; }
+        float bw = clamp(W * 0.44f, 420f, 700f);
+        float bh = result ? 150f : 128f;
+        float bx = W / 2f - bw / 2f;
+        float by = Math.min(logoCy + logoSize * 0.5f + 30f, DH - 20f - bh);
+        float a = clamp01((n - vbAt) / 160f);
+        float ea = Fx.smooth(a);
+        int acc = result || listening || busy ? C.MINT : C.RED;
+        float pul = Fx.wave(t, 900f, 0f);
+        c.save();
+        c.translate(W / 2f, by + bh);
+        float sc = 0.94f + 0.06f * ea;
+        c.scale(sc, sc);
+        c.translate(-W / 2f, -(by + bh));
+        // 尾巴（指向中心圈）
+        Paint ptri = tp;
+        ptri.reset(); ptri.setAntiAlias(true); ptri.setStyle(Paint.Style.FILL); ptri.setColor(C.al(acc, (int) (200 * ea)));
+        android.graphics.Path tri = new android.graphics.Path();
+        tri.moveTo(W / 2f - 13f, by + 2f); tri.lineTo(W / 2f + 13f, by + 2f); tri.lineTo(W / 2f, by - 14f); tri.close();
+        c.drawPath(tri, ptri);
+        int fill = listening || busy ? C.al(C.mix(C.PANEL2, acc, 0.16f), 250) : C.al(C.PANEL2, 248);
+        bevel(c, bx, by, bx + bw, by + bh, 22f, fill, C.al(acc, listening ? (int) (200 + 55 * pul) : 235), listening ? 2.2f + 0.8f * pul : 2.0f);
+        float lx = bx + 28f;
+        // 标题行
+        String title, sub;
+        if (listening) { title = Lang.t("正在聆听…"); sub = Lang.t("松开结束 · 说出你的问题或指令"); }
+        else if (busy) { title = Lang.t("识别中…"); sub = Lang.t("正在识别你的语音"); }
+        else if (result) { title = Lang.t("语音识别"); sub = ""; }
+        else { title = Lang.t("语音识别不可用"); sub = Lang.t("松开后自动收起重试 · 靠近麦克风说话"); }
+        if (result) {
+            String q = vbText == null || vbText.isEmpty() ? Lang.t("未识别到语音") : ("“" + vbText + "”");
+            textCShrink(c, q, lx, by + 46f, 22f, 13f, C.al(C.CREAM, 250), Paint.Align.LEFT, true, bw - 56f);
+            if (vbReply != null && !vbReply.isEmpty()) {
+                textCShrink(c, Lang.t("星声：") + vbReply, lx, by + 78f, 16.5f, 11f, C.al(C.MINT, 248), Paint.Align.LEFT, true, bw - 56f);
+            }
+        } else if (!listening) {
+            textCShrink(c, title, lx, by + 46f, 24f, 14f, C.al("error".equals(vbState) ? C.lighten(C.RED, 0.2f) : C.CREAM, 250), Paint.Align.LEFT, true, bw - 56f);
+            textCShrink(c, sub, lx, by + 80f, 15.5f, 10f, C.al(C.DIM, 235), Paint.Align.LEFT, false, bw - 56f);
+            if (busy) {
+                for (int i = 0; i < 3; i++) {
+                    float ph = (float) (((t / 520.0) + i * 0.22) % 1.0);
+                    dot(c, bx + bw - 62f + i * 18f, by + 42f, 4.5f, C.al(C.MINT, 90 + (int) (150 * Math.abs(Math.sin(ph * Math.PI)))));
+                }
+            }
+        } else {
+            textCShrink(c, title, lx, by + 38f, 20f, 13f, C.al(C.lighten(C.MINT, 0.25f), 250), Paint.Align.LEFT, true, bw * 0.42f);
+            float nBars = 23f, barW = 5f, gap = 7f, total = nBars * barW + (nBars - 1) * gap;
+            float sx = W / 2f - total / 2f, midY = by + 84f;
+            for (int i = 0; i < 23; i++) {
+                float env = 0.45f + 0.55f * (float) Math.abs(Math.sin(i * 0.33 + 1.1));
+                float ph = (float) Math.abs(Math.sin(t * 0.0072 + i * 0.62));
+                float hh = 8f + 34f * ph * env;
+                rr(c, sx + i * (barW + gap), midY - hh / 2f, sx + i * (barW + gap) + barW, midY + hh / 2f, barW / 2f, C.al(mintMix(i), 220));
+            }
+            textMShrink(c, sub, W / 2f, by + bh - 16f, 12.5f, 9f, C.al(C.DIM, 230), Paint.Align.CENTER, false, bw - 50f);
+        }
+        c.restore();
+    }
+
+    /** 波形柱配色：主体薄荷蓝，中段偶尔透出主题色高光（与星盒既有波形动效一致）。 */
+    private int mintMix(int i) {
+        if (i == 11 || i == 12) return C.lighten(C.MINT, 0.35f);
+        return i < 4 || i > 18 ? C.al(C.MINT, 160) : C.MINT;
+    }
+
+    // ---- 17.0.6Beta adjust: 对讲机（保持开启 / 按下说话 / 麦克风 / 扬声器 / 两条音量滑条）
+    private SquadState.Member squadMember(String id) {
+        if (squadUi == null || squadUi.room == null || squadUi.room.members == null || id == null) return null;
+        for (SquadState.Member m : squadUi.room.members) if (m != null && id.equals(m.id)) return m;
+        return null;
+    }
+
+    /** 乐观更新本地 radio 状态 + 有桥接时 POST /api/squad/radio。 */
+    private void squadRadioPost(String field, Object value) {
+        if (squadUi.radio == null) squadUi.radio = new SquadState.Radio();
+        SquadState.Radio rd = squadUi.radio;
+        if ("mode".equals(field)) rd.mode = String.valueOf(value);
+        else if ("micOn".equals(field)) rd.micOn = Boolean.TRUE.equals(value);
+        else if ("speakerOn".equals(field)) rd.speakerOn = Boolean.TRUE.equals(value);
+        else if ("micVolume".equals(field)) rd.micVolume = clampVol200(value);
+        else if ("speakerVolume".equals(field)) rd.speakerVolume = clampVol200(value);
+        else if ("micDevice".equals(field)) { rd.micDevice = value == null ? "" : String.valueOf(value); rd.micDeviceName = sqDevNameById("in", rd.micDevice); }
+        else if ("speakerDevice".equals(field)) { rd.speakerDevice = value == null ? "" : String.valueOf(value); rd.speakerDeviceName = sqDevNameById("out", rd.speakerDevice); }
+        else if ("ptt".equals(field)) { rd.transmitting = Boolean.TRUE.equals(value); rd.active = rd.transmitting || "vox".equals(rd.mode); }
+        invalidate();
+        if (preview || listener == null) return;
+        JSONObject b = new JSONObject();
+        try {
+            if (value instanceof Boolean) b.put(field, (Boolean) value);
+            else if (value instanceof Number) b.put(field, ((Number) value).doubleValue());
+            else b.put(field, String.valueOf(value));
+        } catch (Exception ignored) {}
+        listener.onSquadApi("radio", b);
+    }
+
+    private static float clampVol200(Object v) {
+        double d = v instanceof Number ? ((Number) v).doubleValue() : 100.0;
+        if (Double.isNaN(d) || Double.isInfinite(d)) d = 100.0;
+        return (float) Math.max(0.0, Math.min(200.0, d));
+    }
+
+    private void squadSliderFromX(float px, boolean mic) {
+        float[] r = sqSliderR[mic ? 0 : 1];
+        // v4：与 drawSquadVolBlock 同一映射（文字区起点 r[0]+58 → r[2]-10）
+        float tx0 = r[0] + 58f, tx1 = r[2] - 10f;
+        float f = clamp01((px - tx0) / Math.max(1f, tx1 - tx0));
+        float vol = Math.round(f * 200f / 5f) * 5f;
+        if (squadUi.radio == null) squadUi.radio = new SquadState.Radio();
+        if (mic) squadUi.radio.micVolume = vol; else squadUi.radio.speakerVolume = vol;
+        invalidate();
+    }
+
+    /** 从已拉取的设备列表中按 id 找名称（找不到返回空串）。 */
+    private String sqDevNameById(String kind, String id) {
+        if (id == null || id.isEmpty() || sqDevList == null) return "";
+        try {
+            for (int i = 0; i < sqDevList.length(); i++) {
+                JSONObject d = sqDevList.optJSONObject(i);
+                if (d == null || !kind.equals(d.optString("kind", ""))) continue;
+                if (id.equals(d.optString("id", ""))) return d.optString("name", "");
+            }
+        } catch (Exception ignored) {}
+        return "";
+    }
+
+    private void sqDevRequest(boolean force) {
+        sqDevReqAt = now();
+        if (force) { sqDevList = null; sqDevMsg = ""; }
+        if (listener == null) { if (force) sqDevList = null; return; }
+        JSONObject b = new JSONObject();
+        try { b.put("force", force); } catch (Exception ignored) {}
+        listener.onSquadApi("devices", b);
+    }
+
+    /** 从任意文本中提取 SBX1-... 邀请码。 */
+    private static String sqExtractInvite(String text) {
+        if (text == null || text.isEmpty()) return "";
+        try {
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile("SBX1-[A-Za-z0-9_\\-]+").matcher(text);
+            if (m.find()) {
+                String s = m.group();
+                return s.length() > 2000 ? "" : s;
+            }
+        } catch (Exception ignored) {}
+        return "";
+    }
+
+    /** v5：不再自动读剪贴板加入（保留空实现，兼容旧回调接口）。 */
+    public void onSquadClipboard(String text) { }
+
+    private void sqJoinNow(String inv, String host, String code) {
+        if (inv == null) inv = "";
+        if (host == null) host = "";
+        if (code == null) code = "";
+        if (preview || listener == null) return;
+        if (squadBusy != null) {
+            final String fi = inv, fh = host, fc = code;
+            handler.postDelayed(new Runnable() {
+                @Override public void run() {
+                    if (squadOpen && listener != null && squadBusy != null) sqJoinNow(fi, fh, fc);
+                }
+            }, 450);
+            return;
+        }
+        if (inv.isEmpty() && (host.isEmpty() || !code.matches("\\d{6}"))) {
+            squadErrMsg = host.isEmpty() && code.isEmpty()
+                    ? Lang.t("请把房主发来的邀请码粘贴到「邀请码」栏，再点「加入小队」")
+                    : Lang.t("请填写房主地址与 6 位小队码");
+            invalidate();
+            return;
+        }
+        squadBusy = "join"; squadErrMsg = "";
+        JSONObject b = new JSONObject();
+        try {
+            if (!inv.isEmpty()) { b.put("inviteCode", inv); b.put("auto", true); }
+            else { b.put("host", host); b.put("code", code); }
+        } catch (Exception ignored) {}
+        rebuildHits(); invalidate();
+        listener.onSquadApi("join", b);
+    }
+
+    private void fireSquad(String k) {
+        if ("sq:back".equals(k)) { closeSquad(); return; }
+        if ("sq:create".equals(k)) {
+            commitInput();
+            if (squadBusy != null) return;
+            squadBusy = "create"; squadErrMsg = ""; haptic(12); rebuildHits(); invalidate();
+            JSONObject b = new JSONObject();
+            try { b.put("roomName", squadFormRoom == null ? "" : squadFormRoom.trim()); } catch (Exception ignored) {}
+            if (listener != null) listener.onSquadApi("create", b);
+            return;
+        }
+        if ("sq:join".equals(k)) {
+            commitInput();
+            if (squadBusy != null) return;
+            String raw = squadFormInvite == null ? "" : squadFormInvite.trim();
+            String inv = sqExtractInvite(raw);
+            if (inv.isEmpty()) inv = raw;
+            String host = squadFormHost == null ? "" : squadFormHost.trim();
+            String code = squadFormCode == null ? "" : squadFormCode.trim();
+            if (!inv.isEmpty() && !inv.startsWith("SBX1-")) {
+                squadErrMsg = Lang.t("邀请码格式不正确：应以 SBX1- 开头");
+                invalidate(); return;
+            }
+            sqJoinNow(inv, host, code);
+            return;
+        }
+        if ("sq:leave".equals(k)) {
+            commitInput();
+            if (squadBusy != null) return;
+            squadBusy = "leave"; squadErrMsg = ""; haptic(12); rebuildHits(); invalidate();
+            if (listener != null) listener.onSquadApi("leave", new JSONObject());
+            return;
+        }
+        if ("sq:rotate".equals(k)) {
+            if (squadBusy != null) return;
+            if (listener != null) listener.onSquadApi("rotate", new JSONObject());
+            return;
+        }
+        if ("sq:devrefresh".equals(k)) {
+            haptic(10); sqDevMsg = "";
+            sqDevRequest(true);
+            invalidate();
+            return;
+        }
+        if ("sq:devclose".equals(k)) { sqDevMenu = null; pressedKey = null; invalidate(); return; }
+        if ("sq:dev:mic".equals(k) || "sq:dev:spk".equals(k)) {
+            String kind = k.endsWith("mic") ? "mic" : "spk";
+            boolean opening = !kind.equals(sqDevMenu);
+            sqDevMenu = opening ? kind : null;
+            sqDevAt = now(); pressedKey = null; haptic(10);
+            // 每次拉出菜单都刷新一次设备列表（8 秒缓存内不重复打桥接；上次失败或从未拉取则立即拉）
+            if (opening && (sqDevList == null || now() - sqDevReqAt > 8000L)) sqDevRequest(false);
+            invalidate();
+            return;
+        }
+        if (k.startsWith("sq:devpick:")) {
+            String rest = k.substring("sq:devpick:".length());
+            int p = rest.indexOf(':');
+            String kind = p < 0 ? "" : rest.substring(0, p), id = p < 0 ? "" : rest.substring(p + 1);
+            sqDevMenu = null; pressedKey = null; haptic(12);
+            if ("mic".equals(kind)) squadRadioPost("micDevice", id);
+            else if ("spk".equals(kind)) squadRadioPost("speakerDevice", id);
+            invalidate();
+            return;
+        }
+        if ("sq:invite".equals(k)) {
+            String inv = squadUi.invite == null ? "" : squadUi.invite;
+            if (inv.isEmpty()) { requestInviteIfNeeded(); squadToast(Lang.t("正在生成邀请码…"), "dim"); invalidate(); return; }
+            if (listener != null) listener.onSquadCopy(inv);
+            squadToast(Lang.t("已复制邀请码，本局小队存续期间一直有效"), "ok"); invalidate();
+            return;
+        }
+        if (k.startsWith("sq:radio:")) {
+            // 17.0.6Beta adjust: 对讲机模式 / 麦克风 / 扬声器
+            String what = k.substring(9);
+            if ("mic".equals(what)) {
+                squadRadioPost("micOn", !(squadUi.radio != null && squadUi.radio.micOn));
+            } else if ("spk".equals(what)) {
+                squadRadioPost("speakerOn", !(squadUi.radio != null && squadUi.radio.speakerOn));
+            } else if ("off".equals(what) || "vox".equals(what) || "ptt".equals(what)) {
+                if (!"ptt".equals(what)) squadStopPttHold();
+                squadRadioPost("mode", what);
+            }
+            haptic(10); invalidate();
+            return;
+        }
+        if ("sq:alerts".equals(k)) {
+            squadVoiceAlerts = !squadVoiceAlerts;
+            if (listener != null) listener.onSquadVoiceAlerts(squadVoiceAlerts);
+            invalidate();
+            return;
+        }
+        if (k.startsWith("sq:kick:")) {
+            String id = k.substring(8);
+            if (id.equals(squadKickAsk) && now() - squadKickAt < 4000) {
+                squadKickAsk = ""; haptic(16);
+                JSONObject b = new JSONObject();
+                try { b.put("memberId", id); } catch (Exception ignored) {}
+                if (listener != null) listener.onSquadApi("kick", b);
+            } else {
+                squadKickAsk = id; squadKickAt = now();
+                squadToast(Lang.t("再次点击确认踢出"), "orange");
+            }
+            invalidate();
+            return;
+        }
+        if (k.startsWith("sqfield:")) {
+            int idx = 0;
+            try { idx = Integer.parseInt(k.substring(8)); } catch (Exception ignored) {}
+            idx = Math.max(0, Math.min(3, idx));
+            commitInput();
+            inputField = SQUAD_INPUT_KEYS[idx];
+            String cur = idx == 0 ? squadFormRoom : (idx == 1 ? squadFormHost : (idx == 2 ? squadFormCode : squadFormInvite));
+            inputText = cur == null ? "" : cur;
+            inputCursor = inputText.length();
+            squadErrMsg = "";
+            if (listener != null) listener.onInputRequested(inputField, inputText, inputCursor);
+            invalidate();
+            return;
+        }
+    }
+
+    private boolean onSquadTouch(MotionEvent ev, float px, float py) {
+        switch (ev.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN: {
+                if (!squadJoined()) {
+                    // 17.0.6Beta adjust（项3）：未连接页 = 上下两板块可滑动；项2：点已聚焦字段 → 按点击位置定位光标（支持中间插入）
+                    sqFormDownX = px; sqFormDownY = py; sqFormMoved = false; sqFormDragging = false;
+                    sqFormDragStart = sqFormScrollTarget; sqFormPress = null;
+                    if (inRect(squadBackR, px, py, 0f)) sqFormPress = "sq:back";
+                    else {
+                        float[][] fr = sqFormRects();
+                        for (int i = 0; i < 4; i++) {
+                            if (px >= fr[i][0] && px <= fr[i][2] && py >= fr[i][1] && py <= fr[i][3]) { sqFormPress = "sqfield:" + i; break; }
+                        }
+                        if (sqFormPress == null) {
+                            float[] cb = sqCreateR(), jb = sqJoinR();
+                            if (px >= cb[0] && px <= cb[2] && py >= cb[1] && py <= cb[3]) sqFormPress = "sq:create";
+                            else if (px >= jb[0] && px <= jb[2] && py >= jb[1] && py <= jb[3]) sqFormPress = "sq:join";
+                        }
+                    }
+                    pressedKey = sqFormPress;
+                    invalidate();
+                    return true;
+                }
+                sqDownX = px; sqDownY = py; sqTapMoved = false; sqTapId = null; sqDragScroll = false;
+                SquadState.Radio rd = squadUi.radio == null ? new SquadState.Radio() : squadUi.radio;
+                // 0) v4 设备菜单（打开时拦截全部点击）：条目 / 刷新 / 点菜单外任意处关闭
+                if (sqDevMenu != null) {
+                    pressedKey = null; sqTapId = null;
+                    for (int i = 0; i < sqDevItemR.size() && i < sqDevItemKey.size(); i++) {
+                        if (inRect(sqDevItemR.get(i), px, py, 2f)) { pressedKey = sqDevItemKey.get(i); invalidate(); return true; }
+                    }
+                    if (inRect(sqDevRefreshR, px, py, 2f)) { pressedKey = "sq:devrefresh"; invalidate(); return true; }
+                    pressedKey = "sq:devclose";
+                    invalidate();
+                    return true;
+                }
+                // 0.5) v4 音量块左侧图案标志（正上方带倒三角 ▼）→ 拉出麦克风 / 扬声器设备菜单
+                if (inRect(sqDevMicR, px, py, 2f)) { fire("sq:dev:mic"); return true; }
+                if (inRect(sqDevSpkR, px, py, 2f)) { fire("sq:dev:spk"); return true; }
+                // 1) 对讲机“按住说话”
+                if ("ptt".equals(rd.mode) && inRect(sqPttBtnR, px, py, 0f)) {
+                    if (!rd.available) { squadToast(rd.message == null || rd.message.isEmpty() ? Lang.t("音频不可用") : rd.message, "orange"); invalidate(); return true; }
+                    pressedKey = null; haptic(14);
+                    sqPttVoxDown = true;
+                    squadRadioPost("ptt", true);
+                    return true;
+                }
+                // 2) 音量滑条（麦克风 / 接收）
+                for (int i = 0; i < 2; i++) {
+                    if (inRect(sqSliderR[i], px, py, 14f)) {
+                        pressedKey = null;
+                        sqSliderDrag = i == 0 ? "mic" : "spk";
+                        squadSliderFromX(px, i == 0);
+                        return true;
+                    }
+                }
+                // 3) 顶条按钮 / 对讲机模式 / 麦克风 / 扬声器 / 面板里的踢出按钮（静态命中）
+                Hit h = findHit(px, py);
+                pressedKey = h == null ? null : h.key;
+                // 4) 成员栏（点按展开/折叠）与空白处（拖动滚动）
+                sqTapId = null;
+                if (pressedKey == null) {
+                    for (int i = squadCardR.size() - 1; i >= 0; i--) {
+                        if (inRect(squadCardR.get(i), px, py, 0f)) {
+                            sqTapId = i < sqRowId.size() ? sqRowId.get(i) : null;
+                            break;
+                        }
+                    }
+                    if (sqTapId == null) sqTapId = "__list__";
+                }
+                invalidate();
+                return true;
+            }
+            case MotionEvent.ACTION_MOVE: {
+                if (!squadJoined()) {
+                    if (!sqFormDragging && !sqFormMoved) {
+                        float dy0 = py - sqFormDownY, dx0 = px - sqFormDownX;
+                        if (dy0 * dy0 + dx0 * dx0 > 9f * 9f) { sqFormMoved = true; sqFormDragging = true; sqFormPress = null; pressedKey = null; }
+                    }
+                    if (sqFormDragging) {
+                        sqFormScrollTarget = clamp(sqFormDragStart - (py - sqFormDownY), 0f, sqFormScrollMax);
+                        sqFormScroll = sqFormScrollTarget;
+                        sqFormLast = 0L;
+                        invalidate();
+                    }
+                    return true;
+                }
+                if (sqPttVoxDown) {
+                    // 手指滑出按钮较远 → 取消发射
+                    if (py < sqPttBtnR[1] - 46f || py > sqPttBtnR[3] + 46f || px < sqPttBtnR[0] - 30f || px > sqPttBtnR[2] + 30f) squadStopPttHold();
+                    return true;
+                }
+                if (sqDevMenu != null) return true;   // v4：设备菜单打开时不让滑动清掉按下的条目
+                if (sqSliderDrag != null) { squadSliderFromX(px, "mic".equals(sqSliderDrag)); return true; }
+                float dy = py - sqDownY, dx = px - sqDownX;
+                if (!sqDragScroll && sqTapId != null && dx * dx + dy * dy > 9f * 9f) {
+                    sqDragScroll = true; sqTapMoved = true; sqTapId = null; pressedKey = null;
+                    sqDragStartTarget = sqScrollTarget;
+                }
+                if (sqDragScroll) {
+                    sqScrollTarget = clamp(sqDragStartTarget - dy, 0f, sqScrollMax);
+                    invalidate();
+                    return true;
+                }
+                if (pressedKey != null) {
+                    Hit cur = findHit(px, py);
+                    if (cur == null || !cur.key.equals(pressedKey)) { pressedKey = null; invalidate(); }
+                }
+                return true;
+            }
+            case MotionEvent.ACTION_UP: {
+                if (!squadJoined()) {
+                    boolean wasDrag = sqFormDragging, moved = sqFormMoved;
+                    sqFormDragging = false; sqFormMoved = false;
+                    String k = sqFormPress; sqFormPress = null; pressedKey = null;
+                    if (!wasDrag && !moved && k != null) {
+                        if (k.startsWith("sqfield:")) {
+                            int idx = 0;
+                            try { idx = Integer.parseInt(k.substring(8)); } catch (Exception ignored) {}
+                            idx = Math.max(0, Math.min(3, idx));
+                            float[] fr = sqFormRects()[idx];
+                            String cur = sqFormValue(idx);
+                            int pos = sqFieldCursorAt(cur, px - fr[0], fr[2] - fr[0]);
+                            String key = SQUAD_INPUT_KEYS[idx];
+                            if (key.equals(inputField)) {
+                                inputCursor = Math.max(0, Math.min(pos, inputText == null ? 0 : inputText.length()));
+                                if (listener != null) listener.onInputRequested(inputField, inputText == null ? "" : inputText, inputCursor);
+                            } else {
+                                commitInput();
+                                inputField = key;
+                                inputText = cur == null ? "" : cur;
+                                inputCursor = Math.max(0, Math.min(pos, inputText.length()));
+                                squadErrMsg = "";
+                                if (listener != null) listener.onInputRequested(inputField, inputText, inputCursor);
+                            }
+                        } else {
+                            fire(k);
+                        }
+                    }
+                    sqFormLast = 0L;
+                    invalidate();
+                    return true;
+                }
+                if (sqPttVoxDown) { squadStopPttHold(); invalidate(); return true; }
+                if (sqSliderDrag != null) {
+                    boolean mic = "mic".equals(sqSliderDrag);
+                    sqSliderDrag = null;
+                    float vol = squadUi.radio == null ? 100f : (mic ? squadUi.radio.micVolume : squadUi.radio.speakerVolume);
+                    if (!preview && listener != null) {
+                        JSONObject b = new JSONObject();
+                        try { b.put(mic ? "micVolume" : "speakerVolume", Math.round(vol)); } catch (Exception ignored) {}
+                        listener.onSquadApi("radio", b);
+                    }
+                    invalidate();
+                    return true;
+                }
+                if (sqDragScroll) { sqDragScroll = false; sqTapId = null; pressedKey = null; invalidate(); return true; }
+                String k = pressedKey; pressedKey = null;
+                if (k != null) { fire(k); invalidate(); return true; }
+                String id = sqTapId; sqTapId = null;
+                if (id != null && !sqTapMoved && !"__list__".equals(id)) {
+                    // 二级面板里的踢出按钮（动态矩形，随滚动偏移）优先于展开/折叠
+                    boolean acted = false;
+                    for (int i = squadKickR.size() - 1; i >= 0 && i < squadKickId.size(); i--) {
+                        if (inRect(squadKickR.get(i), px, py, 4f)) { haptic(10); fire("sq:kick:" + squadKickId.get(i)); acted = true; break; }
+                    }
+                    if (!acted) {
+                        boolean on = !Boolean.TRUE.equals(sqExpanded.get(id));
+                        if (on) { sqExpanded.put(id, Boolean.TRUE); sqExpAnim.put(id, 0f); haptic(10); }
+                        else { sqExpanded.put(id, Boolean.FALSE); }
+                    }
+                }
+                invalidate();
+                return true;
+            }
+            case MotionEvent.ACTION_CANCEL: {
+                pressedKey = null; sqTapId = null; sqDragScroll = false; sqTapMoved = false;
+                sqFormPress = null; sqFormDragging = false; sqFormMoved = false;
+                if (sqPttVoxDown) squadStopPttHold();
+                if (sqSliderDrag != null) sqSliderDrag = null;
+                invalidate();
+                return true;
+            }
+            default:
+                return true;
+        }
+    }
+
+    // ---- top-band entry
+    private void drawSquadBtn(Canvas c, long t) {
+        float l = squadBtnR[0], tp = squadBtnR[1], r = squadBtnR[2], b = squadBtnR[3];
+        boolean joined = squadJoined();
+        int alertN = 0;
+        if (joined) {
+            for (SquadState.Member m : squadUi.room.members) {
+                if (m == null || m.id.equals(squadUi.selfId)) continue;
+                String ds = SquadState.dispState(m);
+                if ("downed".equals(ds) || "dead".equals(ds) || "critical".equals(ds)) alertN++;
+            }
+        }
+        boolean pr = "__squadopen".equals(pressedKey) || squadOpen;
+        float pul = Fx.wave(t, 900f, 0f);
+        int acc = alertN > 0 ? C.mix(C.RED, C.HOT, 0.20f) : C.MINT;
+        bevel(c, l, tp, r, b, 16f,
+                pr ? C.al(C.PANEL2, 255) : C.al(alertN > 0 ? C.mix(C.PANEL, C.RED, 0.28f) : C.PANEL, 220),
+                C.al(pr || alertN > 0 ? acc : C.LINE2, alertN > 0 ? (int) (150 + 90 * pul) : 205), alertN > 0 ? 2.2f : 1.6f);
+        float cx = (l + r) / 2f, cy = tp + 31f;
+        int ic = alertN > 0 ? acc : (pr ? C.CREAM : C.al(C.MINT, 240));
+        dot(c, cx, cy - 6f, 6.0f, C.al(ic, 245));
+        dot(c, cx - 15f, cy + 12f, 5.0f, C.al(ic, 225));
+        dot(c, cx + 15f, cy + 12f, 5.0f, C.al(ic, 225));
+        line(c, cx, cy - 2f, cx - 14f, cy + 11f, C.al(ic, 235), 2.4f);
+        line(c, cx, cy - 2f, cx + 14f, cy + 11f, C.al(ic, 235), 2.4f);
+        textC(c, Lang.t("小队"), cx, b - 12f, 11f, C.al(alertN > 0 ? C.lighten(acc, 0.3f) : C.DIM, 232), Paint.Align.CENTER, true);
+        if (joined) {
+            int n = squadUi.room.members.size();
+            float bw2 = 26f, bx2 = r - bw2 - 4f, by2 = tp + 4f;
+            bevel(c, bx2, by2, bx2 + bw2, by2 + 20f, 6f, C.al(alertN > 0 ? C.RED : C.MINT, 240), 0, 0f);
+            textC(c, String.valueOf(n), bx2 + bw2 / 2f, by2 + 15f, 12.5f, C.al(C.BG, 250), Paint.Align.CENTER, true);
+        }
+    }
+
+    // ---- palette helpers
+    private int squadDispColor(String disp) {
+        if ("offline".equals(disp)) return C.DIM2;
+        if ("stale".equals(disp)) return C.DIM;
+        if ("dead".equals(disp)) return C.lighten(C.RED, 0.12f);
+        if ("downed".equals(disp) || "critical".equals(disp)) return C.RED;
+        if ("hurt".equals(disp)) return C.ORANGE;
+        return C.LIME;
+    }
+
+    private static String squadDispLabel(String disp) {
+        if ("offline".equals(disp)) return Lang.t("离线");
+        if ("stale".equals(disp)) return Lang.t("数据延迟");
+        if ("dead".equals(disp)) return Lang.t("阵亡");
+        if ("downed".equals(disp)) return Lang.t("倒地");
+        if ("critical".equals(disp)) return Lang.t("危险");
+        if ("hurt".equals(disp)) return Lang.t("受损");
+        return Lang.t("正常");
+    }
+
+    private static String squadPct(float v, boolean has) { return !has ? "—" : (Math.round(clamp01(v) * 100f) + "%"); }
+
+    private int squadFracColor(float v, boolean has) {
+        if (!has) return C.DIM2;
+        float f = clamp01(v);
+        if (f <= 0.25f) return C.RED;
+        if (f <= 0.6f) return C.ORANGE;
+        return C.MINT;
+    }
+
+    private static String squadShipLine(SquadState.Member m) {
+        if (m == null || m.ship == null) return "";
+        String nm = m.ship.name == null || m.ship.name.isEmpty() ? (m.ship.className == null ? "" : m.ship.className) : m.ship.name;
+        nm = nm.replace('\n', ' ').trim();
+        if (nm.isEmpty()) return "";
+        String mk = m.ship.maker == null ? "" : m.ship.maker.trim();
+        return mk.isEmpty() ? nm : nm + " · " + mk;
+    }
+
+    private static String squadEta(float sec) {
+        int s = Math.max(0, Math.round(sec));
+        return String.format(java.util.Locale.US, "%02d:%02d", s / 60, s % 60);
+    }
+
+    private static String squadQuantumLine(SquadState.Member m) {
+        if (m == null || m.ship == null || !m.ship.hasQuantum()) return "";
+        String t = Lang.t("量子跃迁");
+        if (m.ship.qDest != null && !m.ship.qDest.isEmpty()) {
+            String d = m.ship.qDest;
+            t += " → " + (d.length() > 22 ? d.substring(0, 22) : d);
+        }
+        if (m.ship.hasEta) t += "  ·  " + Lang.t("预计到达") + " " + squadEta(m.ship.qEta);
+        return t;
+    }
+
+    private int squadToastColor(String type) {
+        if ("red".equals(type) || "err".equals(type)) return C.RED;
+        if ("orange".equals(type)) return C.ORANGE;
+        if ("ok".equals(type)) return C.LIME;
+        return C.DIM;
+    }
+
+    private void drawSquadPill(Canvas c, float cxRight, float cy, String text, int col) {
+        drawSquadPill(c, cxRight, cy, text, col, 17.5f);
+    }
+
+    private void drawSquadPill(Canvas c, float cxRight, float cy, String text, int col, float fs) {
+        float w = measure(text, fs, true, false) + fs * 1.75f, h = fs + 19f;
+        float x = cxRight - w, y = cy - h / 2f;
+        bevel(c, x, y, x + w, y + h, 9f, C.al(C.mix(col, C.BG, 0.68f), 242), C.al(col, 235), 1.6f);
+        textC(c, text, x + w / 2f, y + h * 0.69f, fs, C.al(C.lighten(col, 0.38f), 250), Paint.Align.CENTER, true);
+    }
+
+    private float drawSquadBadge(Canvas c, float x, float y, String text, int col) {
+        return drawSquadBadge(c, x, y, text, col, 14.5f);
+    }
+
+    private float drawSquadBadge(Canvas c, float x, float y, String text, int col, float fs) {
+        float w = measure(text, fs, true, false) + fs * 1.15f, h = fs + 12f;
+        bevel(c, x, y, x + w, y + h, 7f, C.al(C.mix(col, C.BG, 0.70f), 240), C.al(col, 220), 1.3f);
+        textC(c, text, x + w / 2f, y + h * 0.71f, fs, C.al(C.lighten(col, 0.35f), 250), Paint.Align.CENTER, true);
+        return w;
+    }
+
+    private void drawSquadBar(Canvas c, float x, float y, float w, float frac, boolean has, int col, float bh) {
+        rr(c, x, y, x + w, y + bh, bh / 2f, C.al(C.BG, 220));
+        rrS(c, x, y, x + w, y + bh, bh / 2f, C.al(C.LINE2, 108), 1f);
+        if (has && frac > 0.004f) {
+            float fw = Math.max(bh - 3f, (w - 3f) * clamp01(frac));
+            rr(c, x + 1.5f, y + 1.5f, x + 1.5f + fw, y + bh - 1.5f, (bh - 3f) / 2f, C.al(col, 242));
+        }
+    }
+
+    private float sqFieldFont(String v, float maxW) {
+        String s = v == null ? "" : v;
+        if (s.isEmpty()) return SQ_FIELD_FS;
+        // 与 textC(bold=true) 完全一致：condBold 字体测量；逐步收缩到 SQ_FIELD_MIN，仍超宽则继续收紧
+        float sz = SQ_FIELD_FS, w = measureRaw(s, sz, true, true);
+        for (int i = 0; i < 14 && w > maxW && sz > SQ_FIELD_MIN && w > 0f; i++) {
+            sz = Math.max(SQ_FIELD_MIN, sz * maxW / w * 0.985f);
+            w = measureRaw(s, sz, true, true);
+        }
+        if (w > maxW && w > 0f) sz = Math.max(5f, sz * maxW / w * 0.985f);
+        return sz;
+    }
+
+    /**
+     * 17.0.6Beta adjust（项2）：输入框 —— 文本与光标使用同一字号（cond 字体，按实际绘制字号测量），
+     * 光标始终紧贴光标位置（最后一个字符之后或中间插入点），不再随字符增多漂移。
+     */
+    private void drawSquadField(Canvas c, int idx, float[] r, String placeholder, String value, float fs, boolean hi) {
+        boolean focused = SQUAD_INPUT_KEYS[idx].equals(inputField);
+        int bgc = hi ? C.al(C.mix(C.BG, C.MINT, 0.10f), 215) : C.al(C.BG, 190);
+        int brc = focused ? C.MINT : (hi ? C.lighten(C.MINT, 0.15f) : C.LINE2);
+        bevel(c, r[0], r[1], r[2], r[3], 12f, bgc, C.al(brc, focused ? 245 : (hi ? 238 : 185)), focused ? 2.4f : (hi ? 2.2f : 1.6f));
+        float pad = SQ_FIELD_PAD, maxW = (r[2] - r[0]) - pad * 2f;
+        float ty = r[1] + (r[3] - r[1]) / 2f + fs * 0.34f;
+        String v = value == null ? "" : value;
+        if (v.isEmpty()) {
+            float phSz = fitSize(placeholder, fs * 0.88f, SQ_FIELD_MIN, false, false, maxW);
+            textMShrink(c, placeholder, r[0] + pad, r[1] + (r[3] - r[1]) / 2f + phSz * 0.34f, fs * 0.88f, SQ_FIELD_MIN, C.al(hi ? C.MINT : C.DIM, hi ? 205 : 180), Paint.Align.LEFT, false, maxW);
+        } else {
+            float sz = sqFieldFont(v, maxW);
+            textC(c, v, r[0] + pad, r[1] + (r[3] - r[1]) / 2f + sz * 0.34f, sz, C.al(C.CREAM, 250), Paint.Align.LEFT, true);
+            if (focused) {
+                int cur = Math.max(0, Math.min(inputCursor, v.length()));
+                String pre = v.substring(0, cur);
+                float tw = Math.min(measureRaw(pre, sz, true, true), maxW);
+                float cx = Math.min(r[2] - 10f, r[0] + pad + tw + 2f);
+                line(c, cx, r[1] + 16f, cx, r[3] - 16f, C.al(C.MINT, 235), 2.6f);
+            }
+        }
+        if (focused && v.isEmpty()) {
+            float cx = r[0] + pad + 2f;
+            line(c, cx, r[1] + 16f, cx, r[3] - 16f, C.al(C.MINT, 235), 2.6f);
+        }
+    }
+
+    /** 按点击位置反算光标索引（与 drawSquadField 同字号同 cond 字体测量，支持点已输入文本中间插入）。 */
+    private int sqFieldCursorAt(String value, float localX, float fieldW) {
+        String v = value == null ? "" : value;
+        if (v.isEmpty()) return 0;
+        float pad = SQ_FIELD_PAD, maxW = Math.max(40f, fieldW - pad * 2f);
+        float sz = sqFieldFont(v, maxW);
+        float tx = localX - pad;
+        int best = v.length();
+        float bestD = 1e9f;
+        for (int i = 0; i <= v.length(); i++) {
+            float cw = Math.min(measureRaw(v.substring(0, i), sz, true, true), maxW);
+            float d = Math.abs(cw - tx);
+            if (d < bestD - 0.01f) { bestD = d; best = i; }
+        }
+        return best;
+    }
+
+    /** Generic button of the squad page (kind: 0 ghost, 1 primary, 2 danger, 3 toggle-on). */
+    private void drawSquadBtn(Canvas c, float[] r, String label, String en, String key, int kind, float size) {
+        boolean pr = key != null && key.equals(pressedKey);
+        int fill, stroke, col; float sw = 1.6f;
+        if (kind == 1) { fill = C.al(C.lighten(C.MINT, pr ? 0.30f : 0.18f), 246); stroke = C.lighten(C.MINT, 0.36f); col = C.al(C.BG, 246); sw = 2.0f; }
+        else if (kind == 2) { fill = C.al(C.mix(C.RED, C.BG, 0.34f), 246); stroke = C.lighten(C.RED, pr ? 0.28f : 0.10f); col = C.al(C.CREAM, 248); sw = 1.8f; }
+        else if (kind == 3) { fill = C.al(C.mix(C.PANEL2, C.MINT, 0.26f), 242); stroke = C.MINT; col = C.al(C.CREAM, 250); sw = 2.0f; }
+        else { fill = C.al(pr ? C.PANEL2 : C.PANEL, 242); stroke = C.al(pr ? C.MINT : C.LINE2, 220); col = C.al(C.CREAM, 246); sw = 1.5f; }
+        bevel(c, r[0], r[1], r[2], r[3], 14f, fill, stroke, sw);
+        float cx = (r[0] + r[2]) / 2f, cy = (r[1] + r[3]) / 2f, h = r[3] - r[1];
+        float maxW = (r[2] - r[0]) - 20f;
+        if (en != null && !en.isEmpty()) {
+            float lfs = Math.min(size * 1.06f, h * 0.40f);
+            textCShrink(c, Lang.t(label), cx, r[1] + h * 0.46f, lfs, lfs * 0.62f, col, Paint.Align.CENTER, true, maxW);
+            textM(c, en, cx, r[3] - 10f, Math.min(13.5f, h * 0.17f), kind == 1 ? C.al(C.BG, 175) : C.al(C.DIM, 232), Paint.Align.CENTER, true);
+        } else {
+            textCShrink(c, Lang.t(label), cx, cy + size * 0.36f, size, Math.max(10f, size * 0.62f), col, Paint.Align.CENTER, true, maxW);
+        }
+    }
+
+    private void drawSquadPanel(Canvas c, long t) {
+        rr(c, 0, 0, W, DH, 0, C.al(C.BG, 248));
+        for (int i = 0; i < 5; i++) {
+            float x = -W * 0.1f + (W * 1.25f) * Fx.smooth(clamp01((t - squadAt) / 520f)) + i * 90f;
+            line(c, x, 0, x - 120f, DH, C.al(C.LINE2, 26), 1f);
+        }
+        brackets(c, M - 2f, M - 2f, W - M + 2f, DH - M + 2f, 22f, C.al(C.MINT, 150), 1.6f);
+        textC(c, Lang.t("小队"), M + 10f, 62f, 32f, C.CREAM, Paint.Align.LEFT, true);
+        textM(c, "SQUAD  ·  STARBOX " + BuildInfo.VERSION, M + 10f + measure(Lang.t("小队"), 32f, true, false) + 16f, 58f, 13f, C.al(C.DIM, 228), Paint.Align.LEFT, false);
+        textC(c, "StarBox", W / 2f, 52f, 36f, C.al(C.CREAM, 242), Paint.Align.CENTER, true);
+        line(c, W / 2f - 46f, 68f, W / 2f + 46f, 68f, C.al(C.MINT, 215), 2.4f);
+        line(c, M + 10f, 80f, W - M - 10f, 80f, C.al(C.LINE2, 120), 1.2f);
+        // back button (mint) —— v4：稍微放大（176×48 → 204×58，字号 21 → 25）
+        boolean bp = "sq:back".equals(pressedKey);
+        bevel(c, squadBackR[0], squadBackR[1], squadBackR[2], squadBackR[3], 16f,
+                C.al(C.mix(C.PANEL2, C.MINT, bp ? 0.34f : 0.14f), 248), C.al(C.MINT, 238), bp ? 2.6f : 1.9f);
+        float bx = squadBackR[0] + 34f, by = (squadBackR[1] + squadBackR[3]) / 2f;
+        line(c, bx + 16f, by - 11f, bx, by, C.al(C.CREAM, 248), 2.8f);
+        line(c, bx, by, bx + 16f, by + 11f, C.al(C.CREAM, 248), 2.8f);
+        textC(c, Lang.t("返回"), squadBackR[0] + 68f, by + 9f, 25f, C.CREAM, Paint.Align.LEFT, true);
+
+        squadCardR.clear(); squadKickR.clear(); squadKickId.clear();
+        if (squadJoined()) drawSquadRoom(c, t); else drawSquadForm(c, t);
+    }
+
+    // ---- 未加入（v5：手动「创建小队 / 加入小队」+ 两版远程连接教程；上下两板块可滑动，高度按教程换行动态计算）
+    private static final String[] SQ_HOST_STEPS = {
+            "填写房间名（可留空），点「创建小队」。",
+            "创建后点「复制邀请码」，把邀请码发给队友（微信、QQ 等都可以）。",
+            "这条邀请码在本次小队存续期间一直有效：不用重复复制，队友掉线后仍可用同一条重新加入。",
+            "保持星盒与桥接运行并留在小队页，队友加入后会自动出现在成员列表。",
+            "同 Wi‑Fi 的队友自动走局域网；异网自动打洞，打洞失败自动改走中继。结束后点「解散小队」，邀请码随即失效。"
+    };
+    private static final String[] SQ_MEMBER_STEPS = {
+            "向房主要这条邀请码（一整串 SBX1- 开头的字符）。",
+            "把邀请码粘贴到「邀请码」栏（整段聊天文字直接粘贴也可以）。",
+            "点「加入小队」并等待 2–20 秒：同 Wi‑Fi 秒连；异网自动打洞，失败自动改走中继。",
+            "成功后即可看到队友；掉线或重进时粘贴同一条邀请码，再点「加入小队」即可。",
+            "如果连不上：确认双方都运行新版星盒与桥接、房主留在小队页；仍失败请让房主配置中继后再试。"
+    };
+    private static final String SQ_INVITE_LABEL = "邀请码（房主发来的 SBX1- 开头的一整串字符）";
+    private static final String SQ_INVITE_PH = "把房主发来的邀请码粘贴到这里";
+    private static final String SQ_INVITE_HINT = "只需粘贴邀请码再点「加入小队」，其他都不用填";
+    private static final String SQ_LAN_LABEL = "同一 Wi‑Fi 直连（可选，异网不用填）";
+    private static final String SQ_HOST_SUB = "填写房间名并创建小队，然后把邀请码发给队友";
+    private static final String SQ_MEMBER_SUB = "拿到房主的邀请码，粘贴到「邀请码」栏再点「加入小队」";
+    private static final float SQ_FORM_PAD = 28f, SQ_FORM_GAP = 22f;
+    private float sqFormTotal = 1400f;
+    private final float[] sqFRoom = new float[4], sqFHost = new float[4], sqFCode = new float[4], sqFInvite = new float[4], sqFCreateR = new float[4], sqFJoinR = new float[4];
+    private float sqFHTutTop = 370f, sqFCH = 500f, sqFJY = 600f, sqFJH = 700f, sqFJLabelTop = 0f, sqFJFieldTop = 0f, sqFJHintTop = 0f,
+            sqFJBtnTop = 0f, sqFJErrTop = 0f, sqFJLanLabelTop = 0f, sqFJLanTop = 0f, sqFJTutTop = 0f;
+    private List<String> sqFJLabelLines = new ArrayList<>();
+
+    private String sqFormValue(int idx) {
+        return idx == 0 ? squadFormRoom : (idx == 1 ? squadFormHost : (idx == 2 ? squadFormCode : squadFormInvite));
+    }
+    private float[] sqRoomFieldR() { return new float[]{sqFRoom[0], sqFRoom[1] + sqFormScroll, sqFRoom[2], sqFRoom[3] + sqFormScroll}; }
+    private float[] sqCreateR() { return new float[]{sqFCreateR[0], sqFCreateR[1] + sqFormScroll, sqFCreateR[2], sqFCreateR[3] + sqFormScroll}; }
+    private float[] sqHostFieldR() { return new float[]{sqFHost[0], sqFHost[1] + sqFormScroll, sqFHost[2], sqFHost[3] + sqFormScroll}; }
+    private float[] sqCodeFieldR() { return new float[]{sqFCode[0], sqFCode[1] + sqFormScroll, sqFCode[2], sqFCode[3] + sqFormScroll}; }
+    private float[] sqInviteFieldR() { return new float[]{sqFInvite[0], sqFInvite[1] + sqFormScroll, sqFInvite[2], sqFInvite[3] + sqFormScroll}; }
+    private float[] sqJoinR() { return new float[]{sqFJoinR[0], sqFJoinR[1] + sqFormScroll, sqFJoinR[2], sqFJoinR[3] + sqFormScroll}; }
+    private float[][] sqFormRects() { return new float[][]{sqRoomFieldR(), sqHostFieldR(), sqCodeFieldR(), sqInviteFieldR()}; }
+
+    private List<String> sqWrapLines(String text, float size, boolean bold, float maxW) {
+        List<String> out = new ArrayList<>();
+        String s = Lang.t(text == null ? "" : text);
+        StringBuilder ln = new StringBuilder();
+        for (int i = 0; i < s.length(); i++) {
+            char ch = s.charAt(i);
+            if (ch == '\n') { out.add(ln.toString()); ln.setLength(0); continue; }
+            if (ln.length() > 0 && measureRaw(ln.toString() + ch, size, bold, false) > maxW) { out.add(ln.toString()); ln.setLength(0); }
+            ln.append(ch);
+        }
+        if (ln.length() > 0) out.add(ln.toString());
+        return out;
+    }
+
+    private float sqTutH(String[] steps, float headFs, float fs, float lineH, float gap, float w) {
+        float h = 16f + headFs + 14f;
+        for (String st : steps) h += sqWrapLines(st, fs, false, w - 46f).size() * lineH + gap;
+        return h + 14f;
+    }
+
+    private void drawSqTut(Canvas c, float x, float y, float w, String head, String[] steps, float headFs, float fs, float lineH, float gap, int accent) {
+        float h = sqTutH(steps, headFs, fs, lineH, gap, w);
+        bevel(c, x, y, x + w, y + h, 14f, C.al(C.mix(C.PANEL2, C.BG, 0.25f), 232), C.al(C.LINE2, 150), 1.4f);
+        rr(c, x + 14f, y + 16f, x + 18.5f, y + 16f + headFs, 2.2f, C.al(accent, 235));
+        textC(c, Lang.t(head), x + 27f, y + 16f + headFs * 0.86f, headFs, C.al(accent, 248), Paint.Align.LEFT, true);
+        float yy = y + 16f + headFs + 16f;
+        for (int i = 0; i < steps.length; i++) {
+            float nx = x + 26f;
+            rr(c, nx, yy - fs * 0.84f, nx + fs * 0.98f, yy + fs * 0.30f, fs * 0.30f, C.al(accent, 42));
+            textM(c, String.valueOf(i + 1), nx + fs * 0.49f, yy - fs * 0.06f, fs * 0.78f, C.al(accent, 250), Paint.Align.CENTER, true);
+            List<String> lines = sqWrapLines(steps[i], fs, false, w - 46f);
+            for (int k = 0; k < lines.size(); k++) {
+                textM(c, lines.get(k), nx + fs * 1.38f, yy, fs, C.al(C.CREAM, 232), Paint.Align.LEFT, false);
+                yy += lineH;
+            }
+            yy += gap;
+        }
+    }
+
+    /** 计算未连接页两板块的几何（字段/按钮/教程位置）；绘制与触摸共用同一坐标（内容坐标，未减 sqFormScroll）。 */
+    private void layoutSquadForm(float x0, float x1, float y0) {
+        float pad = SQ_FORM_PAD, inW = (x1 - x0) - pad * 2f;
+        // 创建卡
+        sqFRoom[0] = x0 + pad; sqFRoom[1] = y0 + 166f; sqFRoom[2] = x1 - pad; sqFRoom[3] = y0 + 244f;
+        sqFCreateR[0] = x0 + pad; sqFCreateR[1] = y0 + 260f; sqFCreateR[2] = x1 - pad; sqFCreateR[3] = y0 + 348f;
+        sqFHTutTop = y0 + 372f;
+        float hTutH = sqTutH(SQ_HOST_STEPS, 24f, 21f, 29f, 9f, inW + 8f);
+        sqFCH = (sqFHTutTop - y0) + hTutH + 22f;
+        // 加入卡
+        float jy = y0 + sqFCH + SQ_FORM_GAP;
+        sqFJY = jy;
+        sqFJLabelLines = sqWrapLines(SQ_INVITE_LABEL, 25f, true, inW);
+        float yy = 148f;
+        sqFJLabelTop = yy; yy += sqFJLabelLines.size() * 33f + 10f;
+        sqFJFieldTop = yy; yy += 86f + 10f;
+        sqFJHintTop = yy; yy += sqWrapLines(SQ_INVITE_HINT, 21f, false, inW).size() * 29f + 14f;
+        sqFJBtnTop = yy; yy += 92f + 12f;
+        sqFJErrTop = yy; yy += 76f;
+        sqFJLanLabelTop = yy; yy += 30f;
+        sqFJLanTop = yy; yy += 70f + 20f;
+        sqFJTutTop = yy;
+        float jTutH = sqTutH(SQ_MEMBER_STEPS, 24f, 21f, 29f, 9f, inW + 8f);
+        sqFJH = sqFJTutTop + jTutH + 22f;
+        float hw = (inW - 16f) / 2f;
+        sqFInvite[0] = x0 + pad; sqFInvite[1] = jy + sqFJFieldTop; sqFInvite[2] = x1 - pad; sqFInvite[3] = jy + sqFJFieldTop + 86f;
+        sqFJoinR[0] = x0 + pad; sqFJoinR[1] = jy + sqFJBtnTop; sqFJoinR[2] = x1 - pad; sqFJoinR[3] = jy + sqFJBtnTop + 92f;
+        sqFHost[0] = x0 + pad; sqFHost[1] = jy + sqFJLanTop; sqFHost[2] = x0 + pad + hw; sqFHost[3] = jy + sqFJLanTop + 70f;
+        sqFCode[0] = x0 + pad + hw + 16f; sqFCode[1] = jy + sqFJLanTop; sqFCode[2] = x1 - pad; sqFCode[3] = jy + sqFJLanTop + 70f;
+        sqFormTotal = (jy + sqFJH) - y0;
+    }
+
+    private void drawSquadFormCard(Canvas c, float x0, float y0, float x1, float y1, String title, String en, String sub) {
+        float pad = SQ_FORM_PAD;
+        bevel(c, x0, y0, x1, y1, 18f, C.al(C.PANEL, 222), C.al(C.LINE2, 150), 1.6f);
+        rr(c, x0 + pad - 2f, y0 + 26f, x0 + pad + 5f, y0 + 68f, 3.5f, C.al(C.MINT, 232));
+        float tfs = 36f;
+        textC(c, Lang.t(title), x0 + pad + 16f, y0 + 58f, tfs, C.al(C.CREAM, 250), Paint.Align.LEFT, true);
+        textM(c, en, Math.min(x1 - pad - 30f, x0 + pad + 16f + measureRaw(Lang.t(title), tfs, true, true) + 16f), y0 + 56f, 14f, C.al(C.DIM, 230), Paint.Align.LEFT, true);
+        textMShrink(c, Lang.t(sub), x0 + pad, y0 + 100f, 20f, 14f, C.al(C.DIM, 242), Paint.Align.LEFT, false, (x1 - x0) - pad * 2f);
+        line(c, x0 + pad, y0 + 114f, x1 - pad, y0 + 114f, C.al(C.LINE2, 110), 1.2f);
+    }
+
+    private void drawSquadForm(Canvas c, long t) {
+        long n = now();
+        if (sqFormLast <= 0L || n < sqFormLast) sqFormLast = n;
+        float dt = clamp((n - sqFormLast) / 1000f, 0.001f, 0.05f);
+        sqFormLast = n;
+        float x0 = M + 10f, x1 = W - M - 10f, y0 = 96f, y1 = DH - M - 10f, pad = SQ_FORM_PAD, inW = (x1 - x0) - pad * 2f;
+        layoutSquadForm(x0, x1, y0);
+        sqFormScrollMax = Math.max(0f, sqFormTotal - (y1 - y0));
+        sqFormScrollTarget = clamp(sqFormScrollTarget, 0f, sqFormScrollMax);
+        if (!sqFormDragging) {
+            sqFormScroll += (sqFormScrollTarget - sqFormScroll) * (1f - (float) Math.exp(-dt * 20f));
+            if (Math.abs(sqFormScrollTarget - sqFormScroll) < 0.3f) sqFormScroll = sqFormScrollTarget;
+        }
+        sqFormScroll = clamp(sqFormScroll, 0f, sqFormScrollMax);
+        float jy = sqFJY;
+        int save = c.save();
+        c.clipRect(0f, y0 - 6f, W, y1 + 6f);
+        c.translate(0f, -sqFormScroll);
+
+        // ---------- 上板块：创建小队（房主）
+        drawSquadFormCard(c, x0, y0, x1, y0 + sqFCH, "创建小队", "CREATE SQUAD", SQ_HOST_SUB);
+        textC(c, Lang.t("房间名"), x0 + pad, y0 + 152f, 27f, C.al(C.MINT, 242), Paint.Align.LEFT, true);
+        drawSquadField(c, 0, sqFRoom, "可留空，默认自动起名", squadFormRoom, 27f, false);
+        drawSquadBtn(c, sqFCreateR, squadBusy != null && "create".equals(squadBusy) ? "创建中…" : "创建小队", "CREATE SQUAD", "sq:create", 1, 32f);
+        drawSqTut(c, x0 + pad - 4f, sqFHTutTop, inW + 8f, "如果您是房主", SQ_HOST_STEPS, 24f, 21f, 29f, 9f, C.MINT);
+
+        // ---------- 下板块：加入小队（成员）
+        drawSquadFormCard(c, x0, jy, x1, jy + sqFJH, "加入小队", "JOIN SQUAD", SQ_MEMBER_SUB);
+        for (int i = 0; i < sqFJLabelLines.size(); i++)
+            textC(c, sqFJLabelLines.get(i), x0 + pad, jy + sqFJLabelTop + 25f + i * 33f, 25f, C.al(C.MINT, 248), Paint.Align.LEFT, true);
+        drawSquadField(c, 3, sqFInvite, SQ_INVITE_PH, squadFormInvite, 28f, true);
+        List<String> hlines = sqWrapLines(SQ_INVITE_HINT, 21f, false, inW);
+        for (int i = 0; i < hlines.size(); i++)
+            textM(c, hlines.get(i), x0 + pad, jy + sqFJHintTop + 21f + i * 29f, 21f, C.al(C.MINT, 225), Paint.Align.LEFT, false);
+        if (squadErrMsg != null && !squadErrMsg.isEmpty()) {
+            List<String> el = sqWrapLines(squadErrMsg, 22f, true, inW);
+            for (int i = 0; i < el.size() && i < 2; i++)
+                textC(c, el.get(i), x0 + pad, jy + sqFJErrTop + 24f + i * 30f, 22f, C.al(C.RED, 250), Paint.Align.LEFT, true);
+        }
+        drawSquadBtn(c, sqFJoinR, squadBusy != null && "join".equals(squadBusy) ? "加入中…" : "加入小队", "JOIN SQUAD", "sq:join", 1, 32f);
+        textC(c, Lang.t(SQ_LAN_LABEL), x0 + pad, jy + sqFJLanLabelTop + 22f, 21f, C.al(C.DIM, 238), Paint.Align.LEFT, true);
+        drawSquadField(c, 1, sqFHost, "房主地址，如 192.168.1.20:8787", squadFormHost, 24f, false);
+        drawSquadField(c, 2, sqFCode, "6 位小队码", squadFormCode, 24f, false);
+        drawSqTut(c, x0 + pad - 4f, jy + sqFJTutTop, inW + 8f, "如果您是成员", SQ_MEMBER_STEPS, 24f, 21f, 29f, 9f, C.MINT);
+        c.restoreToCount(save);
+
+        // 右侧细滚动条（内容超出时）
+        if (sqFormScrollMax > 0.5f) {
+            float trackX = W - M + 1f, trackTop = y0 + 6f, trackBottom = y1 - 6f, trackH = trackBottom - trackTop;
+            float thumbH = Math.max(56f, trackH * (y1 - y0) / sqFormTotal);
+            float thumbY = trackTop + (trackH - thumbH) * clamp01(sqFormScroll / sqFormScrollMax);
+            rr(c, trackX, trackTop, trackX + 4.5f, trackBottom, 2.2f, C.al(C.LINE2, 70));
+            rr(c, trackX, thumbY, trackX + 4.5f, thumbY + thumbH, 2.2f, C.al(C.MINT, 160));
+        }
+        // 顶部渐隐提示仍可继续滑动
+        if (sqFormScroll > 1f) rr(c, x0, y0 - 1f, x1, y0 + 1.5f, 0f, C.al(C.MINT, 120));
+    }
+
+// ---- 17.0.6Beta adjust：已加入 → 顶条 + 单列可折叠成员栏（滚动 / 挤压 / 补位）+ 对讲机底栏
+    private static final class SqRow {
+        SquadState.Member m;
+        String id = "";
+        float barH = SQ_MEMBER_H, panelH = 0f, an = 0f, curShd = -1f, curHull = -1f;
+        List<String[]> abn = new ArrayList<>();
+        List<String> chipText = new ArrayList<>();
+        List<String> chipLevel = new ArrayList<>();
+        List<float[]> chipR = new ArrayList<>();     // {x0, x1, rowY} 相对 chip 区左缘/顶缘
+        boolean qActive = false, kick = false, intr = false;
+    }
+
+    /** 由成员快照构建成员栏（17.0.6Beta adjust：无人数上限；二级面板 = 左量子跃迁 / 右成员状态 左右两板块）。 */
+    private List<SqRow> sqBuildRows(SquadState.Room room, boolean isHost, float listW) {
+        List<SqRow> rows = new ArrayList<>();
+        if (room == null || room.members == null) return rows;
+        long n = now();
+        String self = squadUi.selfId == null ? "" : squadUi.selfId;
+        for (SquadState.Member m : room.members) {
+            if (m == null) continue;
+            SqRow r = new SqRow();
+            r.m = m; r.id = m.id == null ? "" : m.id;
+            r.abn = SquadState.abnormalChips(m);
+            r.intr = sqInterruptActive(r.id, n);
+            r.qActive = m.ship != null && m.ship.hasQuantum();
+            r.kick = isHost && !r.id.equals(self);
+            // 面板高：12 顶距 + 块高 178（标题 + 2×48 行）+ 踢出（12 + 46）或底距 10 + 8
+            r.panelH = 12f + 178f + (r.kick ? 12f + 46f : 10f) + 8f;
+            rows.add(r);
+        }
+        return rows;
+    }
+
+    private void drawSquadRoom(Canvas c, long t) {
+        SquadState.Room room = squadUi.room;
+        float x0 = M + 10f, x1 = W - M - 10f, listW = x1 - x0;
+        boolean isHost = "host".equals(squadUi.role);
+        // ---- 顶条（17.0.6Beta adjust：移动端字号/按钮放大）
+        float sx = x0, sy = 92f, sw = listW, sh = 76f;
+        bevel(c, sx, sy, sx + sw, sy + sh, 16f, C.al(C.PANEL, 222), C.al(C.LINE2, 150), 1.5f);
+        rr(c, sx + 14f, sy + 14f, sx + 20f, sy + sh - 14f, 3f, C.al(C.MINT, 230));
+        if (isHost) {
+            drawSquadBtn(c, squadRotateR, "重新生成", null, "sq:rotate", 0, 22f);
+            drawSquadBtn(c, squadInviteR, "复制邀请码", null, "sq:invite", 0, 22f);
+        }
+        drawSquadBtn(c, squadAlertsR, Lang.t("语音告警") + " " + Lang.t(squadVoiceAlerts ? "开" : "关"), null, "sq:alerts", squadVoiceAlerts ? 3 : 0, 21f);
+        drawSquadBtn(c, squadLeaveR, isHost ? "解散小队" : "离开小队", null, "sq:leave", 2, 22f);
+        float textX = sx + 26f;
+        float btnX = (isHost ? squadRotateR[0] : squadAlertsR[0]) - 12f;
+        float textMax = Math.max(140f, btnX - textX);
+        String rn = room.roomName == null || room.roomName.isEmpty() ? Lang.t("小队") : room.roomName;
+        textCShrink(c, rn, textX, sy + 36f, 29f, 17f, C.al(C.CREAM, 250), Paint.Align.LEFT, true, textMax);
+        String trLbl = "lan".equals(squadUi.transport) ? Lang.t("局域网") : ("p2p".equals(squadUi.transport) ? Lang.t("直连") : ("relay".equals(squadUi.transport) ? Lang.t("中继") : Lang.t("本机")));
+        String code = squadUi.code == null || squadUi.code.isEmpty() ? "------" : squadUi.code;
+        // 人数不设上限：maxMembers<=0 只显示当前人数，不显示 "/8"
+        String cnt = String.valueOf(room.members.size()) + (room.maxMembers > 0 ? "/" + room.maxMembers : "");
+        String sub = (room.roomId == null ? "" : room.roomId) + "  ·  " + Lang.t("小队码") + " " + code + "  ·  " + Lang.t(isHost ? "房主" : "队员") + "  ·  " + trLbl + "  ·  " + cnt;
+        textMShrink(c, sub, textX, sy + 64f, 17f, 11f, C.al(C.DIM, 242), Paint.Align.LEFT, false, textMax);
+
+        // ---- 单列成员栏：展开动画、总高度、滚动回弹
+        long n = now();
+        if (sqLastFrame <= 0L || n < sqLastFrame) sqLastFrame = n;
+        float dt = clamp((n - sqLastFrame) / 1000f, 0.001f, 0.05f);
+        sqLastFrame = n;
+        List<SqRow> rows = sqBuildRows(room, isHost, listW);
+        float content = SQ_MEMBER_GAP;
+        for (SqRow r : rows) {
+            boolean open = Boolean.TRUE.equals(sqExpanded.get(r.id));
+            float cur = sqExpAnim.containsKey(r.id) ? sqExpAnim.get(r.id) : 0f;
+            float tgt = open ? 1f : 0f;
+            cur += (tgt - cur) * (1f - (float) Math.exp(-dt * 16f));
+            if (Math.abs(tgt - cur) < 0.002f) cur = tgt;
+            sqExpAnim.put(r.id, cur);
+            r.an = cur;
+            content += r.barH + (r.panelH + SQ_PANEL_GAP) * cur + SQ_MEMBER_GAP;
+        }
+        float listH = sqListBottom - sqListTop;
+        sqScrollMax = Math.max(0f, content - listH);
+        sqScrollTarget = clamp(sqScrollTarget, 0f, sqScrollMax);
+        sqScroll += (sqScrollTarget - sqScroll) * (1f - (float) Math.exp(-dt * 22f));
+        if (Math.abs(sqScrollTarget - sqScroll) < 0.3f) sqScroll = sqScrollTarget;
+        if (sqScroll < 0f) sqScroll = 0f;
+
+        int save = c.save();
+        c.clipRect(x0, sqListTop, x1, sqListBottom);
+        squadCardR.clear(); squadKickR.clear(); squadKickId.clear(); sqRowId.clear();
+        if (rows.isEmpty()) {
+            textCShrink(c, Lang.t("等待队友加入…"), W / 2f, sqListTop + 120f, 23f, 15f, C.al(C.DIM, 235), Paint.Align.CENTER, true, listW - 60f);
+        }
+        float y = sqListTop + SQ_MEMBER_GAP - sqScroll;
+        float[] barR = new float[4];
+        for (int i = 0; i < rows.size(); i++) {
+            SqRow r = rows.get(i);
+            barR[0] = x0; barR[1] = y; barR[2] = x1; barR[3] = y + r.barH;
+            if (barR[3] >= sqListTop - 4f && barR[1] <= sqListBottom + 4f) {
+                drawSquadMemberBar(c, r, barR, isHost, t, n);
+                if (r.an > 0.004f) {
+                    float showH = (r.panelH + SQ_PANEL_GAP) * r.an;
+                    float prTop = barR[3];
+                    float prY = prTop + SQ_PANEL_GAP * 0.4f;
+                    int s2 = c.save();
+                    c.clipRect(x0, prTop - 1f, x1, prTop + showH);
+                    float[] pr = {x0, prY, x1, prY + r.panelH};
+                    drawSquadMemberPanel(c, r, pr, isHost, t, n);
+                    c.restoreToCount(s2);
+                }
+                squadCardR.add(new float[]{barR[0], barR[1], barR[2], barR[3]});
+                sqRowId.add(r.id);
+            }
+            y += r.barH + (r.panelH + SQ_PANEL_GAP) * r.an + SQ_MEMBER_GAP;
+        }
+        // 细滚动条（内容超出时）
+        if (sqScrollMax > 0.5f) {
+            float trackX = x1 + 4f, trackTop = sqListTop + 4f, trackBottom = sqListBottom - 4f;
+            float trackH = trackBottom - trackTop;
+            float thumbH = Math.max(42f, trackH * (listH / Math.max(listH, content)));
+            float thumbY = trackTop + (trackH - thumbH) * clamp01(sqScroll / sqScrollMax);
+            rr(c, trackX, trackTop, trackX + 3.5f, trackBottom, 1.8f, C.al(C.LINE2, 70));
+            rr(c, trackX, thumbY, trackX + 3.5f, thumbY + thumbH, 1.8f, C.al(C.MINT, 150));
+        }
+        c.restoreToCount(save);
+
+        // ---- 对讲机底栏
+        drawSquadRadioBar(c, t, n, x0, x1);
+    }
+
+    /** 单个成员栏（细线描边）：名字 / 居中位置 / 倒三角 / 角标 / 状态 pill / 船名 / 三条量条 + 告警与回血光效。 */
+    private void drawSquadMemberBar(Canvas c, SqRow r, float[] bar, boolean isHost, long t, long n) {
+        SquadState.Member m = r.m;
+        String disp = SquadState.dispState(m);
+        boolean isSelf = m.id != null && m.id.equals(squadUi.selfId);
+        boolean online = m.online;
+        boolean dead = online && (m.dead || "dead".equals(disp) || (m.vitals != null && m.vitals.has && m.vitals.health <= 0f));
+        boolean abnOn = online && !r.abn.isEmpty();
+        boolean nav = SquadState.isNav(m);
+        // ---- 光效：与上一帧摘要比较（血量降→红；船体降→>50% 橙 / ≤50% 红；护盾降且非巡航→>50% 白 / 25–50% 黄 / <25% 红；血量升→绿色回血光）
+        float hp = m.vitals != null && m.vitals.has ? m.vitals.health : -1f;
+        float shd = m.ship != null && m.ship.hasShield ? m.ship.shield : -1f;
+        float hull = m.ship != null && m.ship.hasHealth ? m.ship.health : -1f;
+        float[] tr = sqTrack.get(r.id);
+        if (tr == null) { tr = new float[]{hp, shd, hull, 0f, 0f, 0f}; sqTrack.put(r.id, tr); }
+        else {
+            if (online && !dead) {
+                final float EPS = 0.002f;
+                if (hp >= 0f && tr[0] >= 0f && hp < tr[0] - EPS) { tr[3] = C.RED; tr[4] = n; tr[5] = 0f; }
+                else if (hull >= 0f && tr[2] >= 0f && hull < tr[2] - EPS) { tr[3] = hull > 0.5f ? C.ORANGE : C.RED; tr[4] = n; tr[5] = 0f; }
+                else if (!nav && shd >= 0f && tr[1] >= 0f && shd < tr[1] - EPS) {
+                    tr[3] = shd > 0.5f ? 0xFFFFFFFF : (shd >= 0.25f ? C.YELLOW : C.RED); tr[4] = n; tr[5] = 0f;
+                } else if (hp >= 0f && tr[0] >= 0f && hp > tr[0] + EPS) {
+                    tr[5] = n + 900f;
+                }
+            }
+            tr[0] = hp; tr[1] = shd; tr[2] = hull;
+        }
+        long flashDt = n - (long) tr[4];
+        long healLeft = (long) tr[5] - n;
+        boolean flash = tr[3] != 0f && flashDt >= 0 && flashDt < 680;
+        boolean heal = healLeft > 0 && healLeft <= 900 && !dead && online;
+        r.curShd = shd; r.curHull = hull;
+
+        float l = bar[0], tp = bar[1], r2 = bar[2], b = bar[3];
+        int dispCol = squadDispColor(disp);
+        boolean intr = online && !dead && r.intr;   // 17.0.6Beta adjust：量子中断 → 黄色警告（持续 4 秒）
+        boolean warn = abnOn || intr;
+        int accent = dead ? C.lighten(C.RED, 0.08f) : (warn ? C.YELLOW : dispCol);
+        int baseFill = dead ? C.mix(C.RED, C.BG, 0.64f) : (warn ? C.mix(C.YELLOW, C.BG, 0.80f) : (isSelf ? C.mix(C.PANEL2, C.MINT, 0.08f) : C.PANEL));
+        float pul = intr ? Fx.wave(t, 760f, 0f) : 0f;
+        int strokeA = dead ? 238 : (warn ? (intr ? (int) (205 + 45 * pul) : 205) : ("offline".equals(disp) ? 115 : 185));
+        int baseStroke = dead ? C.al(C.RED, 238) : (warn ? C.al(C.YELLOW, strokeA) : C.al(dispCol, strokeA));
+        float sw = (dead || warn) ? 2.0f : 1.5f;
+        if ("downed".equals(disp) || "critical".equals(disp)) sw += 0.7f * Fx.wave(t, 700f, 0f);
+        if (intr) sw += 0.5f * pul;
+        int fa = "offline".equals(disp) ? 130 : ("stale".equals(disp) ? 198 : 255);
+        int save = c.saveLayerAlpha(l - 6f, tp - 6f, r2 + 6f, b + 6f, fa);
+        bevel(c, l, tp, r2, b, 16f, C.al(baseFill, 230), baseStroke, sw);
+        rr(c, l + 11f, tp + 16f, l + 18f, b - 16f, 3.5f, C.al(accent, 240));
+        if (intr) bevel(c, l, tp, r2, b, 16f, C.al(C.YELLOW, (int) ((0.07f + 0.09f * pul) * 255f)), C.al(C.YELLOW, (int) ((0.35f + 0.45f * pul) * 255f)), 3.0f);
+        if (flash) {
+            float ff = clamp01(1f - flashDt / 680f);
+            bevel(c, l, tp, r2, b, 16f, C.al((int) tr[3], (int) (ff * ff * 0.22f * 255f)), C.al((int) tr[3], (int) ((0.35f + 0.65f * ff) * 255f)), 3.0f);
+        }
+        if (heal) {
+            float rem = clamp01(healLeft / 600f);
+            float hw = Fx.wave(t, 900f, 0f);
+            bevel(c, l, tp, r2, b, 16f, C.al(C.LIME, (int) (0.16f * rem * (0.6f + 0.4f * hw) * 255f)), C.al(C.LIME, (int) (0.95f * rem * 255f)), 3.2f);
+        }
+
+        // ---- 17.0.6Beta adjust（移动端字号放大 + 小标紧贴名字徽标右侧）：行 1 名字 / 我·房主 / 麦克风·扬声器关闭小标 / 居中位置 / 状态 pill / 倒三角
+        float rowCy = tp + 40f;
+        float rowCx = (l + r2) / 2f;
+        float chevX = r2 - 26f;
+        c.save();
+        c.rotate(r.an * 180f, chevX, rowCy);
+        Paint pv = this.tp;
+        pv.reset(); pv.setAntiAlias(true); pv.setStyle(Paint.Style.FILL);
+        pv.setColor(C.al(r.an > 0.01f ? C.lighten(C.MINT, 0.15f) : C.CREAM, 195));
+        android.graphics.Path tri = new android.graphics.Path();
+        tri.moveTo(chevX - 11f, rowCy - 6.5f); tri.lineTo(chevX + 11f, rowCy - 6.5f); tri.lineTo(chevX, rowCy + 7.5f); tri.close();
+        c.drawPath(tri, pv);
+        c.restore();
+        // 右侧：状态 pill 右对齐到倒三角左侧
+        int pillCol = intr ? C.YELLOW : dispCol;
+        float pillRight = chevX - 20f;
+        drawSquadPill(c, pillRight, rowCy, squadDispLabel(disp), pillCol, 17.5f);
+
+        // 左侧：名字 → 「我 / 房主」徽标 → 关闭麦克风 / 扬声器小标（有序排列在徽标右侧）
+        float nx = l + 32f;
+        String nm = m.name == null || m.name.isEmpty() ? "—" : m.name;
+        float nameMax = Math.max(110f, rowCx - nx - 190f);
+        float nmW = Math.min(nameMax, measureRaw(nm, 30f, true, true));
+        textCShrink(c, nm, nx, rowCy + 10.5f, 30f, 17f, C.al(C.CREAM, 250), Paint.Align.LEFT, true, nameMax);
+        nx += nmW + 10f;
+        if (isSelf) nx += drawSquadBadge(c, nx, rowCy - 15f, Lang.t("我"), C.MINT, 15f) + 6f;
+        if ("host".equals(m.role)) nx += drawSquadBadge(c, nx, rowCy - 15f, Lang.t("房主"), C.HOT, 15f) + 6f;
+        if (!m.micOn) { drawSquadOffBadge(c, nx, rowCy - 16f, true, 32f); nx += 38f; }
+        if (!m.speakerOn) { drawSquadOffBadge(c, nx, rowCy - 16f, false, 32f); nx += 38f; }
+        String loc = m.location == null ? "" : m.location.trim();
+        float locMax = Math.max(60f, Math.min(rowCx * 2f - (nx + 8f), pillRight - 140f));
+        // 位置文本以整栏中线居中（不与左右元素重叠时收缩）
+        textCShrink(c, loc.isEmpty() ? Lang.t("未知位置") : loc, rowCx, rowCy + 7.5f, 21f, 13f,
+                C.al(loc.isEmpty() ? C.DIM : C.CREAM, loc.isEmpty() ? 195 : 218), Paint.Align.CENTER, true, Math.max(100f, Math.min(rowCx - nx - 6f, rowCx - 60f) * 2f));
+
+        // ---- 船名行 + 连接方式
+        String ship = squadShipLine(m);
+        float shipMax = (r2 - l) - 68f - 108f;
+        if (!ship.isEmpty()) textCShrink(c, ship, l + 32f, tp + 86f, 23f, 14f, C.al(C.CREAM, 240), Paint.Align.LEFT, true, shipMax);
+        else textM(c, Lang.t("未驾驶飞船"), l + 32f, tp + 85f, 18f, C.al(C.DIM, 215), Paint.Align.LEFT, false);
+        if (m.transport != null && !m.transport.isEmpty()) textM(c, m.transport.toUpperCase(java.util.Locale.US), r2 - 28f, tp + 85f, 13.5f, C.al(C.DIM, 215), Paint.Align.RIGHT, true);
+
+        // ---- 三条量条（船体 / 护盾 / 血量；巡航模式护盾条置暗）
+        drawSquadBars(c, m, l + 32f, (r2 - l) - 64f, tp + 112f, 14f, 17.5f, 19.5f, nav);
+        c.restoreToCount(save);
+    }
+
+    /** 对讲机状态角标：麦克风关闭（红）/ 扬声器关闭（橙），在成员栏右侧显示。 */
+    private void drawSquadOffBadge(Canvas c, float x, float y, boolean mic) { drawSquadOffBadge(c, x, y, mic, 32f); }
+
+    private void drawSquadOffBadge(Canvas c, float x, float y, boolean mic, float sz) {
+        int col = mic ? C.RED : C.ORANGE;
+        float u = sz / 32f, cx = x + sz / 2f, cy = y + sz / 2f;
+        bevel(c, x, y, x + sz, y + sz, 9f * u, C.al(C.mix(col, C.BG, 0.70f), 245), C.al(col, 235), 1.7f * u);
+        Paint pv = this.tp;
+        pv.reset(); pv.setAntiAlias(true); pv.setStyle(Paint.Style.FILL); pv.setColor(C.al(col, 245));
+        if (mic) {
+            rr(c, cx - 4.6f * u, cy - 10.5f * u, cx + 4.6f * u, cy + 2.6f * u, 4.6f * u, C.al(col, 245));
+            line(c, cx, cy + 2.6f * u, cx, cy + 10f * u, C.al(col, 235), 2.4f * u);
+            line(c, cx - 8f * u, cy + 10f * u, cx + 8f * u, cy + 10f * u, C.al(col, 235), 2.4f * u);
+        } else {
+            android.graphics.Path p = new android.graphics.Path();
+            p.moveTo(cx - 11.5f * u, cy - 3.8f * u); p.lineTo(cx - 5f * u, cy - 3.8f * u); p.lineTo(cx + 2f * u, cy - 11.5f * u);
+            p.lineTo(cx + 2f * u, cy + 11.5f * u); p.lineTo(cx - 5f * u, cy + 3.8f * u); p.lineTo(cx - 11.5f * u, cy + 3.8f * u); p.close();
+            c.drawPath(p, pv);
+        }
+        line(c, x + 6.5f * u, y + 25.5f * u, x + 25.5f * u, y + 6.5f * u, C.al(C.lighten(col, 0.25f), 250), 3.1f * u);
+    }
+
+    /** 成员状态四格（与 Web squadVitalCells 一致）：饥饿值 / 水分值 / 血药浓度 / 辐射值 → {label, text, level}。 */
+    private String[][] squadVitalCells(SquadState.Member m) {
+        SquadState.Vitals v = m == null ? null : m.vitals;
+        boolean has = m != null && m.online && v != null && v.has;
+        String[] labels = {"饥饿值", "水分值", "血药浓度", "辐射值"};
+        String[][] out = new String[4][3];
+        for (int i = 0; i < 4; i++) { out[i][0] = labels[i]; out[i][1] = "—"; out[i][2] = "none"; }
+        if (!has) return out;
+        boolean hH = v.hasHunger && v.hunger >= 0f, hT = v.hasThirst && v.thirst >= 0f, hD = v.hasDrug && v.drug >= 0f, hR = v.hasRad && v.rad >= 0f;
+        if (hH) { out[0][1] = Math.round(clamp01(v.hunger) * 100f) + "%"; if (v.hunger < 0.5f) out[0][2] = "orange"; }
+        if (hT) { out[1][1] = Math.round(clamp01(v.thirst) * 100f) + "%"; if (v.thirst < 0.5f) out[1][2] = "orange"; }
+        if (hD) { out[2][1] = Math.round(clamp01(v.drug) * 100f) + "%"; if (v.drug > 0.20f) out[2][2] = "yellow"; }
+        if (hR) { out[3][1] = Math.round(clamp01(v.rad) * 100f) + "%"; if (v.rad > 0.1f) out[3][2] = "red"; }
+        return out;
+    }
+
+    /**
+     * 成员二级面板（17.0.6Beta adjust，与 Web 一致）：左右两块 ——
+     * 左「量子跃迁」（宽约 1/3）：跃迁目的地 / 剩余到达时间，未跃迁显示 NONE；
+     * 右「成员状态」：2×2 始终显示 饥饿值 / 水分值 / 血药浓度 / 辐射值，与左侧两行对齐；房主可踢出。
+     */
+    private void drawSquadMemberPanel(Canvas c, SqRow r, float[] pr, boolean isHost, long t, long n) {
+        SquadState.Member m = r.m;
+        SquadState.Ship sh = m.ship;
+        boolean isSelf = m.id != null && m.id.equals(squadUi.selfId);
+        boolean online = m.online;
+        boolean dead = online && (m.dead || (m.vitals != null && m.vitals.has && m.vitals.health <= 0f));
+        boolean intr = online && !dead && r.intr;
+        boolean abnOn = online && (!r.abn.isEmpty() || intr);
+        int strokeCol = dead ? C.al(C.RED, 190) : (abnOn ? C.al(C.YELLOW, 170) : C.al(C.LINE2, 165));
+        int fill = dead ? C.mix(C.RED, C.BG, 0.80f) : (abnOn ? C.mix(C.YELLOW, C.BG, 0.92f) : C.PANEL);
+        bevel(c, pr[0], pr[1] + 2f, pr[2], pr[3], 13f, C.al(fill, 238), strokeCol, 1.5f);
+        float x0 = pr[0] + 20f, x1 = pr[2] - 20f, innerW = x1 - x0, gap = 16f;
+        float leftW = Math.round((innerW - gap) / 3f), rightW = innerW - gap - leftW;
+        float bx0 = x0, bx1 = bx0 + leftW, rx0 = bx1 + gap, rx1 = x1;
+        float by = pr[1] + 12f, bh = 178f, rowH = 48f, top0 = by + 54f;
+        bevel(c, bx0, by, bx1, by + bh, 11f, C.al(C.BG, 90), C.al(C.LINE2, 110), 1.3f);
+        bevel(c, rx0, by, rx1, by + bh, 11f, C.al(C.BG, 90), C.al(C.LINE2, 110), 1.3f);
+        float titleY = by + 32f, fsTitle = 19f, fsEn = 11.5f, fsLab = 18.5f, fsVal = 20.5f;
+
+        // ---- 左块：量子跃迁
+        float ltx = bx0 + 16f;
+        rr(c, bx0 + 12f, titleY - 17f, bx0 + 16f, titleY + 3f, 2f, C.al(C.MINT, 235));
+        String lTitle = Lang.t("量子跃迁");
+        float ltW = measureRaw(lTitle, fsTitle, true, true);
+        textC(c, lTitle, ltx, titleY, fsTitle, C.al(C.MINT, 242), Paint.Align.LEFT, true);
+        if (ltx + ltW + 8f + measureRaw("QUANTUM JUMP", fsEn, true, false) < bx1 - 8f)
+            textM(c, "QUANTUM JUMP", ltx + ltW + 8f, titleY, fsEn, C.al(C.DIM, 218), Paint.Align.LEFT, true);
+        boolean qAct = sh != null && sh.hasQuantum();
+        String qDest = qAct ? (sh.qDest == null || sh.qDest.isEmpty() ? "—" : sh.qDest.trim()) : "NONE";
+        String qEta = qAct && sh.hasEta ? squadEta(sh.qEta) : "NONE";
+        String[] labs = {Lang.t("跃迁目的地"), Lang.t("剩余到达时间")};
+        String[] vals = {qDest, qEta};
+        boolean[] hot = {qAct, qAct && sh.hasEta};
+        for (int i = 0; i < 2; i++) {
+            float top = top0 + i * rowH, base = top + rowH * 0.64f;
+            if (i > 0) line(c, bx0 + 14f, top - 2f, bx1 - 14f, top - 2f, C.al(C.LINE2, 90), 1.1f);
+            textCShrink(c, labs[i], bx0 + 16f, base, fsLab, 12f, C.al(C.CREAM, 185), Paint.Align.LEFT, true, leftW - 32f);
+            float maxV = Math.max(44f, (bx1 - bx0) - 32f - measureRaw(labs[i], fsLab, true, true) - 12f);
+            int vcol = hot[i] ? C.al(i == 1 ? C.lighten(C.MINT, 0.22f) : C.CREAM, 252) : C.al(C.DIM, 245);
+            textCShrink(c, vals[i], bx1 - 16f, base, fsVal, 11f, vcol, Paint.Align.RIGHT, true, maxV);
+        }
+
+        // ---- 右块：成员状态 2×2
+        rr(c, rx0 + 12f, titleY - 17f, rx0 + 16f, titleY + 3f, 2f, C.al(C.MINT, 235));
+        String rTitle = Lang.t("成员状态");
+        float rtW = measureRaw(rTitle, fsTitle, true, true);
+        textC(c, rTitle, rx0 + 24f, titleY, fsTitle, C.al(abnOn ? C.YELLOW : C.MINT, 242), Paint.Align.LEFT, true);
+        if (rx0 + 24f + rtW + 8f + measureRaw("MEMBER STATUS", fsEn, true, false) < rx1 - 8f)
+            textM(c, "MEMBER STATUS", rx0 + 24f + rtW + 8f, titleY, fsEn, C.al(C.DIM, 218), Paint.Align.LEFT, true);
+        String[][] cells = squadVitalCells(m);
+        float cellW = (rightW - 24f - 12f) / 2f;
+        for (int i = 0; i < 4; i++) {
+            int row = i >> 1, colI = i & 1;
+            float cx0 = rx0 + 12f + colI * (cellW + 12f);
+            float top = top0 + row * rowH, base = top + rowH * 0.64f;
+            if (row > 0 && colI == 0) line(c, rx0 + 14f, top - 2f, rx1 - 14f, top - 2f, C.al(C.LINE2, 90), 1.1f);
+            if (colI == 1 && row == 0) line(c, cx0 - 6f, top + 4f, cx0 - 6f, top + rowH - 4f, C.al(C.LINE2, 80), 1.1f);
+            String txt = cells[i][1], lvl = cells[i][2];
+            boolean warn = !"none".equals(lvl);
+            int col = "—".equals(txt) ? C.DIM2 : (warn ? ("red".equals(lvl) ? C.RED : ("yellow".equals(lvl) ? C.YELLOW : C.ORANGE)) : C.CREAM);
+            dot(c, cx0 + 6f, base - 6f, 4f, C.al(col, 242));
+            textCShrink(c, cells[i][0], cx0 + 16f, base, fsLab, 12f, C.al(warn ? C.lighten(col, 0.15f) : C.CREAM, warn ? 245 : 205), Paint.Align.LEFT, true, cellW - 58f);
+            textCShrink(c, txt, cx0 + cellW - 8f, base, fsVal, 12f, C.al(warn ? C.lighten(col, 0.22f) : col, 250), Paint.Align.RIGHT, true, cellW * 0.52f);
+        }
+
+        // ---- 踢出（房主，仅二级面板）
+        if (isHost && !isSelf && m.id != null && !m.id.isEmpty()) {
+            boolean ask = m.id.equals(squadKickAsk);
+            float kw = 124f, kh = 44f;
+            float[] kr = {x1 - kw, pr[1] + r.panelH - 10f - kh, x1, pr[1] + r.panelH - 10f};
+            drawSquadBtn(c, kr, ask ? "确认踢出？" : "踢出", null, "sq:kick:" + m.id, ask ? 2 : 0, 17.5f);
+            if (kr[1] >= sqListTop - 2f && kr[3] <= sqListBottom + 2f) { squadKickR.add(kr); squadKickId.add(m.id); }
+        }
+    }
+
+    private void drawSquadMiniRing(Canvas c, float cx, float cy, float r, float frac, int col) {
+        rrS(c, cx - r, cy - r, cx + r, cy + r, r, C.al(C.LINE2, 150), 1.6f);
+        float f = clamp01(frac);
+        if (f > 0.02f) {
+            Paint p = this.tp;
+            p.reset(); p.setAntiAlias(true); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(2.0f);
+            p.setStrokeCap(Paint.Cap.ROUND); p.setColor(col);
+            android.graphics.RectF rf = new android.graphics.RectF(cx - r + 2.2f, cy - r + 2.2f, cx + r - 2.2f, cy + r - 2.2f);
+            c.drawArc(rf, -90f, 360f * f, false, p);
+        }
+    }
+
+    /** 对讲机底栏（v4）：去除左侧水印「SQUAD RADIO」与文字堆叠，全部通讯组件以一行高整齐排列；Toast 改为底栏上方浮动气泡。 */
+    private void drawSquadRadioBar(Canvas c, long t, long n, float x0, float x1) {
+        SquadState.Radio rd = squadUi.radio == null ? new SquadState.Radio() : squadUi.radio;
+        float barY = sqBarTop, barH = SQ_BAR_H;
+        bevel(c, x0, barY, x1, barY + barH, 16f, C.al(C.PANEL, 225), C.al(C.LINE2, 150), 1.6f);
+        // 模式三段 + 麦克风 / 扬声器开关
+        String[] modes = {"off", "vox", "ptt"};
+        float[][] mr = {sqRadioOffR, sqRadioVoxR, sqRadioPttModeR};
+        String[] ml = {"关闭", "保持开启", "按下说话"};
+        for (int i = 0; i < 3; i++) drawSquadSeg(c, mr[i], Lang.t(ml[i]), "sq:radio:" + modes[i], modes[i].equals(rd.mode));
+        drawSquadToggle(c, sqMicR, rd.micOn, Lang.t("麦克风"), true);
+        drawSquadToggle(c, sqSpkR, rd.speakerOn, Lang.t("扬声器"), false);
+        // 音量块：图案标志（上方倒三角 ▼ 可点）+ 设备名 + 数值 + 滑条
+        drawSquadVolBlock(c, sqSliderR[0], Lang.t("麦克风音量"), rd.micVolume, true, rd.micDeviceName, "mic".equals(sqDevMenu), rd.micOn);
+        drawSquadVolBlock(c, sqSliderR[1], Lang.t("接收音量"), rd.speakerVolume, false, rd.speakerDeviceName, "spk".equals(sqDevMenu), rd.speakerOn);
+        float[] pr = sqPttBtnR;
+        if ("ptt".equals(rd.mode)) {
+            boolean down = sqPttVoxDown || rd.transmitting;
+            boolean dis = !rd.available;
+            if (down) bevel(c, pr[0] - 4f, pr[1] - 4f, pr[2] + 4f, pr[3] + 4f, 20f, 0, C.al(C.MINT, 150), 3.5f);
+            bevel(c, pr[0], pr[1], pr[2], pr[3], 15f, C.al(C.mix(C.PANEL2, C.MINT, down ? 0.42f : 0.20f), 248), C.al(C.MINT, dis ? 120 : 235), down ? 2.4f : 1.8f);
+            float rcx = (pr[0] + pr[2]) / 2f, cy2 = (pr[1] + pr[3]) / 2f;
+            textCShrink(c, Lang.t(dis ? "音频不可用" : (down ? "正在发射…" : "按住说话")), rcx, cy2 + 8.5f, 24f, 15f, C.al(C.CREAM, 250), Paint.Align.CENTER, true, (pr[2] - pr[0]) - 26f);
+        } else {
+            String text;
+            int col;
+            if (!rd.available) { text = Lang.t("音频不可用"); col = C.ORANGE; }
+            else if ("vox".equals(rd.mode)) { text = rd.active ? Lang.t("保持开启中") : Lang.t("对讲机未开启"); col = rd.active ? C.LIME : C.DIM; }
+            else { text = Lang.t("对讲机未开启"); col = C.DIM; }
+            bevel(c, pr[0], pr[1], pr[2], pr[3], 15f, C.al(C.PANEL2, 235), C.al(col, 200), 1.6f);
+            float pul = Fx.wave(t, 800f, 0f);
+            boolean live = "vox".equals(rd.mode) && rd.active;
+            dot(c, pr[0] + 28f, (pr[1] + pr[3]) / 2f, 7f, C.al(col, live ? (int) (180 + 70 * pul) : 220));
+            textCShrink(c, text, pr[0] + 46f, (pr[1] + pr[3]) / 2f + 8f, 22f, 13.5f, C.al(C.lighten(col, 0.25f), 246), Paint.Align.LEFT, true, (pr[2] - pr[0]) - 62f);
+        }
+        // 浮动提示气泡（底栏正上方居中）
+        long age = n - squadToastAt;
+        if (squadToast != null && !squadToast.isEmpty() && age < 4200L) {
+            int tc = squadToastColor(squadToastType);
+            float fs = 21f;
+            float tw = Math.min((x1 - x0) - 80f, measureRaw(squadToast, fs, true, true) + 82f);
+            float th = 48f, tx = (x0 + x1) / 2f - tw / 2f, ty = barY - 10f - th;
+            float a = clamp01(age / 160f);
+            int sc = c.save(); c.restoreToCount(sc);
+            int layer = c.saveLayerAlpha(tx - 4f, ty - 4f, tx + tw + 4f, ty + th + 4f, (int) (a * 255f));
+            bevel(c, tx, ty, tx + tw, ty + th, th / 2f, C.al(C.mix(tc, C.BG, 0.68f), 244), C.al(tc, 235), 1.8f);
+            dot(c, tx + 26f, ty + th / 2f, 6.2f, C.al(tc, 245));
+            textCShrink(c, squadToast, tx + 42f, ty + th / 2f + 7.5f, fs, 13f, C.al(C.lighten(tc, 0.36f), 250), Paint.Align.LEFT, true, tw - 58f);
+            c.restoreToCount(layer);
+        }
+        drawSquadDevMenu(c, n);
+    }
+
+    /** v4：音量块 = 图案标志（正上方带可点击倒三角 ▼）+ 标签/数值/设备名 + 滑条。 */
+    private void drawSquadVolBlock(Canvas c, float[] r, String label, float val, boolean mic, String devName, boolean open, boolean on) {
+        int col = on ? (mic ? C.MINT : C.LIME) : C.ORANGE;
+        float ix0 = r[0] + 1f, ix1 = r[0] + 50f;
+        bevel(c, ix0, r[1] + 3f, ix1, r[3] - 3f, 12f,
+                C.al(open ? C.mix(C.PANEL2, col, 0.26f) : C.BG, 190), C.al(col, open ? 240 : 155), open ? 2.2f : 1.4f);
+        float icx = (ix0 + ix1) / 2f;
+        // 倒三角 ▼：位于图案标志正上方（点击它或标志即可拉出设备菜单）
+        Paint pv = this.tp;
+        pv.reset(); pv.setAntiAlias(true); pv.setStyle(Paint.Style.FILL); pv.setColor(C.al(open ? C.lighten(col, 0.3f) : col, 246));
+        android.graphics.Path tri = new android.graphics.Path();
+        tri.moveTo(icx - 9f, r[1] + 12f); tri.lineTo(icx + 9f, r[1] + 12f); tri.lineTo(icx, r[1] + 23f); tri.close();
+        c.drawPath(tri, pv);
+        float icy = r[1] + 50f;
+        if (mic) {
+            rr(c, icx - 5f, icy - 15f, icx + 5f, icy + 1f, 5f, C.al(col, 242));
+            line(c, icx, icy + 1f, icx, icy + 9f, C.al(col, 235), 2.6f);
+            line(c, icx - 9f, icy + 9f, icx + 9f, icy + 9f, C.al(col, 235), 2.6f);
+        } else {
+            pv.setColor(C.al(col, 242));
+            android.graphics.Path sp = new android.graphics.Path();
+            sp.moveTo(icx - 13f, icy - 5f); sp.lineTo(icx - 5f, icy - 5f); sp.lineTo(icx + 5f, icy - 13f);
+            sp.lineTo(icx + 5f, icy + 13f); sp.lineTo(icx - 5f, icy + 5f); sp.lineTo(icx - 13f, icy + 5f); sp.close();
+            c.drawPath(sp, pv);
+        }
+        float tx0 = ix1 + 8f, tx1 = r[2] - 10f, tw = Math.max(60f, tx1 - tx0);
+        float top = r[1] + 23f;
+        textCShrink(c, label, tx0, top, 17f, 11f, C.al(C.CREAM, 232), Paint.Align.LEFT, true, tw * 0.56f);
+        textC(c, Math.round(val) + "%", tx1, top, 18f, C.al(C.lighten(col, 0.22f), 248), Paint.Align.RIGHT, true);
+        String dn = devName == null || devName.isEmpty() ? Lang.t("自动（系统默认）") : devName;
+        textMShrink(c, dn, tx0, top + 21f, 13.5f, 8.5f, C.al(C.DIM, 232), Paint.Align.LEFT, false, tw);
+        // 滑条（与 squadSliderFromX 同一映射：tx0 → tx1）
+        float ty = r[3] - 20f, th = 10f;
+        float f = clamp01(val / 200f);
+        rr(c, tx0, ty - th / 2f, tx1, ty + th / 2f, th / 2f, C.al(C.BG, 228));
+        rrS(c, tx0, ty - th / 2f, tx1, ty + th / 2f, th / 2f, C.al(C.LINE2, 125), 1.1f);
+        if (f > 0.004f) rr(c, tx0 + 1.8f, ty - th / 2f + 1.8f, tx0 + 1.8f + Math.max(th - 3.6f, (tx1 - tx0 - 3.6f) * f), ty + th / 2f - 1.8f, (th - 3.6f) / 2f, C.al(col, 242));
+        float kx = tx0 + (tx1 - tx0) * f;
+        dot(c, kx, ty, 10f, C.al(C.CREAM, 250));
+        dot(c, kx, ty, 5.2f, C.al(col, 250));
+    }
+
+    /** v4：设备选择菜单（点音量块图案标志上方倒三角拉出）—— 列出桥接电脑自动识别到的麦克风 / 扬声器。 */
+    private void drawSquadDevMenu(Canvas c, long n) {
+        if (sqDevMenu == null) return;
+        boolean mic = "mic".equals(sqDevMenu);
+        int col = mic ? C.MINT : C.LIME;
+        SquadState.Radio rd = squadUi.radio == null ? new SquadState.Radio() : squadUi.radio;
+        String curId = mic ? (rd.micDevice == null ? "" : rd.micDevice) : (rd.speakerDevice == null ? "" : rd.speakerDevice);
+        List<String> ids = new ArrayList<>(), names = new ArrayList<>();
+        ids.add(""); names.add(Lang.t("自动（系统默认）"));
+        try {
+            if (sqDevList != null) {
+                String want = mic ? "in" : "out";
+                for (int i = 0; i < sqDevList.length(); i++) {
+                    JSONObject d = sqDevList.optJSONObject(i);
+                    if (d == null) continue;
+                    if (!want.equals(d.optString("kind", ""))) continue;
+                    String id = d.optString("id", "");
+                    String nm = d.optString("name", "");
+                    if (nm.isEmpty()) nm = Lang.t("设备") + " " + id;
+                    ids.add(id);
+                    names.add((d.optBoolean("default", false) ? "★ " : "") + nm);
+                }
+            }
+        } catch (Exception ignored) {}
+        int maxItems = Math.min(ids.size(), 8);
+        float mw = Math.min(520f, W - 120f), ih = 52f, hh = 52f;
+        float ph = hh + Math.max(1, maxItems) * ih + 12f;
+        float[] anchor = mic ? sqDevMicR : sqDevSpkR;
+        float px = clamp(anchor[0] + (anchor[2] - anchor[0]) / 2f - mw / 2f, 20f, W - mw - 20f);
+        float py = Math.max(88f, sqBarTop - 10f - ph);
+        set4(sqDevPanelR, px, py, mw, ph);
+        float a = clamp01((n - sqDevAt) / 140f);
+        int layer = c.saveLayerAlpha(px - 6f, py - 6f, px + mw + 6f, py + ph + 6f, (int) (a * 250f));
+        bevel(c, px, py, px + mw, py + ph, 16f, C.al(C.PANEL, 252), C.al(col, 222), 1.8f);
+        textCShrink(c, Lang.t(mic ? "选择麦克风设备" : "选择扬声器设备"), px + 18f, py + 34f, 21f, 13f, C.al(C.lighten(col, 0.22f), 250), Paint.Align.LEFT, true, mw - 130f);
+        set4(sqDevRefreshR, px + mw - 104f, py + 9f, 90f, hh - 18f);
+        boolean rf = "sq:devrefresh".equals(pressedKey);
+        bevel(c, sqDevRefreshR[0], sqDevRefreshR[1], sqDevRefreshR[2], sqDevRefreshR[3], 9f, C.al(rf ? C.PANEL2 : C.BG, 205), C.al(C.LINE2, rf ? 235 : 175), 1.3f);
+        textCShrink(c, Lang.t("刷新列表"), (sqDevRefreshR[0] + sqDevRefreshR[2]) / 2f, (sqDevRefreshR[1] + sqDevRefreshR[3]) / 2f + 5.5f, 14.5f, 9.5f, C.al(C.CREAM, 235), Paint.Align.CENTER, true, 82f);
+        boolean loading = sqDevList == null && n - sqDevReqAt < 1400L;
+        sqDevItemR.clear(); sqDevItemKey.clear();
+        if (sqDevList == null || maxItems <= 1) {
+            String msg;
+            if (loading) msg = Lang.t("正在识别音频设备…");
+            else if (sqDevMsg != null && !sqDevMsg.isEmpty()) msg = sqDevMsg;
+            else msg = sqDevList == null ? Lang.t("正在识别音频设备…") : Lang.t("未检测到音频设备");
+            textMShrink(c, msg, px + 20f, py + hh + 32f, 17f, 11f, C.al(C.DIM, 242), Paint.Align.LEFT, false, mw - 40f);
+        }
+        for (int i = 0; i < maxItems; i++) {
+            float iy = py + hh + i * ih;
+            boolean on = ids.get(i).equals(curId);
+            String key = "sq:devpick:" + sqDevMenu + ":" + ids.get(i);
+            float[] ir = {px + 8f, iy + 2f, px + mw - 8f, iy + ih - 2f};
+            boolean pr = key.equals(pressedKey);
+            if (on) bevel(c, ir[0], ir[1], ir[2], ir[3], 10f, C.al(C.mix(C.PANEL2, col, 0.26f), 244), C.al(col, 232), 1.7f);
+            else if (pr) bevel(c, ir[0], ir[1], ir[2], ir[3], 10f, C.al(C.PANEL2, 225), C.al(C.LINE2, 190), 1.3f);
+            dot(c, ir[0] + 18f, iy + ih / 2f, 5.2f, C.al(on ? col : C.LINE2, on ? 250 : 225));
+            textCShrink(c, names.get(i), ir[0] + 32f, iy + ih / 2f + 6.5f, 19f, 11f, C.al(on ? C.lighten(C.CREAM, 0.08f) : C.CREAM, 248), Paint.Align.LEFT, true, (ir[2] - ir[0]) - (on ? 64f : 44f));
+            if (on) {
+                float ck = ir[2] - 22f, cky = iy + ih / 2f;
+                line(c, ck - 8f, cky, ck - 2f, cky + 6f, C.al(col, 250), 2.6f);
+                line(c, ck - 2f, cky + 6f, ck + 9f, cky - 7f, C.al(col, 250), 2.6f);
+            }
+            sqDevItemR.add(ir); sqDevItemKey.add(key);
+        }
+        if (ids.size() > maxItems) textMShrink(c, Lang.t("仅显示前 8 个设备"), px + mw - 16f, py + ph - 9f, 12.5f, 8f, C.al(C.DIM, 220), Paint.Align.RIGHT, false, mw - 36f);
+        c.restoreToCount(layer);
+    }
+
+    private void drawSquadSeg(Canvas c, float[] r, String label, String key, boolean on) {
+        boolean pr = key.equals(pressedKey);
+        bevel(c, r[0], r[1], r[2], r[3], 13f,
+                C.al(on ? C.mix(C.PANEL2, C.MINT, 0.30f) : (pr ? C.PANEL2 : C.PANEL), 244),
+                C.al(on ? C.MINT : C.LINE2, on ? 240 : 185), on ? 2.2f : 1.5f);
+        textCShrink(c, label, (r[0] + r[2]) / 2f, (r[1] + r[3]) / 2f + 7.5f, 20f, 13f, C.al(on ? C.CREAM : C.DIM, on ? 252 : 232), Paint.Align.CENTER, true, (r[2] - r[0]) - 12f);
+    }
+
+    private void drawSquadToggle(Canvas c, float[] r, boolean on, String label, boolean mic) {
+        boolean pr = (mic ? "sq:radio:mic" : "sq:radio:spk").equals(pressedKey);
+        int col = on ? C.MINT : C.ORANGE;
+        bevel(c, r[0], r[1], r[2], r[3], 13f, C.al(pr ? C.PANEL2 : (on ? C.PANEL : C.mix(C.PANEL, C.RED, 0.16f)), 244), C.al(col, on ? 200 : 235), on ? 1.6f : 2.0f);
+        float cy = (r[1] + r[3]) / 2f, ix = r[0] + 28f;
+        if (mic) {
+            rr(c, ix - 4.5f, cy - 12f, ix + 4.5f, cy + 3f, 4.5f, C.al(col, 242));
+            line(c, ix, cy + 3f, ix, cy + 9.5f, C.al(col, 235), 2.4f);
+            line(c, ix - 8f, cy + 9.5f, ix + 8f, cy + 9.5f, C.al(col, 235), 2.4f);
+        } else {
+            Paint pv = this.tp;
+            pv.reset(); pv.setAntiAlias(true); pv.setStyle(Paint.Style.FILL); pv.setColor(C.al(col, 242));
+            android.graphics.Path p = new android.graphics.Path();
+            p.moveTo(ix - 12f, cy - 4.5f); p.lineTo(ix - 4.5f, cy - 4.5f); p.lineTo(ix + 4.5f, cy - 12f);
+            p.lineTo(ix + 4.5f, cy + 11f); p.lineTo(ix - 4.5f, cy + 3.5f); p.lineTo(ix - 12f, cy + 3.5f); p.close();
+            c.drawPath(p, pv);
+        }
+        if (!on) line(c, ix - 13f, cy + 12f, ix + 12f, cy - 13f, C.al(C.lighten(col, 0.25f), 250), 2.8f);
+        textCShrink(c, label + " " + Lang.t(on ? "开" : "关"), r[0] + 52f, cy + 7f, 19.5f, 12f, C.al(on ? C.CREAM : C.lighten(C.ORANGE, 0.25f), 248), Paint.Align.LEFT, true, (r[2] - r[0]) - 58f);
+    }
+
+    private void drawSquadVolume(Canvas c, float[] r, String label, float val, boolean mic) {
+        float cy = (r[1] + r[3]) / 2f;
+        textCShrink(c, label, r[0] + 12f, cy - 8f, 17.5f, 11f, C.al(C.DIM, 242), Paint.Align.LEFT, true, (r[2] - r[0]) - 84f);
+        textC(c, Math.round(val) + "%", r[2] - 12f, cy - 8f, 18.5f, C.al(C.CREAM, 248), Paint.Align.RIGHT, true);
+        float tx0 = r[0] + 14f, tx1 = r[2] - 14f, ty = cy + 12f, th = 9f;
+        float f = clamp01(val / 200f);
+        int col = mic ? C.MINT : C.LIME;
+        rr(c, tx0, ty - th / 2f, tx1, ty + th / 2f, th / 2f, C.al(C.BG, 225));
+        rrS(c, tx0, ty - th / 2f, tx1, ty + th / 2f, th / 2f, C.al(C.LINE2, 120), 1f);
+        if (f > 0.004f) rr(c, tx0 + 1.8f, ty - th / 2f + 1.8f, tx0 + 1.8f + Math.max(th - 3.6f, (tx1 - tx0 - 3.6f) * f), ty + th / 2f - 1.8f, (th - 3.6f) / 2f, C.al(col, 242));
+        float mx = tx0 + (tx1 - tx0) * 0.5f;
+        line(c, mx, ty - th / 2f - 3f, mx, ty + th / 2f + 3f, C.al(C.CREAM, 105), 1.5f);
+        float kx = tx0 + (tx1 - tx0) * f;
+        dot(c, kx, ty, 10.5f, C.al(C.CREAM, 250));
+        dot(c, kx, ty, 5.5f, C.al(col, 250));
+    }
+
+    private void drawSquadBars(Canvas c, SquadState.Member m, float x, float w, float y, float bh, float fsLabel, float fsVal, boolean nav) {
+        float hull = m.ship != null && m.ship.hasHealth ? m.ship.health : -1f;
+        float shd = m.ship != null && m.ship.hasShield ? m.ship.shield : -1f;
+        float vit = m.vitals != null && m.vitals.has ? m.vitals.health : -1f;
+        boolean hH = hull >= 0f, hS = shd >= 0f, hV = vit >= 0f;
+        int cS = !hS ? C.DIM2 : (shd <= 0.05f ? C.RED : (shd <= 0.3f ? C.ORANGE : C.SKY));
+        // 17.0.6Beta adjust：巡航模式护盾关闭属正常 —— 护盾条与百分比整体置暗，不再触发任何护盾告警
+        if (nav) cS = C.mix(cS, C.DIM2, 0.72f);
+        float gap = 20f;
+        float colW = (w - gap * 2f) / 3f;
+        String[] labels = {Lang.t("船体"), Lang.t("护盾"), Lang.t("血量")};
+        int[] cols = {squadFracColor(hull, hH), cS, squadFracColor(vit, hV)};
+        float[] vals = {hull, shd, vit};
+        boolean[] has = {hH, hS, hV};
+        for (int i = 0; i < 3; i++) {
+            float cx = x + i * (colW + gap);
+            textC(c, labels[i], cx, y, fsLabel, C.al(nav && i == 1 ? C.DIM2 : C.DIM, 242), Paint.Align.LEFT, true);
+            textC(c, squadPct(vals[i], has[i]), cx + colW, y, fsVal, C.al(cols[i], nav && i == 1 ? 205 : 250), Paint.Align.RIGHT, true);
+            drawSquadBar(c, cx, y + 8f, colW, vals[i], has[i], cols[i], bh);
+        }
+    }
+
 }

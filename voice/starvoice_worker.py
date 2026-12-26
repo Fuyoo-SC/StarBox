@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import threading
 import time
 import traceback
 from pathlib import Path
@@ -30,6 +31,7 @@ from core.bridge import (  # noqa: E402
     STARVOICE_ALERTS,
     VerseBridge,
 )
+from core.radio_audio import RadioAudio  # noqa: E402
 
 
 def _deep_merge(base: dict, extra: dict) -> dict:
@@ -55,6 +57,8 @@ def ensure_config() -> None:
     cfg = _deep_merge(defaults, current)
     cfg.setdefault("starvoice", {})
     cfg["starvoice"].setdefault("preset", "normal")
+    # 17.0.6Beta 小队告警播报开关（端侧仍可只调 /api/voice/speak 自行控制；此处保存默认值）
+    cfg["starvoice"].setdefault("squad_alerts", True)
     # The StarBoxV Node bridge is the only LAN bridge. Never let VerseCopilot open a second one.
     cfg["mobile_bridge"] = {**(cfg.get("mobile_bridge") or {}), "enabled": False, "port": 8799}
     cfg.setdefault("controls", {})["ptt_enabled"] = False
@@ -79,10 +83,16 @@ def ensure_config() -> None:
     os.replace(tmp, CONFIG_PATH)
 
 
+# 对讲机音频线程与主线程都会写协议输出，必须串行化（JSON 行不可交错）
+_OUT_LOCK = threading.Lock()
+
+
 def send(obj: dict) -> None:
     try:
-        _PROTO_OUT.write(json.dumps(obj, ensure_ascii=False) + "\n")
-        _PROTO_OUT.flush()
+        line = json.dumps(obj, ensure_ascii=False) + "\n"
+        with _OUT_LOCK:
+            _PROTO_OUT.write(line)
+            _PROTO_OUT.flush()
     except Exception:
         pass
 
@@ -94,6 +104,11 @@ class Worker:
         self.link = {"host": "127.0.0.1", "port": 2942, "passphrase": "", "mock": False}
         self.started = False
         self.started_at = time.time()
+        # v2 对讲机音频引擎（无设备/缺依赖时不崩：available=false + 可读 message）
+        self.radio = RadioAudio(
+            on_frame=lambda b64: send({"id": None, "event": "radio_audio", "pcm": b64}),
+            on_error=lambda code, msg: send({"id": None, "event": "radio_error", "code": code, "message": msg}),
+        )
 
     def _bridge_state(self) -> dict:
         try:
@@ -111,6 +126,10 @@ class Worker:
 
     def _status_data(self) -> dict:
         settings = self.bridge.get_voice_settings()
+        try:
+            ptt = self.bridge.ptt_state()
+        except Exception:
+            ptt = {"status": "ready", "last_text": ""}
         return {
             "ready": True,
             "worker": "verse-engine",
@@ -119,6 +138,8 @@ class Worker:
             "uptime_s": int(time.time() - self.started_at),
             "telemetry_started": self.started,
             "telemetry": self._bridge_state(),
+            "ptt": ptt,
+            "radio": self.radio.status(),
             "offline_available": {
                 "soft_v2": self.bridge._offline_voice_available("soft_v2"),
                 "beichen_1978_v2": self.bridge._offline_voice_available("beichen_1978_v2"),
@@ -202,6 +223,51 @@ class Worker:
         if cmd == "ask":
             res = self.bridge.ask_copilot(str(args.get("text") or ""))
             return {"ok": True, "data": {"message": res.get("reply") or res.get("message") or "", "reply": res.get("reply") or "", **self._status_data()}}
+        # 17.0.6Beta 小队：按住说话（由端侧按钮触发，不监听任何全局热键）与通用播报
+        if cmd == "ptt_press":
+            res = self.bridge.ptt_press()
+            data = {"ok": bool(res.get("ok")), "status": str(res.get("status") or "unavailable"), **self._status_data()}
+            if res.get("message"):
+                data["message"] = res["message"]
+            return {"ok": True, "data": data}
+        if cmd == "ptt_release":
+            res = self.bridge.ptt_release()
+            ptt = self.bridge.ptt_state()
+            data = {
+                "ok": bool(res.get("ok")),
+                "text": str(res.get("text") or ""),
+                "reply": str(res.get("reply") or ""),
+                "status": str(res.get("status") or ptt.get("status") or "ready"),
+                "message": str(res.get("message") or ""),
+                **self._status_data(),
+            }
+            return {"ok": True, "data": data}
+        if cmd == "speak":
+            res = self.bridge.speak_text(
+                str(args.get("text") or ""),
+                ttl=args.get("ttl") if args.get("ttl") is not None else 20,
+                priority=args.get("priority") if args.get("priority") is not None else 2,
+            )
+            return {"ok": True, "data": {"ok": bool(res.get("ok")), "speak_ok": bool(res.get("ok")), "message": str(res.get("message") or "")}}
+        # 17.0.6Beta v2 对讲机：音频引擎状态 / 采集与音量配置 / 播放一帧（均由本机桥接 RPC 驱动）
+        if cmd == "radio_status":
+            return {"ok": True, "data": {"radio": self.radio.status()}}
+        if cmd == "radio_set":
+            cap = args.get("capture") if "capture" in args else None
+            st = self.radio.set_config(
+                capture=cap,
+                mic_volume=args.get("micVolume") if "micVolume" in args else None,
+                speaker_volume=args.get("speakerVolume") if "speakerVolume" in args else None,
+                mic_device=args.get("micDevice") if "micDevice" in args else None,
+                speaker_device=args.get("speakerDevice") if "speakerDevice" in args else None,
+            )
+            return {"ok": True, "data": {"radio": st}}
+        if cmd == "radio_devices":
+            # v4：枚举可选的麦克风 / 扬声器设备（自动识别系统音频设备）
+            return {"ok": True, "data": self.radio.list_devices()}
+        if cmd == "radio_play":
+            queued = self.radio.play(str(args.get("pcm") or ""))
+            return {"ok": True, "data": {"queued": bool(queued)}}
         return {"ok": False, "error": f"unknown command: {cmd}"}
 
 
@@ -228,6 +294,10 @@ def main() -> int:
             send({"id": req_id, **result})
         except Exception as exc:
             send({"id": req_id, "ok": False, "error": str(exc), "trace": traceback.format_exc()})
+    try:
+        worker.radio.stop()
+    except Exception:
+        pass
     try:
         worker.bridge.stop()
     except Exception:

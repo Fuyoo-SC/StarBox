@@ -12,6 +12,8 @@ import android.util.Base64;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.content.BroadcastReceiver;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
@@ -75,6 +77,7 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
     // bridge auto-discovery: the PC address changes with the network (hotspot vs. shared Wi-Fi)
     private final Handler main = new Handler(Looper.getMainLooper());
     private boolean scanning = false;
+    private boolean repairingAuth = false;
     private long lastScanAt = 0;
     /** Last discovered-but-unconfirmed bridge address and when it was offered, for notification throttling. */
     private String offeredHost = "";
@@ -95,6 +98,7 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
     private final ExecutorService audioExec = Executors.newSingleThreadExecutor();
     private int fbSound = 1, fbHapticLevel = 60, fbVolume = 80;
     private boolean fbHaptic = true;
+    private boolean squadVoiceAlerts = true;   // 17.0.6Beta: 小队队友告警语音（只在电脑端桥接播报）
 
     // ---- VerseCopilot voice ring: single bridge /api/voice/* + offline preview queue
     private volatile boolean bridgeLive = false;
@@ -222,6 +226,8 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
         else prepareCustomPlayer();
         view.setKeySoundSource(fbSource);
         view.setCustomSoundName(customSoundLabel);
+        squadVoiceAlerts = prefs.getBoolean("squad_voice_alerts", true);
+        view.setSquadVoiceAlerts(squadVoiceAlerts);
         view.setVoicePending(VoiceClient.pendingFromJson(prefs.getString("voice_pending", "")));
         // 后台预热 4 个预置音轨，避免首次点击时临时分配 AudioTrack 产生延迟
         new Thread(() -> {
@@ -310,7 +316,40 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
         final String pass0 = view.getLinkPass() == null ? "" : view.getLinkPass().trim();
         new Thread(() -> {
             if (!current.isEmpty() && BridgeFinder.isBridge(current)) {
-                main.post(() -> scanning = false);
+                // 17.0.6 修复：地址能连上但设备令牌已失效（桥接重建运行时/换了目录）时，
+                // 旧逻辑直接 return 卡在「无法连接桥接」；现在用保存的 6 位配对码自动重新配对自愈。
+                String nt = null;
+                boolean needNotify = false;
+                if (!token0.isEmpty()) {
+                    if (token0.matches("\\d{6}")) {
+                        String t2 = BridgeFinder.pair(current, token0);
+                        if (t2 != null && BridgeFinder.proves(current, t2)) nt = t2;
+                    } else if (!BridgeFinder.proves(current, token0)) {
+                        String savedCode = prefs.getString("pair_code", "");
+                        if (savedCode != null && savedCode.matches("\\d{6}")) {
+                            String t2 = BridgeFinder.pair(current, savedCode);
+                            if (t2 != null && BridgeFinder.proves(current, t2)) nt = t2;
+                        }
+                        if (nt == null) needNotify = true;
+                    }
+                }
+                final String fnt = nt;
+                final boolean notifyStale = needNotify;
+                final boolean codeInField = token0.matches("\\d{6}");
+                main.post(() -> {
+                    scanning = false;
+                    if (fnt != null) {
+                        prefs.edit().putString("token", fnt).commit();
+                        if (codeInField) prefs.edit().putString("pair_code", token0).commit();
+                        client.setToken(fnt);
+                        view.setLinkValues(current, pass0, fnt);
+                        lastShipClass = "";
+                        lastMode = -1;
+                        refreshActions();
+                    } else if (notifyStale) {
+                        view.notify(Lang.t("配对码无效或缺失"), false);
+                    }
+                });
                 return;
             }
             BridgeFinder.find(current, hosts -> new Thread(() -> {
@@ -532,6 +571,100 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
     }
 
 
+    // ----------------------------------------------------------- 17.0.6Beta 小队远程信息共享
+    @Override public void onSquadApi(final String action, JSONObject body) {
+        final TelemetryClient c = client;
+        if (c == null) { view.onSquadApiResult(action, false, null, "no-client"); return; }
+        if ("state".equals(action)) {
+            c.apiGet("/api/squad/state", 6000, (ok, json, err) -> view.onSquadApiResult("state", ok, json, err));
+            return;
+        }
+        if ("invite".equals(action)) { onSquadInvite(); return; }
+        if ("devices".equals(action)) {
+            // 17.0.6Beta v4: 音频设备枚举（麦克风 / 扬声器）
+            JSONObject db = body == null ? new JSONObject() : body;
+            boolean force = db.optBoolean("force", false);
+            c.apiGet("/api/squad/audio/devices" + (force ? "?force=1" : ""), 9000, (ok, json, err) -> view.onSquadApiResult("devices", ok, json, err));
+            return;
+        }
+        String path = "/api/squad/" + action;
+        JSONObject b = body == null ? new JSONObject() : body;
+        // invite-based join punches UDP for up to 20 s (plus LAN fallback), so the client waits 34 s
+        int timeout = "join".equals(action) ? 34000 : ("create".equals(action) ? 16000 : 8000);
+        // only fixed squad endpoints are reachable here; the action string never carries a path
+        if (!"create".equals(action) && !"join".equals(action) && !"leave".equals(action)
+                && !"rotate".equals(action) && !"kick".equals(action) && !"radio".equals(action)) {
+            view.onSquadApiResult(action, false, null, "bad_action");
+            return;
+        }
+        c.apiPost(path, b, timeout, (ok, json, err) -> view.onSquadApiResult(action, ok, json, err));
+    }
+
+    @Override public void onSquadClipboard() {
+        // 17.0.6Beta v4: 读取剪贴板文本，交给 CockpitView 识别 SBX1- 邀请码并自动加入
+        String text = "";
+        try {
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null && cm.hasPrimaryClip()) {
+                ClipData cd = cm.getPrimaryClip();
+                if (cd != null && cd.getItemCount() > 0 && cd.getItemAt(0) != null) {
+                    CharSequence cs = cd.getItemAt(0).coerceToText(this);
+                    if (cs != null) text = cs.toString();
+                }
+            }
+        } catch (Exception ignored) {}
+        final String out = text == null ? "" : text;
+        runOnUiThread(() -> { if (view != null) view.onSquadClipboard(out); });
+    }
+
+    @Override public void onSquadInvite() {
+        final TelemetryClient c = client;
+        if (c == null) return;
+        c.apiGet("/api/squad/invite", 6000, (ok, json, err) -> {
+            if (ok && json != null) view.onSquadInvite(json.optString("invite", ""));
+        });
+    }
+
+    @Override public void onSquadPtt(final boolean press) {
+        final TelemetryClient c = client;
+        if (c == null) { view.onSquadPttResult(press, false, null, "no-client"); return; }
+        JSONObject b = new JSONObject();
+        try { b.put("action", press ? "press" : "release"); } catch (Exception ignored) {}
+        c.apiPost("/api/voice/ptt", b, press ? 7000 : 46000, (ok, json, err) -> view.onSquadPttResult(press, ok, json, err));
+    }
+
+    @Override public void onSquadSpeak(String text) {
+        final TelemetryClient c = client;
+        if (c == null || text == null || text.trim().isEmpty() || !squadVoiceAlerts) return;
+        try {
+            JSONObject b = new JSONObject();
+            b.put("text", text);
+            b.put("ttl", 9000);
+            c.apiPost("/api/voice/speak", b, 8000, null);
+        } catch (Exception ignored) {}
+    }
+
+    @Override public void onSquadCopy(String text) {
+        if (text == null || text.isEmpty()) return;
+        try {
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("StarBox Squad Invite", text));
+        } catch (Exception ignored) {}
+    }
+
+    @Override public void onSquadVoiceAlerts(boolean enabled) {
+        squadVoiceAlerts = enabled;
+        prefs.edit().putBoolean("squad_voice_alerts", enabled).commit();
+    }
+
+    @Override public void onSquadRoom(SquadState.Room room) {
+        if (view != null) view.onSquadRoom(room);
+    }
+
+    @Override public void onSquadEvent(SquadState.Ev ev) {
+        if (view != null) view.onSquadEvent(ev);
+    }
+
     @Override
     public void onInputRequested(String field, String current) {
         onInputRequested(field, current, current == null ? 0 : current.length());
@@ -576,11 +709,15 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
                         view.notify(Lang.t("配对码无效或桥接未响应"), false);
                         return;
                     }
+                    // 保存 6 位配对码：之后桥接重建令牌时自动重新配对自愈
+                    prefs.edit().putString("pair_code", tk).commit();
                     applyLink(target, pw, t2);
                 });
             }, "sc-mfd-pair").start();
             return;
         }
+        // 手动填入的是设备令牌（32 位）：清掉旧配对码，避免错误自愈到旧桥接
+        prefs.edit().putString("pair_code", "").commit();
         applyLink(target, pw, tk);
     }
 
@@ -1230,6 +1367,29 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
         voicePollArmed = false;
         main.removeCallbacks(voicePollTask);
         view.setSnapshot(s);
+        // 17.0.6 修复：401（配对码无效或缺失）时用保存的 6 位配对码自动重新换取令牌；
+        // 桥接重启/重建运行时换了令牌后，手机不再卡在断开页。
+        final String savedCode = prefs.getString("pair_code", "");
+        if (reason != null && reason.equals(Lang.t("配对码无效或缺失"))
+                && savedCode != null && savedCode.matches("\\d{6}") && !repairingAuth) {
+            repairingAuth = true;
+            final String h = view.getHost();
+            new Thread(() -> {
+                String t2 = BridgeFinder.pair(h, savedCode);
+                boolean ok = t2 != null && BridgeFinder.proves(h, t2);
+                main.post(() -> {
+                    repairingAuth = false;
+                    if (ok) {
+                        prefs.edit().putString("token", t2).commit();
+                        client.setToken(t2);
+                        view.setLinkValues(h, view.getLinkPass(), t2);
+                        lastShipClass = "";
+                        lastMode = -1;
+                        refreshActions();
+                    }
+                });
+            }, "sc-mfd-repair").start();
+        }
         autoDiscover(false);      // the PC may have moved to another address
     }
 
@@ -1265,6 +1425,11 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
 
     @Override
     public void onBackPressed() {
+        if (view != null && view.isSquadOpen()) {
+            view.closeSquad();
+            hideKeyboard();
+            return;
+        }
         if (view != null && view.isUpdateOpen()) {
             view.setUpdateOpen(false);
             return;
@@ -1292,6 +1457,12 @@ public class MainActivity extends Activity implements CockpitView.Listener, Tele
             return;
         }
         moveTaskToBack(true);
+    }
+
+    @Override
+    protected void onPause() {
+        if (view != null) view.onAppPause();   // 17.0.6Beta: 切到后台时立即松开「按住说话」，收音不留挂
+        super.onPause();
     }
 
     @Override

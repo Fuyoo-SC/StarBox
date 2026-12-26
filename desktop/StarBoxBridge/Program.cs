@@ -16,6 +16,7 @@ using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -147,8 +148,9 @@ public sealed class BridgeForm : Form
 
     public BridgeForm()
     {
-        root = FindRoot();
-        if (string.IsNullOrEmpty(root)) root = RuntimeRoot;
+        // 17.0.6 修复：桥接运行时只认 LocalAppData\StarBox\core，不再从 exe/当前目录向上找
+        // 源码目录或旧版本目录里的 app，避免复用到另一套运行时与另一套令牌（桌面端 401）。
+        root = RuntimeRoot;
         appDir = Path.Combine(root, "app");
         Text = "星盒 StarBox 桥接";
         try { appIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath) ?? SystemIcons.Application; Icon = appIcon; } catch { appIcon = SystemIcons.Application; }
@@ -169,14 +171,20 @@ public sealed class BridgeForm : Form
 
         tray.Icon = appIcon;
         tray.Text = "星盒 StarBox 桥接";
-        tray.MouseClick += (_, e) =>
+        // 17.0.6Beta v4：托盘图标左右键 —— MouseUp + MouseClick 去重并延迟 80ms，修复任务栏图标点不动/菜单拉不出
+        long lastTrayClick = 0;
+        Action<MouseButtons> onTray = btn =>
         {
-            if (e.Button == MouseButtons.Left) ShowFromTray();
-            else if (e.Button == MouseButtons.Right)
+            long nt = Environment.TickCount64;
+            if (nt - lastTrayClick < 250) return;
+            lastTrayClick = nt;
+            System.Threading.Tasks.Task.Delay(80).ContinueWith(_ =>
             {
-                try { var pm = new DarkPopupMenu(new[] { new MenuEntry("退出", false, ExitAndStop) }); pm.ShowUpperLeftOf(Cursor.Position); } catch { }
-            }
+                try { if (!IsDisposed && IsHandleCreated) BeginInvoke((Action)(() => { if (IsDisposed) return; HandleTrayClick(btn); })); } catch { }
+            });
         };
+        tray.MouseUp += (_, e) => onTray(e.Button);
+        tray.MouseClick += (_, e) => onTray(e.Button);
         tray.DoubleClick += (_, _) => ShowFromTray();
         tray.Visible = true;
 
@@ -400,48 +408,115 @@ public sealed class BridgeForm : Form
     string WebLink => string.IsNullOrEmpty(PrimaryIp) ? "" : "http://" + PrimaryIp + ":8787/";
 
     // ------------------------------------------------------------------ bridge management
-    static string FindRoot()
-    {
-        var cands = new List<string> { AppContext.BaseDirectory, Environment.CurrentDirectory };
-        try { cands.Add(Path.GetDirectoryName(Application.ExecutablePath) ?? ""); } catch { }
-        foreach (var c in cands)
-        {
-            var d = c;
-            for (int i = 0; i < 4 && !string.IsNullOrEmpty(d); i++)
-            {
-                try
-                {
-                    if (Directory.Exists(Path.Combine(d, "app")) && File.Exists(Path.Combine(d, "app", "server.js"))) return d;
-                    if (Directory.Exists(Path.Combine(d, "core", "app"))) return Path.Combine(d, "core");
-                } catch { }
-                d = Path.GetDirectoryName(d.TrimEnd('\\', '/')) ?? "";
-            }
-        }
-        return "";
-    }
-
     // 精简分发包（只含 exe 与教程）没有 app/voice 文件夹：首次启动时把内嵌运行时解压到 LocalAppData，
     // 后续启动直接复用；配对码 / 设备令牌保存在该目录的 app 下，升级与重装前不会丢失。
+    // 17.0.6 修复：运行时根目录固定为 LocalAppData\StarBox\core，不再从 exe/当前目录向上查找
+    // app\server.js —— 否则在源码目录 / 其它版本目录里运行时会复用旧运行时与旧配对码，
+    // 桌面端读到另一套 .device-token 后 /api/ping 返回 401 → 显示「无法连接桥接」。
     static string RuntimeRoot => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "StarBox", "core");
-    const string RuntimeStamp = "17.0.5";
 
-    bool ExtractBundledRuntime()
+    // 内嵌 runtime.zip 带 runtime.stamp（版本号 + 内容指纹），每次重新构建都会变化；
+    // 修复同一版本号（17.0.6Beta）下升级 v4→v5 仍复用旧运行时的问题。
+    static readonly Lazy<string> BundledStampLazy = new(() =>
+    {
+        try
+        {
+            using var res = Assembly.GetExecutingAssembly().GetManifestResourceStream("runtime.zip");
+            if (res != null)
+            {
+                using var zip = new ZipArchive(res, ZipArchiveMode.Read);
+                var e = zip.GetEntry("runtime.stamp");
+                if (e != null)
+                {
+                    using var sr = new StreamReader(e.Open(), Encoding.UTF8);
+                    var s = sr.ReadToEnd().Trim();
+                    if (s.Length > 0) return s;
+                }
+            }
+        }
+        catch { }
+        return "17.0.6Beta";
+    });
+    string RuntimeStamp => BundledStampLazy.Value;
+    string lastExtractError = "";
+    bool statusReachable;
+    string statusStamp = "";
+
+    bool RuntimeReady()
     {
         try
         {
             string stampFile = Path.Combine(root, "runtime.version");
-            if (File.Exists(stampFile) && File.ReadAllText(stampFile).Trim() == RuntimeStamp
-                && File.Exists(Path.Combine(appDir, "server.js")) && File.Exists(Path.Combine(root, "voice", "starvoice_worker.py")))
-                return true;
-            Directory.CreateDirectory(root);
-            using var res = Assembly.GetExecutingAssembly().GetManifestResourceStream("runtime.zip");
-            if (res == null) return false;
-            using var zip = new ZipArchive(res, ZipArchiveMode.Read);
-            zip.ExtractToDirectory(root, true);
-            File.WriteAllText(stampFile, RuntimeStamp);
-            return File.Exists(Path.Combine(appDir, "server.js"));
+            return File.Exists(stampFile) && File.ReadAllText(stampFile).Trim() == RuntimeStamp
+                && File.Exists(Path.Combine(appDir, "server.js"))
+                && File.Exists(Path.Combine(root, "voice", "starvoice_worker.py"));
         }
         catch { return false; }
+    }
+
+    // 停掉占用 8787 的旧桥接 / 其它目录里的桥接（连同它启动的语音子进程）：
+    // 既避免旧进程锁住运行时文件导致解压失败，也避免旧令牌导致桌面端 401。
+    static void StopStaleBridge()
+    {
+        try
+        {
+            var psi = new ProcessStartInfo("netstat.exe", "-ano -p tcp") {
+                RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true, StandardOutputEncoding = Encoding.UTF8
+            };
+            using var p = Process.Start(psi);
+            if (p != null)
+            {
+                string output = p.StandardOutput.ReadToEnd();
+                try { p.WaitForExit(1500); } catch { }
+                int self = Environment.ProcessId;
+                var pids = new HashSet<int>();
+                foreach (var raw in output.Split('\n'))
+                {
+                    var line = raw.Trim();
+                    if (line.Length == 0 || !line.Contains("LISTENING")) continue;
+                    var m = Regex.Match(line, @":8787\s+\S+\s+LISTENING\s+(\d+)\s*$");
+                    if (m.Success && int.TryParse(m.Groups[1].Value, out int pid) && pid > 4 && pid != self) pids.Add(pid);
+                }
+                foreach (int pid in pids)
+                {
+                    try
+                    {
+                        using var proc = Process.GetProcessById(pid);
+                        proc.Kill(true);
+                        try { proc.WaitForExit(1500); } catch { }
+                    }
+                    catch { }
+                }
+            }
+        }
+        catch { }
+    }
+
+    bool ExtractBundledRuntime()
+    {
+        lastExtractError = "";
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            try
+            {
+                if (RuntimeReady()) return true;
+                Directory.CreateDirectory(root);
+                using var res = Assembly.GetExecutingAssembly().GetManifestResourceStream("runtime.zip");
+                if (res == null) { lastExtractError = "内嵌运行时缺失"; return false; }
+                using var zip = new ZipArchive(res, ZipArchiveMode.Read);
+                zip.ExtractToDirectory(root, true);
+                File.WriteAllText(Path.Combine(root, "runtime.version"), RuntimeStamp);
+                if (RuntimeReady()) return true;
+                lastExtractError = "解压后缺少 server.js";
+            }
+            catch (Exception ex)
+            {
+                lastExtractError = ex.Message;
+                try { StopStaleBridge(); } catch { }
+                Thread.Sleep(350);
+            }
+        }
+        return false;
     }
 
     static string? FindNode()
@@ -463,20 +538,31 @@ public sealed class BridgeForm : Form
     {
         try
         {
-            bool stampOk = false;
-            try
+            bridgeStarting = true;
+            err = "";
+            if (!RuntimeReady())
             {
-                string sf = Path.Combine(root, "runtime.version");
-                stampOk = File.Exists(sf) && File.ReadAllText(sf).Trim() == RuntimeStamp;
-            }
-            catch { }
-            if (!stampOk || !File.Exists(Path.Combine(appDir, "server.js")) || !File.Exists(Path.Combine(root, "voice", "starvoice_worker.py")))
-            {
+                // 先停掉占用 8787 的旧桥接 / 其它目录里的桥接，避免文件被锁 + 令牌错位
+                StopStaleBridge();
+                await Task.Delay(250);
                 bool ok = await Task.Run(ExtractBundledRuntime);
-                if (!ok) { err = "未找到内置桥接组件，请重新下载 StarBoxBridge.exe"; UpdateDisplays(); Invalidate(); return; }
+                if (!ok)
+                {
+                    err = "内置桥接组件解压失败：" + (string.IsNullOrEmpty(lastExtractError) ? "请关闭旧版桥接后重试，或重新下载 StarBoxBridge.exe" : lastExtractError);
+                    UpdateDisplays(); Invalidate(); return;
+                }
                 Invalidate();
             }
-            if (await FetchStatusAsync()) return;
+            if (await FetchStatusAsync()) return;   // 已是当前运行时指纹且可用
+            if (statusReachable)
+            {
+                // 8787 有响应但运行时指纹不符（旧版或其它目录里的桥接）：强制切换
+                err = "检测到旧版桥接占用 8787，正在切换到当前版本…";
+                UpdateDisplays(); Invalidate();
+                StopStaleBridge();
+                await Task.Delay(450);
+                if (await FetchStatusAsync()) return;
+            }
             string? node = FindNode();
             if (node == null) { err = "未找到 Node.js，请先安装 Node.js"; UpdateDisplays(); Invalidate(); return; }
             if (!File.Exists(Path.Combine(appDir, "node_modules", "@grpc", "grpc-js", "build", "src", "index.js")))
@@ -489,15 +575,17 @@ public sealed class BridgeForm : Form
                     var pn = Process.Start(psiN); if (pn != null) await pn.WaitForExitAsync();
                 } catch { }
             }
+            err = "";
             try
             {
                 var log = Path.Combine(appDir, "bridge.log");
                 var psi = new ProcessStartInfo("cmd.exe", "/c \"\"" + node + "\" server.js 1>\"" + log + "\" 2>&1\"") {
                     WorkingDirectory = appDir, UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden
                 };
+                psi.Environment["STARBOX_RUNTIME_STAMP"] = RuntimeStamp;
                 Process.Start(psi);
             } catch (Exception ex) { err = ex.Message; }
-            for (int i = 0; i < 30 && !exiting; i++)
+            for (int i = 0; i < 40 && !exiting; i++)
             {
                 await Task.Delay(300);
                 if (await FetchStatusAsync()) { err = ""; break; }
@@ -512,18 +600,25 @@ public sealed class BridgeForm : Form
         try
         {
             using var resp = await http.GetAsync("http://127.0.0.1:8787/api/status");
-            if (!resp.IsSuccessStatusCode) { SetBridge(false); UpdateDisplays(); return false; }
+            if (!resp.IsSuccessStatusCode) { statusReachable = false; statusStamp = ""; SetBridge(false); UpdateDisplays(); return false; }
             string txt = await resp.Content.ReadAsStringAsync();
             using var doc = JsonDocument.Parse(txt);
             var r = doc.RootElement;
-            SetBridge(true); err = "";
+            statusReachable = true;
+            statusStamp = r.TryGetProperty("runtimeStamp", out var rs) && rs.ValueKind == JsonValueKind.String ? (rs.GetString() ?? "") : "";
+            if (!string.Equals(statusStamp, RuntimeStamp, StringComparison.Ordinal))
+            {
+                // 监听的不是当前内嵌运行时（例如别的目录残留的旧桥接）：不能算已连接
+                SetBridge(false); UpdateDisplays(); return false;
+            }
             bridgeVer = r.TryGetProperty("version", out var v) ? (v.GetString() ?? "") : "";
             voiceReady = r.TryGetProperty("voiceReady", out var vr) && vr.ValueKind == JsonValueKind.True;
             voiceStarting = r.TryGetProperty("voiceStarting", out var vs) && vs.ValueKind == JsonValueKind.True;
             voiceError = r.TryGetProperty("voiceError", out var ve) && ve.ValueKind == JsonValueKind.String ? (ve.GetString() ?? "") : "";
+            SetBridge(true); err = "";
             UpdateDisplays();
             return true;
-        } catch { SetBridge(false); UpdateDisplays(); return false; }
+        } catch { statusReachable = false; statusStamp = ""; SetBridge(false); UpdateDisplays(); return false; }
     }
 
     void SetBridge(bool up)
@@ -821,7 +916,19 @@ public sealed class BridgeForm : Form
     {
         timer.Interval = 16;
         Show(); if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
-        Activate(); TopMost = true; TopMost = false; Invalidate();
+        try { TopMost = true; TopMost = false; } catch { }
+        Activate();
+        try { Win32Tray.SetForegroundWindow(Handle); } catch { }
+        Invalidate();
+    }
+
+    void HandleTrayClick(MouseButtons btn)
+    {
+        if (btn == MouseButtons.Left) ShowFromTray();
+        else if (btn == MouseButtons.Right)
+        {
+            try { var pm = new DarkPopupMenu(new[] { new MenuEntry("退出", false, ExitAndStop) }); pm.ShowUpperLeftOf(Cursor.Position); } catch { }
+        }
     }
 
     void ExitAndStop()
@@ -1088,7 +1195,7 @@ public sealed class BridgeForm : Form
         // 6) offline reason bubble
         if (!bridgeUp) DrawReasonBubble(g, lw, lh, t);
         // subtle version footer
-        string ver = string.IsNullOrEmpty(bridgeVer) ? "17.0.5" : bridgeVer;
+        string ver = string.IsNullOrEmpty(bridgeVer) ? "17.0.6Beta" : bridgeVer;
         Str(g, "STARBOX BRIDGE " + ver, lw / 2f, lh - 10f, 10f, Al(C_DIM2, 0.75f), FontStyle.Bold, StringAlignment.Center, "Arial Narrow");
     }
 

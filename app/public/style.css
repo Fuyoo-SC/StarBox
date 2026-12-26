@@ -225,3 +225,14 @@ html.desktop.desk-native:not(.desk-full) .modal-mask { top: 0; }
 .link-connect:disabled { opacity: .62; pointer-events: none; filter: saturate(.65); }
 .link-foot { position: absolute; left: 0; right: 0; bottom: 16px; text-align: center; font-size: 16px; line-height: 1; font-weight: 600; letter-spacing: 2.5px; color: rgba(var(--lk-dim), .56); pointer-events: none; }
 #linkModal .modal-err { position: absolute; left: 44px; right: 44px; top: 556px; margin: 0; font-size: 16px; text-align: right; color: #ffb3b3; }
+/* ---- 17.0.6Beta 小队屏输入层：真实 input 精确叠在画布字段上 ---- */
+#sqInputs { position: fixed; inset: 0; z-index: 40; pointer-events: none; }
+#sqInputs .sq-input {
+  position: fixed; display: block; margin: 0; padding: 0; border: 0; outline: none;
+  background: transparent; box-sizing: border-box; pointer-events: auto;
+  font-family: inherit; font-weight: 700; letter-spacing: .5px; line-height: 1.2;
+  caret-color: #ffffff; -webkit-user-select: text; user-select: text; touch-action: manipulation;
+}
+#sqInputs .sq-input.sq-mono { letter-spacing: 2px; }
+#sqInputs .sq-input::selection { background: rgba(255,255,255,.28); }
+#sqInputs .sq-input::-webkit-outer-spin-button, #sqInputs .sq-input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }

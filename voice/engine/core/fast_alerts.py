@@ -28,6 +28,23 @@ LIGHTS = {
     "PROX": "碰撞预警", "HIT": "机体受击", "MISL": "导弹来袭",
 }
 
+# One-shot boarding / seat-entry announcements. They must never be throttled away by the
+# anti-spam cadence (bridge 5 s window, queue 5 s gap, same-text guard) — a boarding burst
+# used to lose 3 of its 4 lines, and all of them when any alert had spoken in the last 5 s.
+BOARDING_EVENT_CODES = frozenset({
+    "STATE_ENTER_SEAT", "BOARDING_SHIP", "TRAFFIC_SAFETY_EGG", "PREFLIGHT_GEAR_CHECK",
+    "WEAPON_SELF_CHECK_START", "WEAPON_SELF_CHECK",
+})
+
+
+def spoken_ship_name(snapshot) -> str:
+    """Ship name as it should be spoken (game localized names are '中文名\\nEnglish Name')."""
+    raw = (snapshot.get("ship_name") or "").strip()
+    ship = raw.splitlines()[0].strip() if raw else ""
+    if ship in ("", "未知", "Unknown", "N/A"):
+        return ""
+    return ship
+
 
 class FastAlerts:
     def __init__(self, thresholds=None):
@@ -38,6 +55,11 @@ class FastAlerts:
         self._last = {}
         self._spoke_once = set()
         self._text_last_at = {}
+        self.last_emitted = []
+        # Set when the pilot sits down before the game has published vehicle.state, so the
+        # ship name is still announced as soon as it arrives.
+        self._boarding_ship_pending = False
+        self._boarding_ship_at = -math.inf
         self._altitude = None
         self._shield_charging = False
         self._prev_weakest_shield = None
@@ -144,6 +166,9 @@ class FastAlerts:
         cfg = self.cfg
         self.warnings = list(dict.fromkeys(snapshot.get("warnings", [])))
         messages = []
+        # (code, message) of everything emitted in this pass, so the bridge can tell
+        # one-shot boarding events apart from repeatable alerts.
+        self.last_emitted = []
         try:
             freq_raw = int(float(cfg.get("alert_frequency_s", 0) or 0))
         except Exception:
@@ -180,15 +205,23 @@ class FastAlerts:
             if indicator and code not in self.warnings:
                 self.warnings.append(code)
             urgent = code in urgent_codes
-            if freq_s < 0 and not urgent and code in self._spoke_once:
+            event = code in BOARDING_EVENT_CODES
+            if freq_s < 0 and not urgent and not event and code in self._spoke_once:
                 return
             gap = freq_s if freq_s > 0 else self.cooldown
             if not urgent:
                 gap = max(gap, 1.0)
+            # Boarding events are one-shot state changes, not repeatable alerts: keep only a
+            # short re-entry guard so a seat flicker cannot spam, but never let the alert
+            # frequency / cooldown swallow the boarding announcement.
+            if event:
+                gap = min(gap, 3.0)
             if now - self._last.get(code, -math.inf) < gap:
                 return
             # Strict same-phrase anti-repeat: identical wording is never spoken again inside the guard window.
             txt_gap = 2.0 if urgent else same_gap
+            if event:
+                txt_gap = min(txt_gap, 3.0)
             if now - self._text_last_at.get(message, -math.inf) < txt_gap:
                 return
             self._last[code] = now
@@ -198,6 +231,7 @@ class FastAlerts:
                 cutoff = now - 300.0
                 self._text_last_at = {k: v for k, v in self._text_last_at.items() if v >= cutoff}
             messages.append(message)
+            self.last_emitted.append((code, message))
 
         def low(value, key, default):
             return value is not None and value <= _float(cfg.get(key), default)
@@ -235,10 +269,8 @@ class FastAlerts:
             if armistice is True:
                 parts.append("处于安全区")
             if include_ship and snap.get("pilot") is True:
-                raw_ship = (snap.get("ship_name") or "").strip()
-                # Game localized ship names often include "中文名\nEnglish Name"; speak only the first line.
-                ship = raw_ship.splitlines()[0].strip() if raw_ship else ""
-                if ship and ship not in ("未知", "Unknown", "N/A"):
+                ship = spoken_ship_name(snap)
+                if ship:
                     parts.append(f"当前载具{ship}")
             env = snap.get("environment") or {}
             temp = env.get("temperature_c")
@@ -1172,24 +1204,37 @@ class FastAlerts:
                         indicator=False,
                     )
 
-            # Boarding cockpit (entering pilot seat): professional life-support & cabin welcome callout
+            # Boarding cockpit (entering pilot seat): professional life-support & cabin welcome callout,
+            # including the name of the ship being boarded.
             just_boarded_seat = snapshot.get("entered_seat") is True or (
                 snapshot.get("pilot") is True and self._board_prev_pilot is False
             )
             if snapshot.get("pilot") is not None:
                 self._board_prev_pilot = snapshot.get("pilot")
+            if snapshot.get("pilot") is not True and not just_boarded_seat:
+                self._boarding_ship_pending = False
             if just_boarded_seat:
                 self._leave_seat_pending_at = None
                 self._prev_outdoor = False
                 env_b = snapshot.get("environment") or {}
                 t_b = env_b.get("temperature_c")
                 ls_on = snapshot.get("life_support_on")
+                ship_b = spoken_ship_name(snapshot)
+                self._boarding_ship_pending = not bool(ship_b)
+                self._boarding_ship_at = now
                 if t_b is not None and t_b >= 45.0:
                     emit("STATE_ENTER_SEAT", f"警告，舱内温度异常升高至{int(round(t_b))}度，疑似起火，请立即检查！", indicator=False)
                 elif ls_on is False:
-                    emit("STATE_ENTER_SEAT", "指挥官，检测到已登舰，注意飞船维生系统当前处于关闭状态。", indicator=False)
+                    b_parts = ["指挥官，检测到已登舰"]
+                    if ship_b:
+                        b_parts.append(f"当前飞船{ship_b}")
+                    b_parts.append("注意飞船维生系统当前处于关闭状态")
+                    emit("STATE_ENTER_SEAT", "，".join(b_parts) + "。", indicator=False)
                 else:
-                    b_parts = ["指挥官，检测到已登舰，飞船维生系统正在工作"]
+                    b_parts = ["指挥官，检测到已登舰"]
+                    if ship_b:
+                        b_parts.append(f"当前飞船{ship_b}")
+                    b_parts.append("飞船维生系统正在工作")
                     if t_b is not None:
                         t_i = int(round(t_b))
                         b_parts.append(f"舱内零下{abs(t_i)}度" if t_i < 0 else f"舱内{t_i}度")
@@ -1197,6 +1242,15 @@ class FastAlerts:
                         to_i = int(round(self._last_outdoor_temp))
                         b_parts.append(f"室外零下{abs(to_i)}度" if to_i < 0 else f"室外{to_i}度")
                     emit("STATE_ENTER_SEAT", "，".join(b_parts) + "。", indicator=False)
+            elif self._boarding_ship_pending and snapshot.get("pilot") is True:
+                # Seat telemetry usually arrives a frame or two before vehicle.state: announce the
+                # ship name as soon as the game publishes it (bounded wait, silent when unknown).
+                ship_late = spoken_ship_name(snapshot)
+                if ship_late:
+                    self._boarding_ship_pending = False
+                    emit("BOARDING_SHIP", f"指挥官，当前飞船{ship_late}。", indicator=False)
+                elif now - getattr(self, "_boarding_ship_at", now) > 20.0:
+                    self._boarding_ship_pending = False
 
             # Live cabin fire / thermal hazard monitoring while inside ship cockpit
             if snapshot.get("pilot") is True:
@@ -2006,7 +2060,7 @@ class SpeechQueue:
         self._cache_dir = app_root / "tts_cache"
         self._error = on_error
         self._maxsize = 12
-        self._items: list[tuple[int, int, float, str, bool]] = []
+        self._items: list[tuple[int, int, float, str, int]] = []
         self._seq = 0
         self._current_priority: int | None = None
         self._current_text: str = ""
@@ -2071,7 +2125,15 @@ class SpeechQueue:
         interrupt_current=False,
         interrupt_lower_only=False,
         alert=False,
+        event=False,
     ):
+        """Queue a line to speak.
+
+        ``alert=True`` participates in the global anti-spam cadence (5 s enqueue gap, 5 s
+        playback gap, same-text guard). ``event=True`` marks a one-shot state announcement
+        (e.g. boarding the ship): it keeps the queue/window clean of *repeatable* alerts
+        spamming, but is itself never throttled away.
+        """
         with self._lock:
             if self.muted or self._closed.is_set() or not text:
                 return False
@@ -2080,7 +2142,7 @@ class SpeechQueue:
                 self._thread = threading.Thread(target=self._worker, daemon=True, name="VerseTTS")
                 self._thread.start()
             now = time.monotonic()
-            if alert:
+            if alert and not event:
                 if self._recent_alert_text.get(clean_text, -math.inf) > now - 10.0:
                     return False
                 if now - self._last_alert_enqueue < self._alert_gap:
@@ -2089,6 +2151,12 @@ class SpeechQueue:
                 self._recent_alert_text[clean_text] = now
                 if len(self._recent_alert_text) > 64:
                     self._recent_alert_text = {k: v for k, v in self._recent_alert_text.items() if v > now - 120.0}
+            elif event:
+                # Keep the one-shot sequence itself from repeating word-for-word, but do not
+                # consume the alert cadence budget reserved for repeatable alerts.
+                if self._recent_alert_text.get(clean_text, -math.inf) > now - 2.0:
+                    return False
+                self._recent_alert_text[clean_text] = now
             if replace_queued:
                 self._items.clear()
             else:
@@ -2127,7 +2195,8 @@ class SpeechQueue:
             if should_interrupt:
                 self._interrupt.set()
             self._seq += 1
-            heapq.heappush(self._items, (int(priority), self._seq, now + max(0.1, float(ttl)), clean_text, bool(alert)))
+            mode = 2 if event else (1 if alert else 0)
+            heapq.heappush(self._items, (int(priority), self._seq, now + max(0.1, float(ttl)), clean_text, mode))
             self._cond.notify()
             return True
 
@@ -2179,7 +2248,11 @@ class SpeechQueue:
                 if item is None:
                     break
                 _prio, text, is_alert = item
-                if is_alert:
+                if is_alert == 2:
+                    # One-shot events (boarding, gear check, self-check) play in order without
+                    # waiting on the repeatable-alert cadence and without consuming it.
+                    pass
+                elif is_alert:
                     # Enforce the 5 s gap at playback time too, so queued alerts can never chain back-to-back.
                     skip = False
                     while True:

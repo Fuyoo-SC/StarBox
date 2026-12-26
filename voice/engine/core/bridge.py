@@ -12,7 +12,7 @@ import threading
 import time
 
 from . import ai_brain
-from .fast_alerts import FastAlerts, SpeechQueue
+from .fast_alerts import BOARDING_EVENT_CODES, FastAlerts, SpeechQueue
 from .sfx import CockpitSfx
 from .telemetry import STALE_SECONDS, TelemetryClient, empty_state
 
@@ -467,6 +467,7 @@ class VerseBridge:
                 "model": str(self._cfg.get("deepseek_model") or ai_brain.DEFAULT_MODEL),
             },
             "speech_ready": self._speech is not None,
+            "squad_alerts": bool(sv.get("squad_alerts", True)),
             "voices": catalog,
             "fx_options": [dict(x) for x in STARVOICE_FX],
             "alerts_meta": [
@@ -514,6 +515,9 @@ class VerseBridge:
             if "sfx_enabled" in payload:
                 tts["sfx_enabled"] = bool(payload.get("sfx_enabled"))
                 self._sfx.update_config(tts)
+            if "squad_alerts" in payload:
+                sv = self._cfg.get("starvoice") if isinstance(self._cfg.get("starvoice"), dict) else {}
+                self._cfg["starvoice"] = {**sv, "squad_alerts": bool(payload.get("squad_alerts"))}
             if "voice_fx" in payload:
                 fx = str(payload.get("voice_fx") or "titan_v2").strip().lower()
                 if fx not in {x["id"] for x in STARVOICE_FX}:
@@ -1088,30 +1092,78 @@ class VerseBridge:
         with self._lock:
             if self._ptt_status == "listening":
                 return {"ok": True, "status": "listening"}
-            ok = self._ptt.press()
+            try:
+                ok = self._ptt.press()
+            except Exception:
+                ok = False
             if ok:
                 self._ptt_status = "listening"
                 _beep(880, 55)
                 return {"ok": True, "status": "listening"}
             self._ptt_status = "unavailable"
             self._log("warn", "ai", "麦克风或 Faster-Whisper 不可用，请检查设备与依赖。")
-            return {"ok": False, "status": "unavailable"}
+            return {
+                "ok": False,
+                "status": "unavailable",
+                "message": "无法使用麦克风：未检测到可用麦克风，或语音识别组件（faster-whisper / sounddevice）不可用。",
+            }
 
     def ptt_release(self) -> dict:
         with self._lock:
             if self._ptt_status != "listening":
-                return {"ok": False, "text": "", "status": self._ptt_status}
+                return {
+                    "ok": False,
+                    "text": "",
+                    "reply": "",
+                    "status": self._ptt_status,
+                    "message": "当前没有正在录音的语音（请先按住说话按钮）。",
+                }
             self._ptt_status = "transcribing"
         _beep(660, 45)
-        text = self._ptt.release()
+        try:
+            text = self._ptt.release()
+        except Exception:
+            text = ""
         with self._lock:
             self._ptt_status = "ready"
             self._ptt_last_text = text
         if not text:
-            return {"ok": False, "text": "", "message": "未检测到有效语音。"}
+            return {"ok": False, "text": "", "reply": "", "status": "ready", "message": "未检测到有效语音。"}
         self._log("info", "ai", f"驾驶员(语音)：{text}")
         res = self.ask_copilot(text)
-        return {"ok": res.get("ok", False), "text": text, "reply": res.get("reply", "")}
+        return {
+            "ok": res.get("ok", False),
+            "text": text,
+            "reply": res.get("reply", ""),
+            "status": "ready",
+            "message": res.get("message", "") if not res.get("ok", False) else "",
+        }
+
+    def ptt_state(self) -> dict:
+        """小队 PTT 状态（供 worker status 透传给 UI；不触发任何热键监听）。"""
+        with self._lock:
+            return {"status": self._ptt_status, "last_text": self._ptt_last_text}
+
+    def speak_text(self, text: str, ttl: float = 20, priority: int = 2) -> dict:
+        """小队播报入口：走现有 SpeechQueue（与告警/AI 回复共用队列与静音/音量设置）。"""
+        clean = ai_brain.redact(str(text or "").strip()[:300], self._cfg)
+        if not clean:
+            return {"ok": False, "message": "缺少播报文本。"}
+        try:
+            ttl_v = max(1.0, min(120.0, float(ttl)))
+        except (TypeError, ValueError):
+            ttl_v = 20.0
+        try:
+            pr_v = max(0, min(2, int(priority)))
+        except (TypeError, ValueError):
+            pr_v = 2
+        with self._lock:
+            ok = bool(self._speech.say(clean, ttl=ttl_v, priority=pr_v))
+            if ok:
+                self._log("info", "squad", f"小队播报：{clean}")
+            else:
+                self._log("warn", "squad", "小队播报未入队（可能已静音、不可用或队列已满）。")
+            return {"ok": ok, "message": "已加入语音队列。" if ok else "语音已静音、设备不可用或队列已满。"}
 
     def list_microphones(self) -> list[dict]:
         return ai_brain.list_input_devices()
@@ -1137,6 +1189,7 @@ class VerseBridge:
                 self._log("info" if snapshot["connected"] else "warn", "sys", snapshot["status_text"])
             snapshot["ship_name"] = ai_brain.redact(snapshot["ship_name"], self._cfg)
             messages = self._alerts.evaluate(snapshot)
+            event_msgs = {m for c, m in getattr(self._alerts, "last_emitted", []) if c in BOARDING_EVENT_CODES}
             autoland_msgs = self._tick_autoland_unlocked(snapshot, controller)
             if autoland_msgs:
                 messages = list(messages) + autoland_msgs
@@ -1181,10 +1234,12 @@ class VerseBridge:
                 for message in messages:
                     self._log("warn", "fast", message)
                     now_say = time.monotonic()
-                    if now_say - self._last_alert_say_at < 5.0:
-                        # Strict alert cadence: at most one alert announcement in any 5 s window.
-                        continue
-                    self._last_alert_say_at = now_say
+                    is_event = message in event_msgs
+                    if not is_event:
+                        if now_say - self._last_alert_say_at < 5.0:
+                            # Strict alert cadence: at most one alert announcement in any 5 s window.
+                            continue
+                        self._last_alert_say_at = now_say
                     is_alt = message.startswith("高度")
                     is_landed_msg = "已安全着陆" in message
                     is_mode_switch = ("已切换至导航模式" in message) or ("已切回战斗模式" in message)
@@ -1206,7 +1261,20 @@ class VerseBridge:
                             or (snapshot.get("vertical_speed_mps") is not None and snapshot.get("vertical_speed_mps") <= -12.0)
                         )
                     )
-                    if is_landed_msg:
+                    if is_event and not is_urgent:
+                        # One-shot boarding / seat-entry sequence (traffic egg, gear check, cockpit
+                        # welcome with ship name, self-check): keep order, never drop by cadence.
+                        self._speech.say(
+                            message,
+                            ttl=45.0,
+                            priority=0,
+                            replace_same_priority=False,
+                            interrupt_current=False,
+                            interrupt_lower_only=False,
+                            alert=True,
+                            event=True,
+                        )
+                    elif is_landed_msg:
                         self._sfx.play("touchdown")
                         self._speech.say(
                             message,

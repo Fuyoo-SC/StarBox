@@ -28,6 +28,25 @@ try {
   Get-ChildItem -LiteralPath $core -Recurse -Force -File -Include '*.pyc','*.log' | Remove-Item -Force -ErrorAction SilentlyContinue
   $appCache = Join-Path $app 'cache'
   if (Test-Path -LiteralPath $appCache) { Remove-Item -LiteralPath $appCache -Recurse -Force }
+  # 17.0.6 修复：运行时指纹（版本号 + 关键文件内容指纹），桥接 exe 每次更新都据此重新解压，
+  # 服务端 /api/status 也回传同一个指纹供桥接与桌面端校验 8787 上的运行时是否匹配。
+  $ver = '17.0.6Beta'
+  try { $vj = Get-Content -LiteralPath (Join-Path $root 'version.json') -Raw -Encoding UTF8 | ConvertFrom-Json; if ($vj.version) { $ver = [string]$vj.version } } catch {}
+  $sha = [System.Security.Cryptography.SHA256]::Create()
+  $ms = New-Object System.IO.MemoryStream
+  foreach ($rel in @('app\server.js','app\squad-room.js','app\squad-udp.js','app\squad-crypto.js','app\squad-cloud.js','app\public\cockpit.js','app\public\index.html','voice\starvoice_worker.py','StarBox.apk')) {
+    $fp = Join-Path $root $rel
+    if (Test-Path -LiteralPath $fp) {
+      $bytes = [System.IO.File]::ReadAllBytes($fp)
+      $ms.Write($bytes, 0, $bytes.Length)
+      $ms.WriteByte(0)
+    }
+  }
+  $fpHash = ([System.BitConverter]::ToString($sha.ComputeHash($ms.ToArray())) -replace '-', '').Substring(0, 12).ToLowerInvariant()
+  $ms.Dispose(); $sha.Dispose()
+  $stamp = "$ver+$fpHash"
+  [System.IO.File]::WriteAllText((Join-Path $core 'runtime.stamp'), $stamp, (New-Object System.Text.UTF8Encoding($false)))
+  "runtime.stamp: $stamp"
   $out = Join-Path $root 'desktop\StarBoxBridge\runtime.zip'
   if (Test-Path -LiteralPath $out) { Remove-Item -LiteralPath $out -Force }
   [IO.Compression.ZipFile]::CreateFromDirectory($core, $out, [IO.Compression.CompressionLevel]::Optimal, $false)
