@@ -1,0 +1,649 @@
+'use strict';
+/*
+ * 语音助手扩展包：合并进基础桥接的可选模块管理。
+ * 负责安装/卸载/调整状态、faster-whisper 识别 worker、大模型纠错、电脑模型扫描/下载、远端声纹注册/校验。
+ * 接口都在 server.js 原有鉴权之后调用，沿用 X-MFD-Token 与 8787 单端口。
+ */
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const http = require('http');
+const https = require('https');
+const { spawn } = require('child_process');
+const readline = require('readline');
+const llm = require('./llm_client');
+
+const PACK_DIR = __dirname;
+const APP_DIR = path.join(PACK_DIR, '..');
+const CORE_DIR = path.join(APP_DIR, '..');
+const VOICE_DIR = path.join(CORE_DIR, 'voice');
+const PYTHON = path.join(VOICE_DIR, 'runtime', 'python', 'python.exe');
+const SITE_PKGS = path.join(VOICE_DIR, 'runtime', 'site-packages');
+const MODELS_DIR = path.join(VOICE_DIR, 'models');
+const VENDOR_DIR = path.join(PACK_DIR, 'vendor');
+const STATE_FILE = path.join(PACK_DIR, 'state.json');
+const CONFIG_FILE = path.join(PACK_DIR, 'config.json');
+const ASSISTANT_FILE = path.join(PACK_DIR, 'assistant.json');
+const VP_DIR = path.join(PACK_DIR, 'voiceprints');
+const VP_FILE = path.join(VP_DIR, 'owner.json');
+const ASR_SCRIPT = path.join(PACK_DIR, 'asr_worker.py');
+const SPK_SCRIPT = path.join(PACK_DIR, 'speaker_worker.py');
+const SPEAKER_MODEL = path.join(MODELS_DIR, 'speaker', '3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx');
+const VERSION = '1.0';
+const DOWNLOAD_WHITELIST = ['small', 'medium'];
+
+const DEFAULT_CONFIG = {
+  model: 'base', threads: 4, beamSize: 1, language: 'zh',
+  hotwordsOn: true, hotwords: [], promptExtra: '',
+  voiceprint: { threshold: 0.55 }
+};
+const DEFAULT_ASSISTANT = {
+  mode: 'off', baseUrl: '', model: '', apiKey: '', timeoutMs: 6000
+};
+
+let installed = false;
+let config = JSON.parse(JSON.stringify(DEFAULT_CONFIG));
+let assistant = JSON.parse(JSON.stringify(DEFAULT_ASSISTANT));
+let download = null;
+let vpSessions = new Map();
+
+function newWorker() {
+  return { proc: null, pending: new Map(), nextId: 1, ready: false, lastError: '', logTail: '' };
+}
+const asrW = newWorker();
+const spkW = newWorker();
+
+function readJson(file, fallback) {
+  try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (_) { return fallback; }
+}
+function writeJson(file, obj) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = file + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(obj, null, 2));
+  fs.renameSync(tmp, file);
+}
+function mergeConfig(raw) {
+  const c = JSON.parse(JSON.stringify(DEFAULT_CONFIG));
+  if (raw && typeof raw === 'object') {
+    if (typeof raw.model === 'string' && raw.model) c.model = raw.model;
+    if (Number.isFinite(Number(raw.threads))) c.threads = Math.max(1, Math.min(8, Math.round(Number(raw.threads))));
+    if (Number.isFinite(Number(raw.beamSize))) c.beamSize = Math.max(1, Math.min(5, Math.round(Number(raw.beamSize))));
+    if (typeof raw.language === 'string' && raw.language) c.language = raw.language;
+    if (typeof raw.hotwordsOn === 'boolean') c.hotwordsOn = raw.hotwordsOn;
+    if (Array.isArray(raw.hotwords)) c.hotwords = raw.hotwords.filter(x => typeof x === 'string').map(x => x.trim()).filter(Boolean).slice(0, 200);
+    if (typeof raw.promptExtra === 'string') c.promptExtra = raw.promptExtra.slice(0, 300);
+    if (raw.voiceprint && typeof raw.voiceprint === 'object') {
+      const th = Number(raw.voiceprint.threshold);
+      if (Number.isFinite(th)) c.voiceprint.threshold = Math.max(0.3, Math.min(0.9, th));
+    }
+  }
+  return c;
+}
+function mergeAssistant(raw) {
+  const a = JSON.parse(JSON.stringify(DEFAULT_ASSISTANT));
+  if (raw && typeof raw === 'object') {
+    if (['off', 'correct', 'assistant'].includes(raw.mode)) a.mode = raw.mode;
+    if (typeof raw.baseUrl === 'string') a.baseUrl = raw.baseUrl.trim().slice(0, 300);
+    if (typeof raw.model === 'string') a.model = raw.model.trim().slice(0, 120);
+    if (typeof raw.apiKey === 'string') a.apiKey = raw.apiKey.trim();
+    if (Number.isFinite(Number(raw.timeoutMs))) a.timeoutMs = Math.max(1000, Math.min(15000, Math.round(Number(raw.timeoutMs))));
+  }
+  return a;
+}
+
+function loadAll() {
+  const st = readJson(STATE_FILE, null);
+  installed = !!(st && st.installed === true);
+  config = mergeConfig(readJson(CONFIG_FILE, null));
+  assistant = mergeAssistant(readJson(ASSISTANT_FILE, null));
+}
+loadAll();
+
+function scanModels() {
+  const out = [];
+  try {
+    for (const name of fs.readdirSync(MODELS_DIR)) {
+      if (name === 'speaker') continue;
+      const dir = path.join(MODELS_DIR, name);
+      try {
+        const bin = path.join(dir, 'model.bin');
+        if (!fs.statSync(dir).isDirectory() || !fs.existsSync(bin)) continue;
+        out.push({ name, sizeMB: Math.round(fs.statSync(bin).size / 1048576) });
+      } catch (_) {}
+    }
+  } catch (_) {}
+  out.sort((a, b) => (a.name === 'base' ? -1 : b.name === 'base' ? 1 : a.name.localeCompare(b.name)));
+  return out;
+}
+
+function prereqs() {
+  const models = scanModels().map(m => m.name);
+  return {
+    python: fs.existsSync(PYTHON),
+    fasterWhisper: fs.existsSync(path.join(SITE_PKGS, 'faster_whisper', '__init__.py')),
+    models,
+    speakerRuntime: fs.existsSync(path.join(VENDOR_DIR, 'sherpa_onnx', '__init__.py')),
+    speakerModel: fs.existsSync(SPEAKER_MODEL)
+  };
+}
+
+function vpOwner() {
+  const o = readJson(VP_FILE, null);
+  if (!o || !Array.isArray(o.embedding) || !o.embedding.length) return null;
+  return o;
+}
+
+function vpSummary() {
+  const o = vpOwner();
+  return {
+    enrolled: !!o,
+    name: o ? (o.name || 'owner') : '',
+    dim: o ? o.dim : 0,
+    updatedAt: o ? o.updatedAt : 0,
+    threshold: config.voiceprint.threshold,
+    model: o ? (o.model || 'campplus') : ''
+  };
+}
+
+function status() {
+  const pr = prereqs();
+  const cfg = JSON.parse(JSON.stringify(config));
+  const llmCfg = {
+    mode: assistant.mode,
+    configured: !!(assistant.baseUrl && assistant.model),
+    baseUrl: assistant.baseUrl,
+    model: assistant.model,
+    timeoutMs: assistant.timeoutMs
+  };
+  return {
+    ok: true,
+    pack: '语音助手扩展包',
+    version: VERSION,
+    installed,
+    prereq: pr,
+    models: scanModels(),
+    model: config.model,
+    config: cfg,
+    llm: llmCfg,
+    voiceprint: vpSummary(),
+    voiceprintRuntime: !!(pr.speakerRuntime && pr.speakerModel),
+    asrReady: !!(asrW.proc && asrW.ready),
+    speakerReady: !!(spkW.proc && spkW.ready),
+    busy: asrW.pending.size > 0,
+    lastError: asrW.lastError || spkW.lastError || '',
+    download: download,
+    endpoints: { transcribe: '/api/assistant/transcribe' }
+  };
+}
+
+// ---------------------------------------------------------------- workers
+function spawnWorker(w, script) {
+  if (w.proc && !w.proc.killed) return;
+  if (!fs.existsSync(PYTHON)) throw new Error('missing_python');
+  const env = {
+    ...process.env,
+    PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8', PYTHONUNBUFFERED: '1',
+    SB_CORE_DIR: CORE_DIR, HF_HUB_OFFLINE: '1'
+  };
+  const proc = spawn(PYTHON, ['-u', script], { cwd: PACK_DIR, env, windowsHide: true });
+  w.proc = proc;
+  w.ready = false;
+  w.lastError = '';
+  w.logTail = '';
+  const rl = readline.createInterface({ input: proc.stdout });
+  rl.on('line', (line) => {
+    let msg;
+    try { msg = JSON.parse(line); } catch (_) { return; }
+    if (msg.event) return;
+    const id = msg.id;
+    if (id == null) return;
+    const p = w.pending.get(id);
+    if (!p) return;
+    w.pending.delete(id);
+    clearTimeout(p.timer);
+    if (msg.ok === false) {
+      const err = new Error(msg.error || msg.message || 'worker_error');
+      err.payload = msg;
+      p.reject(err);
+    } else {
+      w.ready = true;
+      p.resolve(msg);
+    }
+  });
+  proc.stderr.on('data', (d) => {
+    const s = String(d || '');
+    w.logTail = (w.logTail + s).slice(-4000);
+    if (/Traceback|Error|Exception/i.test(s)) w.lastError = s.trim().split(/\r?\n/).slice(-1)[0].slice(0, 300);
+  });
+  proc.on('exit', () => {
+    for (const [, p] of w.pending) { clearTimeout(p.timer); p.reject(new Error('worker_exited')); }
+    w.pending.clear();
+    w.proc = null;
+    w.ready = false;
+  });
+  proc.on('error', (e) => { w.lastError = String(e && e.message || e); });
+  try { proc.stdin.on('error', () => {}); } catch (_) {}
+}
+
+function stopWorker(w) {
+  for (const [, p] of w.pending) { clearTimeout(p.timer); p.reject(new Error('worker_stopped')); }
+  w.pending.clear();
+  const proc = w.proc;
+  w.proc = null; w.ready = false;
+  if (proc) { try { proc.kill(); } catch (_) {} }
+}
+
+function rpc(w, script, cmd, args, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    try { spawnWorker(w, script); } catch (e) { reject(e); return; }
+    const id = w.nextId++;
+    const timer = setTimeout(() => {
+      w.pending.delete(id);
+      w.lastError = 'worker_timeout:' + cmd;
+      reject(new Error('worker_timeout'));
+    }, timeoutMs || 15000);
+    w.pending.set(id, { resolve, reject, timer });
+    try {
+      w.proc.stdin.write(JSON.stringify(Object.assign({ id, cmd }, args || {})) + '\n');
+    } catch (e) {
+      clearTimeout(timer);
+      w.pending.delete(id);
+      reject(e);
+    }
+  });
+}
+
+function warmAsr() {
+  const args = { model: config.model, threads: config.threads };
+  rpc(asrW, ASR_SCRIPT, 'warmup', args, 30000).then(() => { asrW.ready = true; }).catch((e) => {
+    asrW.lastError = String(e && e.message || e);
+  });
+}
+function warmSpeaker() {
+  rpc(spkW, SPK_SCRIPT, 'warmup', { threads: 2 }, 15000).then(() => { spkW.ready = true; }).catch((e) => {
+    spkW.lastError = String(e && e.message || e);
+  });
+}
+
+// ---------------------------------------------------------------- voiceprint math
+function norm(v) {
+  let s = 0;
+  for (const x of v) s += x * x;
+  s = Math.sqrt(s) || 1;
+  return v.map(x => x / s);
+}
+function cosine(a, b) {
+  if (!a || !b || a.length !== b.length) return -1;
+  let s = 0;
+  for (let i = 0; i < a.length; i++) s += a[i] * b[i];
+  return s;
+}
+async function embedPcm(pcmB64) {
+  const r = await rpc(spkW, SPK_SCRIPT, 'embed', { pcm: pcmB64, threads: 2 }, 10000);
+  if (!r || !Array.isArray(r.embedding)) throw new Error('speaker_bad_result');
+  return { emb: norm(r.embedding.map(Number)), dim: r.dim };
+}
+
+// ---------------------------------------------------------------- model download
+function downloadFile(url, dest, st, redirects) {
+  return new Promise((resolve, reject) => {
+    const mod = /^https:/i.test(url) ? https : http;
+    const req = mod.get(url, { timeout: 30000 }, (res) => {
+      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && (redirects || 0) < 6) {
+        res.resume();
+        const next = new URL(res.headers.location, url).toString();
+        resolve(downloadFile(next, dest, st, (redirects || 0) + 1));
+        return;
+      }
+      if (res.statusCode !== 200) { res.resume(); reject(new Error('http_' + res.statusCode)); return; }
+      const total = Number(res.headers['content-length'] || 0);
+      st.total = total || st.total;
+      const tmp = dest + '.part';
+      const out = fs.createWriteStream(tmp);
+      let got = 0;
+      res.on('data', (c) => { got += c.length; st.received = got; });
+      res.pipe(out);
+      out.on('finish', () => { out.close(() => { try { fs.renameSync(tmp, dest); } catch (_) {} resolve(); }); });
+      out.on('error', reject);
+      res.on('error', reject);
+    });
+    req.on('timeout', () => { try { req.destroy(); } catch (_) {} reject(new Error('timeout')); });
+    req.on('error', reject);
+  });
+}
+
+function startModelDownload(name) {
+  const files = ['config.json', 'model.bin', 'tokenizer.json', 'vocabulary.txt'];
+  const base = (process.env.SB_HF_ENDPOINT || 'https://hf-mirror.com').replace(/\/+$/, '');
+  const destDir = path.join(MODELS_DIR, name);
+  download = { model: name, active: true, file: '', received: 0, total: 0, error: '', done: false };
+  const st = download;
+  (async () => {
+    try {
+      fs.mkdirSync(destDir, { recursive: true });
+      for (const f of files) {
+        st.file = f; st.received = 0; st.total = 0;
+        const url = base + '/Systran/faster-whisper-' + name + '/resolve/main/' + f;
+        await downloadFile(url, path.join(destDir, f), st, 0);
+      }
+      st.active = false; st.done = true; st.file = '';
+    } catch (e) {
+      st.active = false; st.error = String(e && e.message || e);
+    }
+  })();
+  return st;
+}
+
+// ---------------------------------------------------------------- route handlers
+function readBody(req, limit) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > limit) {
+        const e = new Error('body_too_large'); e.status = 413; reject(e);
+        try { req.destroy(); } catch (_) {}
+        return;
+      }
+      chunks.push(c);
+    });
+    req.on('end', () => {
+      if (!chunks.length) { resolve({}); return; }
+      try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); }
+      catch (_) { const e = new Error('bad_json'); e.status = 400; reject(e); }
+    });
+    req.on('error', (e) => reject(e));
+  });
+}
+
+function decodeAudioDurationMs(b64) {
+  if (typeof b64 !== 'string' || !b64) return -1;
+  // base64 长度换算成 PCM16 字节数，只做上下限校验
+  const pad = b64.endsWith('==') ? 2 : b64.endsWith('=') ? 1 : 0;
+  const bytes = Math.floor(b64.length * 3 / 4) - pad;
+  return Math.floor(bytes / 32); // 16k * 2 bytes = 32 bytes/ms
+}
+
+function buildPrompt(bodyHotwords) {
+  const parts = [];
+  if (config.hotwordsOn) {
+    const list = Array.isArray(bodyHotwords) && bodyHotwords.length ? bodyHotwords : config.hotwords;
+    if (Array.isArray(list) && list.length) parts.push(list.join('、'));
+  }
+  if (config.promptExtra) parts.push(config.promptExtra);
+  return parts.join('、').slice(0, 320);
+}
+
+async function handle(req, res, p, u, sendJson) {
+  (async () => {
+    try {
+      if (p === '/api/assistant/status' && req.method === 'GET') { sendJson(res, status(), 200); return; }
+      if (p === '/api/assistant/voiceprint/status' && req.method === 'GET') {
+        const pr = prereqs();
+        sendJson(res, { ok: true, voiceprint: vpSummary(), runtime: !!(pr.speakerRuntime && pr.speakerModel), ready: !!(spkW.proc && spkW.ready) }, 200);
+        return;
+      }
+      if (req.method !== 'POST') { sendJson(res, { ok: false, error: 'method_not_allowed' }, 405); return; }
+      const body = await readBody(req, 4 * 1024 * 1024);
+
+      if (p === '/api/assistant/install') {
+        if (installed) { sendJson(res, { ok: true, status: status(), message: '扩展包已安装' }, 200); return; }
+        const pr = prereqs();
+        const missing = [];
+        if (!pr.python) missing.push('缺少内置 Python 运行时');
+        if (!pr.fasterWhisper) missing.push('缺少 faster-whisper 组件');
+        if (!pr.models.length) missing.push('缺少语音模型（voice/models）');
+        if (missing.length) {
+          sendJson(res, { ok: false, error: 'missing_prereq', message: missing.join('；'), prereq: pr }, 409);
+          return;
+        }
+        installed = true;
+        writeJson(STATE_FILE, { installed: true, installedAt: Date.now(), version: VERSION });
+        if (!fs.existsSync(CONFIG_FILE)) writeJson(CONFIG_FILE, config);
+        if (!fs.existsSync(ASSISTANT_FILE)) writeJson(ASSISTANT_FILE, assistant);
+        asrW.lastError = '';
+        warmAsr();
+        sendJson(res, { ok: true, status: status(), message: '已安装，电脑识别正在预热' }, 200);
+        return;
+      }
+
+      if (p === '/api/assistant/uninstall') {
+        stopWorker(asrW);
+        stopWorker(spkW);
+        installed = false;
+        vpSessions.clear();
+        try { fs.rmSync(VP_DIR, { recursive: true, force: true }); } catch (_) {}
+        for (const f of [STATE_FILE, CONFIG_FILE, ASSISTANT_FILE]) { try { fs.rmSync(f, { force: true }); } catch (_) {} }
+        config = JSON.parse(JSON.stringify(DEFAULT_CONFIG));
+        assistant = JSON.parse(JSON.stringify(DEFAULT_ASSISTANT));
+        download = null;
+        sendJson(res, { ok: true, status: status(), message: '语音助手扩展包已卸载，配置与 Key 已清除' }, 200);
+        return;
+      }
+
+      if (!installed && p.startsWith('/api/assistant/') && p !== '/api/assistant/status') {
+        sendJson(res, { ok: false, error: 'not_installed', message: '语音助手扩展包未安装' }, 409);
+        return;
+      }
+
+      if (p === '/api/assistant/config') {
+        const oldModel = config.model;
+        const next = JSON.parse(JSON.stringify(config));
+        if (typeof body.model === 'string' && body.model) {
+          const names = scanModels().map(m => m.name);
+          if (!names.includes(body.model)) {
+            sendJson(res, { ok: false, error: 'model_not_found', message: '电脑端找不到模型：' + body.model, models: names }, 409);
+            return;
+          }
+          next.model = body.model;
+        }
+        if (Number.isFinite(Number(body.threads))) next.threads = Math.max(1, Math.min(8, Math.round(Number(body.threads))));
+        if (Number.isFinite(Number(body.beamSize))) next.beamSize = Math.max(1, Math.min(5, Math.round(Number(body.beamSize))));
+        if (typeof body.hotwordsOn === 'boolean') next.hotwordsOn = body.hotwordsOn;
+        if (typeof body.promptExtra === 'string') next.promptExtra = body.promptExtra.slice(0, 300);
+        if (Array.isArray(body.hotwords)) {
+          next.hotwords = body.hotwords.filter(x => typeof x === 'string').map(x => x.trim()).filter(Boolean).slice(0, 200);
+        }
+        if (body.voiceprint && typeof body.voiceprint === 'object' && Number.isFinite(Number(body.voiceprint.threshold))) {
+          next.voiceprint = { threshold: Math.max(0.3, Math.min(0.9, Number(body.voiceprint.threshold))) };
+        }
+        const na = JSON.parse(JSON.stringify(assistant));
+        if (body.llm && typeof body.llm === 'object') {
+          const l = body.llm;
+          if (['off', 'correct', 'assistant'].includes(l.mode)) na.mode = l.mode;
+          if (typeof l.baseUrl === 'string') na.baseUrl = l.baseUrl.trim().slice(0, 300);
+          if (typeof l.model === 'string') na.model = l.model.trim().slice(0, 120);
+          if (Number.isFinite(Number(l.timeoutMs))) na.timeoutMs = Math.max(1000, Math.min(15000, Math.round(Number(l.timeoutMs))));
+          if (l.clearKey === true) na.apiKey = '';
+          else if (typeof l.apiKey === 'string' && l.apiKey.trim()) na.apiKey = l.apiKey.trim();
+        }
+        config = next;
+        assistant = na;
+        writeJson(CONFIG_FILE, config);
+        writeJson(ASSISTANT_FILE, assistant);
+        if (config.model !== oldModel) {
+          stopWorker(asrW);
+          warmAsr();
+        }
+        sendJson(res, { ok: true, status: status(), message: '配置已保存' }, 200);
+        return;
+      }
+
+      if (p === '/api/assistant/test') {
+        const kind = body.kind === 'llm' ? 'llm' : 'asr';
+        if (kind === 'llm') {
+          if (!assistant.baseUrl || !assistant.model) {
+            sendJson(res, { ok: false, error: 'missing_config', message: '还没有填写大模型 Base URL / 模型名' }, 400);
+            return;
+          }
+          const t0 = Date.now();
+          const r = await llm.testLlm(assistant);
+          sendJson(res, { ok: !!r.ok, kind, ms: Date.now() - t0, text: r.text || '', error: r.error || '', message: r.ok ? '大模型连通' : ('大模型连接失败：' + r.error) }, 200);
+          return;
+        }
+        const t0 = Date.now();
+        try {
+          const r = await rpc(asrW, ASR_SCRIPT, 'warmup', { model: config.model, threads: config.threads }, 30000);
+          sendJson(res, { ok: true, kind: 'asr', ms: Date.now() - t0, model: r.model || config.model, message: '电脑识别就绪' }, 200);
+        } catch (e) {
+          sendJson(res, { ok: false, kind: 'asr', ms: Date.now() - t0, error: String(e.message || e), message: '电脑识别不可用' }, 200);
+        }
+        return;
+      }
+
+      if (p === '/api/assistant/models/download') {
+        const name = String(body.model || '').trim();
+        if (!DOWNLOAD_WHITELIST.includes(name)) {
+          sendJson(res, { ok: false, error: 'bad_model', message: '只支持下载 small / medium' }, 400);
+          return;
+        }
+        if (scanModels().some(m => m.name === name)) {
+          sendJson(res, { ok: false, error: 'exists', message: name + ' 模型已经存在' }, 409);
+          return;
+        }
+        if (download && download.active) {
+          sendJson(res, { ok: false, error: 'busy', message: '已有模型正在下载', download }, 409);
+          return;
+        }
+        startModelDownload(name);
+        sendJson(res, { ok: true, status: status(), message: '开始下载 ' + name + ' 模型' }, 200);
+        return;
+      }
+
+      if (p === '/api/assistant/transcribe') {
+        const pcm = body.pcm;
+        const durMs = decodeAudioDurationMs(pcm);
+        if (durMs < 200) { sendJson(res, { ok: false, error: 'bad_audio', message: '音频太短' }, 400); return; }
+        if (durMs > 15000) { sendJson(res, { ok: false, error: 'bad_audio', message: '音频太长（最多 15 秒）' }, 400); return; }
+        const t0 = Date.now();
+        const prompt = (typeof body.prompt === 'string' && body.prompt.trim()) ? body.prompt.trim().slice(0, 320) : buildPrompt(body.hotwords);
+        let rawText = '';
+        let asrMs = 0;
+        let usedModel = config.model;
+        try {
+          const r = await rpc(asrW, ASR_SCRIPT, 'transcribe', {
+            pcm, model: config.model, threads: config.threads, beamSize: config.beamSize,
+            prompt: (body.hotwordsOn === false ? '' : prompt), lang: 'zh'
+          }, 25000);
+          rawText = String(r.text || '');
+          asrMs = Number(r.ms || 0);
+          usedModel = r.model || usedModel;
+        } catch (e) {
+          const msg = (e.payload && (e.payload.message || e.payload.error)) || e.message || 'asr_failed';
+          sendJson(res, { ok: false, error: 'asr_failed', message: String(msg) }, 503);
+          return;
+        }
+        let text = rawText;
+        let llmUsed = false, llmError = '', llmAction = null, llmMs = 0;
+        const mode = assistant.mode || 'off';
+        if (mode !== 'off' && body.assist !== false && assistant.baseUrl && assistant.model) {
+          const t1 = Date.now();
+          try {
+            if (mode === 'assistant') {
+              const res2 = await llm.assistantAct(assistant, rawText, Array.isArray(body.actions) ? body.actions : [], body.hotwords || config.hotwords);
+              if (res2.ok) { text = res2.text || rawText; llmUsed = true; llmAction = res2.action || null; }
+              else llmError = res2.error || 'llm_error';
+            } else {
+              const res2 = await llm.correctText(assistant, rawText, body.hotwords || config.hotwords);
+              if (res2.ok) { text = res2.text || rawText; llmUsed = true; }
+              else llmError = res2.error || 'llm_error';
+            }
+          } catch (e) { llmError = 'llm_error'; }
+          llmMs = Date.now() - t1;
+        }
+        let vpChecked = false, vpOk = false, vpScore = 0, vpError = '';
+        const owner = vpOwner();
+        if (body.voiceprint === true && owner) {
+          try {
+            const em = await embedPcm(pcm);
+            vpScore = cosine(em.emb, owner.embedding);
+            vpChecked = true;
+            vpOk = vpScore >= config.voiceprint.threshold;
+          } catch (e) {
+            vpError = String(e.message || e);
+          }
+        }
+        sendJson(res, {
+          ok: true, rawText, text, llmUsed, llmError, llmAction, llmMs, asrMs, ms: Date.now() - t0,
+          model: usedModel, durationMs: durMs,
+          vpChecked, vpOk, vpScore: vpChecked ? Number(vpScore.toFixed(4)) : 0,
+          vpThreshold: config.voiceprint.threshold, vpError
+        }, 200);
+        return;
+      }
+
+      if (p === '/api/assistant/voiceprint/enroll') {
+        const pcm = body.pcm;
+        const durMs = decodeAudioDurationMs(pcm);
+        if (durMs < 800) { sendJson(res, { ok: false, error: 'too_short', message: '录音太短，请完整读完约 20 字' }, 400); return; }
+        if (durMs > 12000) { sendJson(res, { ok: false, error: 'too_long', message: '录音太长，请控制在 12 秒内' }, 400); return; }
+        let em;
+        try { em = await embedPcm(pcm); }
+        catch (e) {
+          sendJson(res, { ok: false, error: 'speaker_unavailable', message: '电脑端声纹组件不可用：' + String(e.message || e) }, 503);
+          return;
+        }
+        const pass = Number(body.pass) === 2 ? 2 : 1;
+        if (pass === 1) {
+          const sid = crypto.randomBytes(8).toString('hex');
+          const now = Date.now();
+          for (const [k, v] of vpSessions) if (now - v.at > 5 * 60000) vpSessions.delete(k);
+          vpSessions.set(sid, { emb: em.emb, dim: em.dim, at: now });
+          sendJson(res, { ok: true, pass: 1, session: sid, dim: em.dim, message: '第 1 遍完成，请再读一遍' }, 200);
+          return;
+        }
+        const sess = vpSessions.get(String(body.session || ''));
+        if (!sess) {
+          sendJson(res, { ok: false, error: 'session_missing', message: '第 1 遍的录音已过期，请重新开始录入' }, 409);
+          return;
+        }
+        const score = cosine(sess.emb, em.emb);
+        if (score < 0.60) {
+          sendJson(res, { ok: false, pass: 2, score: Number(score.toFixed(4)), needRetry: true, message: '两次声音差异较大，请重读' }, 200);
+          return;
+        }
+        const avg = norm(sess.emb.map((x, i) => x + em.emb[i]));
+        const now = Date.now();
+        const rec = { name: String(body.name || 'owner').slice(0, 24) || 'owner', dim: em.dim, model: 'campplus', updatedAt: now, embedding: avg };
+        writeJson(VP_FILE, rec);
+        vpSessions.delete(String(body.session));
+        sendJson(res, { ok: true, pass: 2, score: Number(score.toFixed(4)), dim: em.dim, updatedAt: now, message: '声纹已保存' }, 200);
+        return;
+      }
+      if (p === '/api/assistant/voiceprint/verify') {
+        const owner = vpOwner();
+        if (!owner) { sendJson(res, { ok: false, error: 'not_enrolled', checked: false, message: '尚未注册声纹' }, 409); return; }
+        let em;
+        try { em = await embedPcm(body.pcm); }
+        catch (e) {
+          sendJson(res, { ok: false, error: 'speaker_unavailable', checked: false, message: '电脑端声纹组件不可用：' + String(e.message || e) }, 503);
+          return;
+        }
+        const score = cosine(em.emb, owner.embedding);
+        const thr = config.voiceprint.threshold;
+        sendJson(res, { ok: score >= thr, checked: true, score: Number(score.toFixed(4)), threshold: thr }, 200);
+        return;
+      }
+      if (p === '/api/assistant/voiceprint/delete') {
+        vpSessions.clear();
+        try { fs.rmSync(VP_FILE, { force: true }); } catch (_) {}
+        sendJson(res, { ok: true, voiceprint: vpSummary(), message: '声纹已删除' }, 200);
+        return;
+      }
+
+      sendJson(res, { ok: false, error: 'not_found' }, 404);
+    } catch (e) {
+      const code = e && e.status ? e.status : 500;
+      try { sendJson(res, { ok: false, error: (e && e.message) || 'error' }, code); } catch (_) {}
+    }
+  })();
+  return true;
+}
+
+function shutdown() {
+  stopWorker(asrW);
+  stopWorker(spkW);
+}
+
+module.exports = { handle, status, shutdown, prereqs, scanModels, VERSION };

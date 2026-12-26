@@ -26,6 +26,10 @@ if (-not $SDK) { throw 'Android SDK (platform-34 + build-tools 34) not found. In
 
 $BUILD = Join-Path $PROJ 'build'
 $OUT = Join-Path $PROJ 'out'
+$ASR_DIR = Join-Path $PROJ 'third_party\asr'
+$ASR_JARS = @(Get-ChildItem $ASR_DIR -Filter *.jar -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+$NATIVE_DIR = Join-Path $ASR_DIR 'jniLibs'
+$ASSETS_DIR = Join-Path $PROJ 'assets'
 $localKs = Join-Path $PROJ 'starbox17-release.keystore'
 $KS = if ($env:SC_KEYSTORE) { $env:SC_KEYSTORE } else { 'D:\AndroidDev\starbox17-release.keystore' }
 
@@ -47,35 +51,52 @@ New-Item -ItemType Directory -Force -Path "$BUILD\classes" | Out-Null
 $srcs = @(Get-ChildItem "$PROJ\java" -Recurse -Filter *.java | ForEach-Object { $_.FullName })
 $srcs += @(Get-ChildItem "$BUILD\gen" -Recurse -Filter *.java | ForEach-Object { $_.FullName })
 $LAMBDA_STUBS = Join-Path $BT 'core-lambda-stubs.jar'
+$JAVAC_CP = (@($ANDROID_JAR) + $ASR_JARS) -join ';'
 # javac writes deprecation notes to stderr; with $ErrorActionPreference = 'Stop' PowerShell turns
-# them into a terminating error even though javac exits 0 — so collect the output and only fail on
+# them into a terminating error even though javac exits 0 - so collect the output and only fail on
 # a non-zero exit code.
 $ErrorActionPreference = 'Continue'
-$javacOut = & "$JDK\bin\javac.exe" -encoding UTF-8 -source 8 -target 8 -nowarn -Xlint:none -bootclasspath "$ANDROID_JAR;$LAMBDA_STUBS" -classpath $ANDROID_JAR -d "$BUILD\classes" @srcs 2>&1
+$javacOut = & "$JDK\bin\javac.exe" -encoding UTF-8 -source 8 -target 8 -nowarn -Xlint:none -bootclasspath "$ANDROID_JAR;$LAMBDA_STUBS" -classpath $JAVAC_CP -d "$BUILD\classes" @srcs 2>&1
 $ErrorActionPreference = 'Stop'
 if ($LASTEXITCODE -ne 0) { $javacOut | ForEach-Object { Write-Host $_ }; throw 'javac failed' }
 
 Write-Host '[4/7] d8 (dex)'
 New-Item -ItemType Directory -Force -Path "$BUILD\dex" | Out-Null
-$classes = @(Get-ChildItem "$BUILD\classes" -Recurse -Filter *.class | ForEach-Object { $_.FullName })
-& "$BT\d8.bat" --release --min-api 24 --lib $ANDROID_JAR --output "$BUILD\dex" @classes
+# pack app classes into a jar first: passing every .class file to d8.bat exceeds the Windows command line limit
+& "$JDK\bin\jar.exe" cf "$BUILD\app-classes.jar" -C "$BUILD\classes" .
+if ($LASTEXITCODE -ne 0) { throw 'jar failed' }
+if (-not (Test-Path "$BUILD\app-classes.jar")) { throw "jar not created: $BUILD\app-classes.jar" }
+$dexIn = @("$BUILD\app-classes.jar") + $ASR_JARS
+& "$BT\d8.bat" --release --min-api 24 --lib $ANDROID_JAR --output "$BUILD\dex" @dexIn
 if ($LASTEXITCODE -ne 0 -or -not (Test-Path "$BUILD\dex\classes.dex")) { throw 'd8 failed' }
 
-Write-Host '[5/7] package classes.dex into APK'
+Write-Host '[5/7] package dex + assets + native libs into APK'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $zip = [System.IO.Compression.ZipFile]::Open("$BUILD\base.apk", 'Update')
 try {
-    $entry = $zip.GetEntry('classes.dex')
-    if ($entry) { $entry.Delete() }
-    [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, "$BUILD\dex\classes.dex", 'classes.dex', 'Optimal') | Out-Null
+    # every classes*.dex produced by d8 (single dex today; multi-dex safe)
+    foreach ($dex in Get-ChildItem "$BUILD\dex" -Filter *.dex) {
+        $entry = $zip.GetEntry($dex.Name)
+        if ($entry) { $entry.Delete() }
+        [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $dex.FullName, $dex.Name, 'Optimal') | Out-Null
+    }
 } finally { $zip.Dispose() }
+# Assets + .so are added by RepackApk: model files must be STORED with forward-slash names (AAsset_getBuffer),
+# and aapt2 -A on Windows writes backslashes into the local zip header which breaks AssetManager on device.
+$toolsOut = Join-Path $BUILD 'tools'
+New-Item -ItemType Directory -Force -Path $toolsOut | Out-Null
+& "$JDK\bin\javac.exe" -encoding UTF-8 -d $toolsOut "$PROJ\tools\RepackApk.java"
+if ($LASTEXITCODE -ne 0) { throw 'javac RepackApk failed' }
+$PACKED = "$BUILD\packed.apk"
+& "$JDK\bin\java.exe" -cp $toolsOut RepackApk "$BUILD\base.apk" $PACKED "$ASSETS_DIR" "$NATIVE_DIR"
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path $PACKED)) { throw 'RepackApk failed' }
 
 Write-Host '[6/7] zipalign'
-& "$BT\zipalign.exe" -f -p 4 "$BUILD\base.apk" "$BUILD\aligned.apk"
+& "$BT\zipalign.exe" -f -p 4 $PACKED "$BUILD\aligned.apk"
 if ($LASTEXITCODE -ne 0) { throw 'zipalign failed' }
 
 Write-Host '[7/7] sign'
-# Release key: the original scmfd-release.keystore certificate — keeping the same signer is what
+# Release key: the original scmfd-release.keystore certificate - keeping the same signer is what
 # lets in-app / browser updates install over the existing app and keep all saved data. Explicit
 # v1 + v2 + v3 signatures keep older and newer Android installers happy.
 $KS_PASS = 'android'

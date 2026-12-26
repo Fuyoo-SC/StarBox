@@ -46,6 +46,7 @@ function sendKeySoundToBridge(msg) {
 const grpc = require('@grpc/grpc-js');
 const protoLoader = require('@grpc/proto-loader');
 const { VoiceManager } = require('./voice-manager');
+const voiceAssistant = require('./voice-assistant/manager');
 // 17.0.6Beta 小队远程信息共享：状态文件路径统一走 statePath()（支持 SB_STATE_DIR 多开）
 const squadState = require('./squad-state');
 const { createSquad } = require('./squad-room');
@@ -825,6 +826,9 @@ const server = http.createServer((req, res) => {
     return;
   }
 
+  // 语音助手扩展包（可选模块：电脑识别 / 大模型纠错 / 电脑模型管理 / 远端声纹）
+  if (p.startsWith('/api/assistant/')) { voiceAssistant.handle(req, res, p, u, sendJson); return; }
+
   if (p === '/events') {
     res.writeHead(200, {
       'Content-Type': 'text/event-stream; charset=utf-8',
@@ -1356,6 +1360,7 @@ server.listen(PORT, '0.0.0.0', () => {
 
 function shutdownVoice() {
   try { squad.shutdown(); } catch (_) {}
+  try { voiceAssistant.shutdown(); } catch (_) {}
   try { voice.shutdown(); } catch (_) {}
 }
 process.on('SIGINT', () => { shutdownVoice(); setTimeout(() => process.exit(0), 200); });

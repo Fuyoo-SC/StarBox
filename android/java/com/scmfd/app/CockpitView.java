@@ -117,6 +117,31 @@ public class CockpitView extends View {
         default void onSquadCopy(String text) {}
         default void onSquadClipboard() {}
         default void onSquadVoiceAlerts(boolean enabled) {}
+        // ---- 离线语音指令 / 语音唤醒（17.0.6-beta）
+        default void onVoiceCmdSettingChanged(boolean enabled, boolean debug, boolean confirm, boolean pinyin) {}
+        default void onVoiceCmdStart() {}   // 按住说话
+        default void onVoiceCmdStop() {}    // 松手，出结果
+        default void onVoiceCmdCancel() {}
+        default void onVoiceCmdReload() {}  // 丢掉已加载的模型，下次重新加载
+        default void onVoiceCmdWarm() {}    // 进到语音指令页，提前把模型加载好
+        default void onVoiceCmdModelChanged(String key) {}
+        default void onWakeSettingChanged(boolean enabled, String presetsCsv, String custom, int sensitivity) {}
+        // ---- 识别设置：语音助手扩展包 / 热词 / 声纹
+        default void onRecogSourceChanged(boolean bridge) {}
+        default void onAsstRefresh() {}
+        default void onAsstInstall() {}
+        default void onAsstUninstall() {}
+        default void onAsstModelSelect(String name) {}
+        default void onAsstDownloadModel(String name) {}
+        default void onAsstConfig(String model, String llmMode, String baseUrl, String llmModel, String apiKey, boolean clearKey) {}
+        default void onAsstTest(String kind) {}
+        default void onHotSettingChanged(boolean on, String custom) {}
+        default void onVpSettingChanged(int mode, int location, int thrLevel) {}
+        default void onVpEnrollReset() {}
+        default void onVpEnrollStart() {}
+        default void onVpEnrollStop() {}
+        default void onVpDelete() {}
+        default void onVpRefresh() {}
     }
 
     /** Design height of the cockpit canvas; taller screens grow DH instead of squeezing the width. */
@@ -597,8 +622,8 @@ public class CockpitView extends View {
     private String linkHost = "192.168.137.1:8787", linkPass = "", linkToken = "";
     private String inputField = null, inputText = "";
     private int inputCursor = 0;
-    // 17.0.4-r2: eye toggles for passphrase / pairing code, portrait rotate hint, golden feedback button
-    private boolean linkEyePass = false, linkEyeToken = false, portraitMode = false;
+    // 17.0.4-r2: eye toggles for passphrase / pairing code, golden feedback button
+    private boolean linkEyePass = false, linkEyeToken = false;
     private final float[] setFeedbackR = new float[4];
 
     // player mode
@@ -779,7 +804,59 @@ public class CockpitView extends View {
     private float settingsDownY = 0f, settingsScroll0 = 0f; private boolean settingsScrolled = false;
     private final float[] setExitR = new float[4], setContentR = new float[4], setSupportR = new float[4], setKofiR = new float[4], setUpdateR = new float[4];
     private float setAuthorTitleY = 0f, setAuthorBodyY = 0f, setSupportY = 870f;
-    private final float[][] setTabR = new float[4][4];
+    private final float[][] setTabR = new float[6][4];
+    // ---- 离线语音指令（设置第 4 个标签「语音指令」）
+    private final float[] vcPttR = new float[4], vcStatusR = new float[4], vcEnableR = new float[4], vcConfirmR = new float[4], vcDebugR = new float[4], vcPinyinR = new float[4];
+    private final float[] vcResultR = new float[4], vcConfirmYesR = new float[4], vcConfirmNoR = new float[4], vcReloadR = new float[4];
+    private final float[] vcTextR = new float[4], vcSendR = new float[4];
+    private final float[] vcModel14R = new float[4], vcModelCtcR = new float[4];
+    private float vcListY = 0f, vcContentH = 0f;
+    private boolean vcEnabled = true, vcDebug = false, vcConfirm = true, vcPinyin = false;
+    private String vcModel = "zh14m";
+    private int vcStateVal = 0;            // 0 idle · 1 loading · 2 listening · 3 finishing
+    private String vcPartial = "", vcRaw = "", vcNorm = "", vcMatchedLabel = "", vcMatchedAction = "", vcMethod = "", vcResultText = "", vcError = "", vcInput = "";
+    private boolean vcHasResult = false, vcResultOk = false, vcPttHeld = false;
+    private String vcConfirmPending = null, vcConfirmLabel = "";
+    private long vcConfirmUntil = 0L, vcLastExec = 0L, vcLastMs = 0L;
+    private final java.util.ArrayList<String> vcLog = new java.util.ArrayList<>();
+    // ---- 语音唤醒（设置页在「语音指令」页里，主驾驶舱页只显示一个小状态胶囊）
+    private final float[] vcWakeR = new float[4];
+    private final float[][] vcWakePresetR = new float[4][4], vcWakeSensR = new float[3][4];
+    private final float[] vcWakeTextR = new float[4], vcWakeSaveR = new float[4];
+    private boolean vcWake = false;
+    private String vcWakePresets = "星盒", vcWakeCustom = "";
+    private int vcWakeSens = 1;
+    private int wakeStateVal = 0;          // 0 关闭 1 准备 2 待唤醒 3 识别中 4 我在听
+    private String wakeNote = "", wakePartial = "", wakeHitWord = "", wakeFlash = "";
+    private long wakeFlashUntil = 0L;
+    // ---- 识别设置（第 5 个标签：本地模型 / 热词 / 语音助手扩展包 / 唤醒 / 声纹）
+    private float recogContentH = 0f;
+    private final float[] rsLocalR = new float[4], rsBridgeR = new float[4], rsCheckR = new float[4], rsInstallR = new float[4];
+    private final float[][] rsPcModelR = new float[4][4];
+    private final float[] rsDlSmallR = new float[4];
+    private final float[] rsHotToggleR = new float[4], rsHotTextR = new float[4], rsHotSaveR = new float[4], rsHotResetR = new float[4];
+    private final float[][] rsLlmModeR = new float[3][4];
+    private final float[] rsLlmUrlR = new float[4], rsLlmModelR = new float[4], rsLlmKeyR = new float[4];
+    private final float[] rsLlmSaveR = new float[4], rsLlmTestR = new float[4], rsLlmClearR = new float[4];
+    private final float[][] rsVpModeR = new float[3][4], rsVpLocR = new float[2][4], rsVpThrR = new float[3][4];
+    private final float[] rsVpEnrollR = new float[4], rsVpDelR = new float[4], rsVpHoldR = new float[4];
+    private boolean vcHotOn = true;
+    private String vcHotCustom = "";
+    private boolean vcBridgeMode = false;
+    private boolean asstInstalled = false, asstAsrReady = false, asstLlmConfigured = false;
+    private String asstModel = "base", asstError = "", asstNote = "", asstDownload = "";
+    private long asstNoteUntil = 0L;
+    private String[] asstModels = {"base"};
+    private String asstLlmMode = "off", asstLlmUrlDraft = "", asstLlmModelDraft = "", asstLlmKeyDraft = "";
+    private boolean asstKeyHasNew = false;
+    private int vpMode = 0, vpLoc = 0, vpThr = 1;
+    private boolean vpLocalEnrolled = false, vpRemoteEnrolled = false, vpRemoteReady = false;
+    private long vpLocalAt = 0L, vpRemoteAt = 0L;
+    private int vpRemoteDim = 0;
+    private int vpEnrollPass = 0, vpEnrollBusy = 0;
+    private String vpNote = "";
+    private boolean vpHeld = false;
+    private static final String VP_READ_TEXT = "星盒你好，我是机长，请打开护盾，关闭主电源";
     private final float[][] soundOptR = new float[6][4];
     private final float[] soundSrcPcR = new float[4], soundSrcDevR = new float[4];
     private int keySoundSource = 1; // 0 = 桥接电脑, 1 = 此设备, -1 = 关闭
@@ -1513,6 +1590,7 @@ public class CockpitView extends View {
     private boolean xformExplicitBroken = false;
 
     private long introStart = System.currentTimeMillis();
+    private boolean introArmed = false;
     private Long introOverride = null;
 
     // theme cross-fade (palette animates between two brand themes)
@@ -1670,6 +1748,7 @@ public class CockpitView extends View {
         else if ("ai_key".equals(inputField)) aiDraftKey = inputText;
         else if ("ai_base".equals(inputField)) aiDraftBase = inputText;
         else if ("ai_model".equals(inputField)) aiDraftModel = inputText;
+        else if ("vc_text".equals(inputField)) vcInput = inputText;
         else if ("sq_code".equals(inputField)) {
             String v = inputText.replaceAll("\\D", "");
             if (v.length() > 6) v = v.substring(0, 6);
@@ -1705,7 +1784,32 @@ public class CockpitView extends View {
         else if ("ai_key".equals(inputField)) aiDraftKey = inputText;
         else if ("ai_base".equals(inputField)) aiDraftBase = inputText;
         else if ("ai_model".equals(inputField)) aiDraftModel = inputText;
-        else if ("sq_empty".equals(inputField)) { /* placeholder */ }
+        else if ("vc_text".equals(inputField)) {
+            vcInput = inputText == null ? "" : inputText;
+            inputField = null;
+            invalidate();
+            runVoiceTextSim();
+            return;
+        } else if ("vc_wake_text".equals(inputField)) {
+            commitWakeCustom(inputText);
+            return;
+        } else if ("vc_hot_text".equals(inputField)) {
+            vcHotCustom = inputText == null ? "" : inputText.trim();
+            inputField = null;
+            if (listener != null) listener.onHotSettingChanged(vcHotOn, vcHotCustom);
+            invalidate();
+            return;
+        } else if ("asst_url".equals(inputField)) {
+            asstLlmUrlDraft = inputText == null ? "" : inputText.trim();
+            inputField = null; invalidate(); return;
+        } else if ("asst_model".equals(inputField)) {
+            asstLlmModelDraft = inputText == null ? "" : inputText.trim();
+            inputField = null; invalidate(); return;
+        } else if ("asst_key".equals(inputField)) {
+            asstLlmKeyDraft = inputText == null ? "" : inputText.trim();
+            asstKeyHasNew = !asstLlmKeyDraft.isEmpty();
+            inputField = null; invalidate(); return;
+        } else if ("sq_empty".equals(inputField)) { /* placeholder */ }
         else if ("sq_room".equals(inputField)) squadFormRoom = inputText == null ? "" : inputText;
         else if ("sq_host".equals(inputField)) squadFormHost = inputText == null ? "" : inputText.replaceAll("\\s+", "");
         else if ("sq_code".equals(inputField)) { String v = inputText == null ? "" : inputText.replaceAll("\\D", ""); squadFormCode = v.length() > 6 ? v.substring(0, 6) : v; }
@@ -1906,15 +2010,29 @@ public class CockpitView extends View {
     public boolean isSettingsOpen() { return settingsOpen; }
     public void setSettingsOpen(boolean b) {
         if (settingsOpen == b) return;
+        if (!b) cancelVoiceSession();
         settingsOpen = b; settingsAt = now(); settingsScroll = 0f; settingsScrolled = false;
-        if (!b) { langOpen = false; themeOpen = false; cancelThemeDrag(false); }
+        if (!b) {
+            langOpen = false; themeOpen = false; cancelThemeDrag(false);
+            if ("vc_text".equals(inputField) || "vc_wake_text".equals(inputField)) inputField = null;
+        }
         rebuildHits(); invalidate();
     }
     private void cancelThemeDrag(boolean redraw) {
         themePendingKey = null; themeDragging = false; themeDropHot = false;
         if (redraw) invalidate();
     }
-    public void setSettingsTab(int tab) { cancelThemeDrag(false); settingsTab = Math.max(0, Math.min(3, tab)); settingsTabAt = now(); settingsScroll = 0f; layoutSettingsContent(); rebuildHits(); invalidate(); }
+    public void setSettingsTab(int tab) {
+        cancelThemeDrag(false);
+        settingsTab = Math.max(0, Math.min(5, tab));
+        settingsTabAt = now();
+        settingsScroll = 0f;
+        layoutSettingsContent();
+        // 刚进「语音指令 / 识别设置」页就顺手把模型预热，省得第一次按住干等
+        if ((settingsTab == 3 || settingsTab == 4) && listener != null) listener.onVoiceCmdWarm();
+        if (settingsTab == 4 && listener != null) listener.onVpRefresh();
+        rebuildHits(); invalidate();
+    }
     public void setKeyFeedback(int sound, boolean haptic, int level) {
         keySound = Math.max(0, Math.min(5, sound)); keyHaptic = haptic; keyHapticLevel = Math.max(0, Math.min(100, level));
         invalidate();
@@ -2948,9 +3066,12 @@ public class CockpitView extends View {
 
     /** Geometry for the full-screen 17.0.0 settings page: square left tabs + right content. */
     private void layoutSettingsContent() {
-        float sq = Math.max(92f, bh);                 // same height as the four left ship buttons, square width
         float lx = M + 6f, ly = 118f;
-        for (int i = 0; i < 4; i++) set(setTabR[i], lx, ly + i * (sq + G), sq, sq);
+        // 六个方块标签（语言 / 配色 / 声音与反馈 / 语音指令 / 识别设置 / 关于星盒）自动缩放到刚好放下
+        float availTabH = DH - ly - M - 8f;
+        float sqFit = (availTabH - 5f * G) / 6f;
+        float sq = Math.min(Math.max(92f, bh), sqFit);
+        for (int i = 0; i < 6; i++) set(setTabR[i], lx, ly + i * (sq + G), sq, sq);
         // 17.0.0 final: exit sits in the top bar (vertically centred on its midline) and is
         // shifted left by half its own width, clear of the header underline
         set(setExitR, W - M - 186f - 88f, 23f, 176f, 48f);
@@ -3035,7 +3156,8 @@ public class CockpitView extends View {
         float ayY1 = ay0 + 382f + paragraphHeight(CREDIT_VERSE_PARA, 21f, 32f, aboutPw, false);
         float ayY2 = ayY1 + 26f;
         float ayY3 = ayY2 + 108f + paragraphHeight(CREDIT_MERIDIAN_PARA, 21f, 32f, aboutPw, false);
-        setAuthorTitleY = ayY3 + 22f;
+        float ayContrib = ayY3 + 14f + paragraphHeight(CREDIT_CONTRIB_PARA, 19f, 28f, aboutPw, false);
+        setAuthorTitleY = ayContrib + 26f;
         setAuthorBodyY = setAuthorTitleY + 44f;
         float ayy = setAuthorBodyY;
         for (int ai = 0; ai < AUTHOR_PARAS.length; ai++) {
@@ -3045,8 +3167,109 @@ public class CockpitView extends View {
         setSupportY = ayy + 24f;
         set(setSupportR, aboutAx, setSupportY, sbw, 86f);
         set(setKofiR, aboutAx + sbw + 16f, setSupportY, sbw, 86f);
-        settingsContentH = setSupportY + 86f + 150f;
+        float aboutH = setSupportY + 86f + 150f;
+        layoutVoiceTab();
+        layoutRecogTab();
+        settingsContentH = (settingsTab == 3) ? vcContentH : (settingsTab == 4 ? recogContentH : aboutH);
         settingsScroll = clamp(settingsScroll, 0f, Math.max(0f, settingsContentH - (setContentR[3] - setContentR[1])));
+    }
+
+    // 语音指令页布局：只留按住说话 / 调试 / 指令表（识别相关都搬到「识别设置」）
+    private void layoutVoiceTab() {
+        float vx = setContentR[0] + 12f, vxr = setContentR[2] - 12f, vy = setContentR[1], vw = vxr - vx;
+        set(vcReloadR, vxr - 176f, vy + 4f, 176f, 42f);
+        float rowY = vy + (vcDebug ? 100f : 62f);     // 调试模式开着时给上面那条红色提示条让位
+        set(vcPttR, vx, rowY, 430f, 124f);
+        set(vcStatusR, vx + 450f, rowY, vw - 450f, 124f);
+        float togY = rowY + 140f, tg = 12f;
+        float tw = Math.min(300f, (vw - 2f * tg) / 3f);
+        set(vcEnableR, vx, togY, tw, 54f);
+        set(vcConfirmR, vx + tw + tg, togY, tw, 54f);
+        set(vcDebugR, vx + 2f * (tw + tg), togY, tw, 54f);
+        float resY = togY + 54f + 16f;
+        set(vcResultR, vx, resY, vw, 176f);
+        set(vcConfirmYesR, vxr - 404f, resY + 120f, 190f, 46f);
+        set(vcConfirmNoR, vxr - 204f, resY + 120f, 190f, 46f);
+        float dbgY = resY + 190f;
+        set(vcTextR, vx, dbgY + 34f, 620f, 56f);
+        set(vcSendR, vx + 632f, dbgY + 34f, 150f, 56f);
+        vcListY = dbgY + (vcDebug ? 254f : 20f);
+        int cols = vw >= 1180f ? 2 : 1;
+        int n = VoiceCommandsData.COMMANDS.length;
+        int rows = (n + cols - 1) / cols;
+        vcContentH = (vcListY - vy) + rows * 56f + 46f;
+    }
+
+    // 识别设置页布局（第 5 个标签，整页可滚动）
+    private void layoutRecogTab() {
+        float vx = setContentR[0] + 12f, vxr = setContentR[2] - 12f, vy = setContentR[1], vw = vxr - vx;
+        float y = vy + 54f;
+        // 1 识别方式
+        float sec = y;
+        set(rsLocalR, vx, sec + 22f, 190f, 44f);
+        set(rsBridgeR, vx + 200f, sec + 22f, 210f, 44f);
+        set(rsCheckR, vx + 420f, sec + 22f, 96f, 44f);
+        set(rsInstallR, vx + 524f, sec + 22f, 156f, 44f);
+        y += 128f;
+        // 2 本地离线识别
+        sec = y;
+        set(vcModel14R, vx + 96f, sec + 22f, 190f, 44f);
+        set(vcModelCtcR, vx + 296f, sec + 22f, 190f, 44f);
+        set(vcPinyinR, vxr - 210f, sec + 22f, 210f, 44f);
+        y += 88f;
+        // 3 热词与提示词
+        sec = y;
+        set(rsHotToggleR, vx, sec + 22f, 190f, 44f);
+        float htx = vx + 96f;
+        float htw = Math.max(220f, Math.min(500f, vw - 96f - 96f - 110f - 20f));
+        set(rsHotTextR, htx, sec + 74f, htw, 44f);
+        set(rsHotSaveR, htx + htw + 10f, sec + 74f, 86f, 44f);
+        set(rsHotResetR, htx + htw + 106f, sec + 74f, Math.max(80f, Math.min(110f, vxr - (htx + htw + 106f))), 44f);
+        y += 138f;
+        // 4 语音助手扩展包 · 调整
+        sec = y;
+        int mc = Math.min(4, Math.max(1, asstModels == null ? 1 : asstModels.length));
+        for (int i = 0; i < 4; i++) {
+            if (i < mc) set(rsPcModelR[i], vx + 90f + i * 156f, sec + 22f, 146f, 42f);
+            else set(rsPcModelR[i], 0, 0, 0, 0);
+        }
+        set(rsDlSmallR, vx + 90f + 4 * 156f + 6f, sec + 22f, 128f, 42f);
+        for (int i = 0; i < 3; i++) set(rsLlmModeR[i], vx + 90f + i * 158f, sec + 72f, 150f, 42f);
+        set(rsLlmUrlR, vx, sec + 126f, 400f, 42f);
+        float lx = vx + 410f;
+        set(rsLlmModelR, lx, sec + 126f, 180f, 42f);
+        float kx = lx + 190f;
+        float kw = Math.max(160f, Math.min(230f, vxr - kx));
+        set(rsLlmKeyR, kx, sec + 126f, kw, 42f);
+        set(rsLlmSaveR, vx, sec + 178f, 108f, 40f);
+        set(rsLlmTestR, vx + 118f, sec + 178f, 126f, 40f);
+        set(rsLlmClearR, vx + 254f, sec + 178f, 126f, 40f);
+        y += 232f;
+        // 5 语音唤醒
+        sec = y;
+        float wakeY = sec + 24f;
+        set(vcWakeR, vx, wakeY, 224f, 44f);
+        float sensW = 52f + 3f * 58f + 2f * 6f;
+        float psL = vcWakeR[2] + 10f;
+        float psR = vxr - sensW - 10f;
+        float psw = Math.max(92f, Math.min(236f, (psR - psL - 3f * 6f) / 4f));
+        for (int i = 0; i < 4; i++) set(vcWakePresetR[i], psL + i * (psw + 6f), wakeY, psw, 44f);
+        float sx0 = vxr - sensW + 52f;
+        for (int i = 0; i < 3; i++) set(vcWakeSensR[i], sx0 + i * 64f, wakeY, 58f, 44f);
+        float wrow2 = wakeY + 44f + 8f;
+        set(vcWakeTextR, vx + 114f, wrow2, 360f, 44f);
+        set(vcWakeSaveR, vcWakeTextR[2] + 8f, wrow2, 96f, 44f);
+        y += 142f;
+        // 6 声纹
+        sec = y;
+        for (int i = 0; i < 3; i++) set(rsVpModeR[i], vx + 52f + i * 102f, sec + 24f, 96f, 42f);
+        for (int i = 0; i < 2; i++) set(rsVpLocR[i], vx + 430f + i * 112f, sec + 24f, 104f, 42f);
+        for (int i = 0; i < 3; i++) set(rsVpThrR[i], vx + 722f + i * 102f, sec + 24f, 96f, 42f);
+        set(rsVpEnrollR, vxr - 330f, sec + 76f, 156f, 42f);
+        set(rsVpDelR, vxr - 162f, sec + 76f, 162f, 42f);
+        set(rsVpHoldR, vx, sec + 138f, 300f, 52f);
+        y += 210f;
+        recogContentH = (y - vy) + 30f;
     }
 
     /** Geometry of the AI brain modal (centred, above the ring, below the update prompt). */
@@ -5114,7 +5337,7 @@ public class CockpitView extends View {
         }
         if (settingsOpen) {
             hits.add(new Hit("__setexit", setExitR[0], setExitR[1], setExitR[2], setExitR[3]));
-            for (int i = 0; i < 4; i++) hits.add(new Hit("__settab:" + i, setTabR[i][0], setTabR[i][1], setTabR[i][2], setTabR[i][3]));
+            for (int i = 0; i < 6; i++) hits.add(new Hit("__settab:" + i, setTabR[i][0], setTabR[i][1], setTabR[i][2], setTabR[i][3]));
             if (settingsTab == 0) {
                 for (int i = 0; i < langBtnR.size(); i++) {
                     float[] r = langBtnR.get(i);
@@ -5133,13 +5356,66 @@ public class CockpitView extends View {
                 hits.add(new Hit("__sethap", hapticToggleR[0], hapticToggleR[1], hapticToggleR[2], hapticToggleR[3]));
                 
                 hits.add(new Hit("__setsysvib", sysVibR[0], sysVibR[1], sysVibR[2], sysVibR[3]));
+            } else if (settingsTab == 3) {
+                float dy = -settingsScroll;
+                hits.add(new Hit("__vc:ptt", vcPttR[0], vcPttR[1] + dy, vcPttR[2], vcPttR[3] + dy));
+                hits.add(new Hit("__vc:enable", vcEnableR[0], vcEnableR[1] + dy, vcEnableR[2], vcEnableR[3] + dy));
+                hits.add(new Hit("__vc:confirm_toggle", vcConfirmR[0], vcConfirmR[1] + dy, vcConfirmR[2], vcConfirmR[3] + dy));
+                hits.add(new Hit("__vc:debug", vcDebugR[0], vcDebugR[1] + dy, vcDebugR[2], vcDebugR[3] + dy));
+                hits.add(new Hit("__vc:reload", vcReloadR[0], vcReloadR[1] + dy, vcReloadR[2], vcReloadR[3] + dy));
+                if (vcConfirmPending != null) {
+                    hits.add(new Hit("__vc:confirm_yes", vcConfirmYesR[0], vcConfirmYesR[1] + dy, vcConfirmYesR[2], vcConfirmYesR[3] + dy));
+                    hits.add(new Hit("__vc:confirm_no", vcConfirmNoR[0], vcConfirmNoR[1] + dy, vcConfirmNoR[2], vcConfirmNoR[3] + dy));
+                }
+                if (vcDebug) {
+                    hits.add(new Hit("__vc:text", vcTextR[0], vcTextR[1] + dy, vcTextR[2], vcTextR[3] + dy));
+                    hits.add(new Hit("__vc:send", vcSendR[0], vcSendR[1] + dy, vcSendR[2], vcSendR[3] + dy));
+                }
+            } else if (settingsTab == 4) {
+                float dy = -settingsScroll;
+                hits.add(new Hit("__vc:r:source:local", rsLocalR[0], rsLocalR[1] + dy, rsLocalR[2], rsLocalR[3] + dy));
+                hits.add(new Hit("__vc:r:source:bridge", rsBridgeR[0], rsBridgeR[1] + dy, rsBridgeR[2], rsBridgeR[3] + dy));
+                hits.add(new Hit("__vc:r:check", rsCheckR[0], rsCheckR[1] + dy, rsCheckR[2], rsCheckR[3] + dy));
+                hits.add(new Hit("__vc:r:install", rsInstallR[0], rsInstallR[1] + dy, rsInstallR[2], rsInstallR[3] + dy));
+                hits.add(new Hit("__vc:model:zh14m", vcModel14R[0], vcModel14R[1] + dy, vcModel14R[2], vcModel14R[3] + dy));
+                hits.add(new Hit("__vc:model:smallctc", vcModelCtcR[0], vcModelCtcR[1] + dy, vcModelCtcR[2], vcModelCtcR[3] + dy));
+                hits.add(new Hit("__vc:pinyin", vcPinyinR[0], vcPinyinR[1] + dy, vcPinyinR[2], vcPinyinR[3] + dy));
+                hits.add(new Hit("__vc:r:hottoggle", rsHotToggleR[0], rsHotToggleR[1] + dy, rsHotToggleR[2], rsHotToggleR[3] + dy));
+                hits.add(new Hit("__vc:r:hottxt", rsHotTextR[0], rsHotTextR[1] + dy, rsHotTextR[2], rsHotTextR[3] + dy));
+                hits.add(new Hit("__vc:r:hotsave", rsHotSaveR[0], rsHotSaveR[1] + dy, rsHotSaveR[2], rsHotSaveR[3] + dy));
+                hits.add(new Hit("__vc:r:hotreset", rsHotResetR[0], rsHotResetR[1] + dy, rsHotResetR[2], rsHotResetR[3] + dy));
+                int mc = Math.min(4, asstModels == null ? 0 : asstModels.length);
+                for (int i = 0; i < mc; i++) {
+                    float[] q = rsPcModelR[i];
+                    hits.add(new Hit("__vc:r:pcmodel:" + asstModels[i], q[0], q[1] + dy, q[2], q[3] + dy));
+                }
+                hits.add(new Hit("__vc:r:dl:small", rsDlSmallR[0], rsDlSmallR[1] + dy, rsDlSmallR[2], rsDlSmallR[3] + dy));
+                String[] llmModes = {"off", "correct", "assistant"};
+                for (int i = 0; i < 3; i++) hits.add(new Hit("__vc:r:llmmode:" + llmModes[i], rsLlmModeR[i][0], rsLlmModeR[i][1] + dy, rsLlmModeR[i][2], rsLlmModeR[i][3] + dy));
+                hits.add(new Hit("__vc:r:llmurl", rsLlmUrlR[0], rsLlmUrlR[1] + dy, rsLlmUrlR[2], rsLlmUrlR[3] + dy));
+                hits.add(new Hit("__vc:r:llmmodel", rsLlmModelR[0], rsLlmModelR[1] + dy, rsLlmModelR[2], rsLlmModelR[3] + dy));
+                hits.add(new Hit("__vc:r:llmkey", rsLlmKeyR[0], rsLlmKeyR[1] + dy, rsLlmKeyR[2], rsLlmKeyR[3] + dy));
+                hits.add(new Hit("__vc:r:llmsave", rsLlmSaveR[0], rsLlmSaveR[1] + dy, rsLlmSaveR[2], rsLlmSaveR[3] + dy));
+                hits.add(new Hit("__vc:r:llmtest", rsLlmTestR[0], rsLlmTestR[1] + dy, rsLlmTestR[2], rsLlmTestR[3] + dy));
+                hits.add(new Hit("__vc:r:llmclear", rsLlmClearR[0], rsLlmClearR[1] + dy, rsLlmClearR[2], rsLlmClearR[3] + dy));
+                hits.add(new Hit("__vc:wake", vcWakeR[0], vcWakeR[1] + dy, vcWakeR[2], vcWakeR[3] + dy));
+                for (int i = 0; i < 4; i++) hits.add(new Hit("__vc:wpreset:" + i, vcWakePresetR[i][0], vcWakePresetR[i][1] + dy, vcWakePresetR[i][2], vcWakePresetR[i][3] + dy));
+                for (int i = 0; i < 3; i++) hits.add(new Hit("__vc:wsens:" + i, vcWakeSensR[i][0], vcWakeSensR[i][1] + dy, vcWakeSensR[i][2], vcWakeSensR[i][3] + dy));
+                hits.add(new Hit("__vc:wtext", vcWakeTextR[0], vcWakeTextR[1] + dy, vcWakeTextR[2], vcWakeTextR[3] + dy));
+                hits.add(new Hit("__vc:wsave", vcWakeSaveR[0], vcWakeSaveR[1] + dy, vcWakeSaveR[2], vcWakeSaveR[3] + dy));
+                for (int i = 0; i < 3; i++) hits.add(new Hit("__vc:r:vpmode:" + i, rsVpModeR[i][0], rsVpModeR[i][1] + dy, rsVpModeR[i][2], rsVpModeR[i][3] + dy));
+                for (int i = 0; i < 2; i++) hits.add(new Hit("__vc:r:vploc:" + i, rsVpLocR[i][0], rsVpLocR[i][1] + dy, rsVpLocR[i][2], rsVpLocR[i][3] + dy));
+                for (int i = 0; i < 3; i++) hits.add(new Hit("__vc:r:vpthr:" + i, rsVpThrR[i][0], rsVpThrR[i][1] + dy, rsVpThrR[i][2], rsVpThrR[i][3] + dy));
+                hits.add(new Hit("__vc:r:vpenroll", rsVpEnrollR[0], rsVpEnrollR[1] + dy, rsVpEnrollR[2], rsVpEnrollR[3] + dy));
+                hits.add(new Hit("__vc:r:vpdel", rsVpDelR[0], rsVpDelR[1] + dy, rsVpDelR[2], rsVpDelR[3] + dy));
+                hits.add(new Hit("__vc:r:vp:hold", rsVpHoldR[0], rsVpHoldR[1] + dy, rsVpHoldR[2], rsVpHoldR[3] + dy));
             } else {
                 float dy = -settingsScroll;
                 hits.add(new Hit(K_CHECK_UPDATE, setUpdateR[0], setUpdateR[1] + dy, setUpdateR[2], setUpdateR[3] + dy));
                 hits.add(new Hit("__setsupport", setSupportR[0], setSupportR[1] + dy, setSupportR[2], setSupportR[3] + dy));
                 hits.add(new Hit("__setkofi", setKofiR[0], setKofiR[1] + dy, setKofiR[2], setKofiR[3] + dy));
             }
-            hits.add(new Hit("__setfeedback", setFeedbackR[0], setFeedbackR[1], setFeedbackR[2], setFeedbackR[3]));
+            if (settingsTab != 4) hits.add(new Hit("__setfeedback", setFeedbackR[0], setFeedbackR[1], setFeedbackR[2], setFeedbackR[3]));
             return;
         }
         if (langOpen) {
@@ -5280,7 +5556,6 @@ public class CockpitView extends View {
         scale = Math.max(0.05f, s);
         W = Math.max(900f, wv);
         DH = Math.max(BASE_H, h / scale);
-        portraitMode = h > w;          // 17.0.4-r2: mobile-only rotate hint when held upright
         bgShaderW = -1f;
         layout();
     }
@@ -5505,9 +5780,15 @@ public class CockpitView extends View {
     protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
         long t = now();
+        // 启动动画从真正画出第一帧开始计时：冷启动慢（首次扫描大 APK、低端机）时也不会还没显示就播完了
+        if (!introArmed && getWidth() > 0 && getHeight() > 0) {
+            introArmed = true;
+            if (introOverride == null) introStart = System.currentTimeMillis();
+        }
         tickBoardClock(t);                   // 2.5 s boarding clock: 100% hand-over happens on time
         tickStarLanding(t);                  // landing card returns to default 3 s after touchdown
         tickThemeLongPress(t);               // 配色页长按色块计时（由逐帧动画驱动）
+        tickVoiceConfirm(t);                 // 语音指令二次确认超时计时
         // StarBoxVM: every new press starts its ripple on this very frame — the ripple is decoration only
         if (pressedKey != null && !pressedKey.equals(lastPressedKey)) pressAt = t;
         lastPressedKey = pressedKey;
@@ -5682,6 +5963,7 @@ public class CockpitView extends View {
         }
         // 17.0.6Beta adjust: 中心圈长按语音气泡（在环形菜单之上、各覆盖层之下）
         if (!overlay && !langOpen && !themeOpen && !settingsOpen && !custOpen && !squadOpen && !aiOpen) drawVoiceBubble(canvas, t);
+        if (!overlay && !langOpen && !themeOpen && !settingsOpen && !custOpen && !squadOpen && !aiOpen && !updateOpen) drawWakeCapsule(canvas, t);
 
         // StarBoxVM: notification settings page removed with the notification centre
         if (overlay) {
@@ -5744,7 +6026,6 @@ public class CockpitView extends View {
         if (boardAt > 0L) drawBoarding(canvas, t);
         // essential notices / failures stay on the very top layer
         drawStarFail(canvas, t, notifR[0], notifR[3], notifR[2]);
-        if (portraitMode) drawPortraitHint(canvas, t);
         canvas.restore();
         postInvalidateOnAnimation();
     }
@@ -7106,8 +7387,8 @@ public class CockpitView extends View {
     }
 
     // ---- 17.0.0 full-screen settings page (settingsOpen)
-    private static final String[] SET_TABS = {"语言", "配色", "声音与反馈", "关于星盒"};
-    private static final String[] SET_TAB_EN = {"LANGUAGE", "COLOUR", "SOUND & HAPTICS", "ABOUT"};
+    private static final String[] SET_TABS = {"语言", "配色", "声音与反馈", "语音指令", "识别设置", "关于星盒"};
+    private static final String[] SET_TAB_EN = {"LANGUAGE", "COLOUR", "SOUND & HAPTICS", "VOICE COMMAND", "RECOGNITION", "ABOUT"};
     private static final String[] AUTHOR_PARAS = {
             "星盒制作非常非常不易，拿豆包做的 {悲} ，不是手搓的但胜似手搓的了，17.0.0经作者一个人连续和豆包鏖战数天熬大夜做出，希望能带给您不错的星际公民移动遥测体验",
             "若对星盒使用较满意，有意愿资助的支持者可以点击下方两个按钮：左：（国内）爱发电，右：（国外）ko-fi。作者在这里祝所有玩家：使用愉快！",
@@ -7116,7 +7397,8 @@ public class CockpitView extends View {
     };
     private static final String CREDIT_VERSE_PARA = "VerseCopilot 是小黑开发的开源《星际公民》语音播报与辅助工具，提供飞船、告警、星图等语音能力。星盒内置的语音播报内核来自该项目，当前内置版本为 v0.2.1：进入座舱后点击环形语音工具栏，即可使用语音播报、语言切换、辅助降落与告警音。推荐前往项目主页体验与支持。";
     private static final String CREDIT_MERIDIAN_PARA = "MERIDIAN 是喵5开发的开源界面与动效项目，以克制的排版、状态驱动的转场、呼吸与扫光细节见长。星盒 17.0.0 的动效语言与星动栏信息显示均从该项目获得灵感，特此致谢并推荐前往体验。";
-    private static final String[] SET_TAB_GLYPH = {"文", "色", "声", "i"};
+    private static final String CREDIT_CONTRIB_PARA = "贡献者：Chinese-Ma（https://github.com/Chinese-Ma）—— 17.0.6-beta 安卓离线中文语音指令、强制横屏与调试模式。";
+    private static final String[] SET_TAB_GLYPH = {"文", "色", "声", "话", "识", "i"};
     private static final String[] SOUND_NAMES = {"关闭", "清脆", "气泡", "机械", "和弦"};
 
     private static RectF rectF(float l, float t, float r, float b) { RectF q = new RectF(); q.set(l, t, r, b); return q; }
@@ -7146,6 +7428,20 @@ public class CockpitView extends View {
             for (int i = 0; i < 5; i++) {
                 float hh = r * bh[i];
                 c.drawRoundRect(rectF(x0 + i * gap - bw / 2f, y - hh, x0 + i * gap + bw / 2f, y + hh), bw, bw, f);
+            }
+        } else if (idx == 3) {                   // microphone → offline voice commands
+            Paint f = new Paint(Paint.ANTI_ALIAS_FLAG); f.setColor(col);
+            c.drawRoundRect(rectF(x - r * 0.34f, y - r * 1.02f, x + r * 0.34f, y + r * 0.18f), r * 0.34f, r * 0.34f, f);
+            c.drawArc(rectF(x - r * 0.72f, y - r * 0.50f, x + r * 0.72f, y + r * 0.62f), 0f, 180f, false, p);
+            c.drawLine(x, y + r * 0.62f, x, y + r * 1.04f, p);
+            c.drawLine(x - r * 0.40f, y + r * 1.04f, x + r * 0.40f, y + r * 1.04f, p);
+        } else if (idx == 4) {                   // sliders → recognition settings
+            Paint f = new Paint(Paint.ANTI_ALIAS_FLAG); f.setColor(col);
+            for (int i = 0; i < 3; i++) {
+                float ly = y - r * 0.62f + i * r * 0.62f;
+                c.drawLine(x - r, ly, x + r, ly, p);
+                float kx = x + (i == 0 ? -r * 0.42f : i == 1 ? r * 0.42f : -r * 0.08f);
+                c.drawCircle(kx, ly, Math.max(2.6f, s * 0.11f), f);
             }
         } else {                                 // info ring → about
             c.drawCircle(x, y, r, p);
@@ -7241,7 +7537,7 @@ public class CockpitView extends View {
         textC(c, "退出", setExitR[0] + 52f, exy + 8f, 22f, C.CREAM, Paint.Align.LEFT, true);
 
         // left tab column: square tiles matching the ship side-button height
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < 6; i++) {
             float[] q = setTabR[i];
             boolean on = settingsTab == i, pr = ("__settab:" + i).equals(pressedKey);
             if (on) bevel(c, q[0] - 3f, q[1] - 3f, q[2] + 3f, q[3] + 3f, 18f, 0, C.al(C.MINT, 52), 5f);
@@ -7369,6 +7665,10 @@ public class CockpitView extends View {
             sunHapticSlider(c, volSliderR, "按键音量", "KEY VOLUME", keyVolume, sliderDrag == 1, false);
             sunHapticSlider(c, hapticSliderR, "震动强度", "HAPTIC STRENGTH", keyHapticLevel, sliderDrag == 2, true);
             textM(c, "滑动调节 · 按键音效与震动仅作用于星盒界面按钮，不影响游戏内声音。", cx + 12f, cy + 664f, 12.5f, C.al(C.DIM, 220), Paint.Align.LEFT, false);
+        } else if (settingsTab == 3) {
+            drawVoiceTab(c, t);
+        } else if (settingsTab == 4) {
+            drawRecogTab(c, t);
         } else {
             c.save();
             c.clipRect(setContentR[0], setContentR[1], setContentR[2], setContentR[3]);
@@ -7395,6 +7695,8 @@ public class CockpitView extends View {
             textM(c, "https://github.com/NoctiluxM5/MERIDIAN", ax, y2 + 68f, 17f, C.al(C.MINT, 232), Paint.Align.LEFT, false);
             float y3 = drawParagraph(c, CREDIT_MERIDIAN_PARA,
                     ax, y2 + 108f, C.al(C.CREAM, 228), 21f, 32f, pw, false);
+            // 贡献者署名
+            drawParagraph(c, CREDIT_CONTRIB_PARA, ax, y3 + 14f, C.al(C.MINT, 242), 19f, 28f, pw, false);
             // 作者的话：蓝色标题 + 橙色正文（沿用原橙色字 20 / 行高 28 / 粗体），替代原橙色段落位置
             textC(c, "作者的话", ax, setAuthorTitleY, 26f, C.al(C.BLUE, 248), Paint.Align.LEFT, true);
             float ayy = setAuthorBodyY;
@@ -7424,6 +7726,7 @@ public class CockpitView extends View {
         c.restore();
         if (lay) c.restore();
         // 17.0.4-r2：作者署名整体上移；原位置放金色「反馈」按钮（与 Web 端同位置、同尺寸、同配色）
+        if (settingsTab != 4) {
         float[] fb = setFeedbackR;
         textC(c, "作者: FUYOO", fb[2], fb[1] - 24f, 20f,
                 C.al(C.lighten(C.mix(C.MINT, C.CREAM, 0.5f), 0.28f), 255), Paint.Align.RIGHT, true);
@@ -7447,6 +7750,7 @@ public class CockpitView extends View {
         for (int dxi = -1; dxi <= 1; dxi++) c.drawCircle(ix + dxi * 3f, iy - 1.5f, 1.1f, tp);
         textC(c, Lang.t("反馈"), fb[0] + (fb[2] - fb[0]) / 2f + 16f + dxS, fb[1] + 30f + dyS, 21f,
                 C.al(inkC, 245), Paint.Align.CENTER, true);
+        }
         drawThemeGhost(c, t);
     }
 
@@ -8826,37 +9130,6 @@ public class CockpitView extends View {
             prev = w;
         }
         return draw.length();
-    }
-
-    /** 17.0.4-r2: 移动端竖持时全屏提示「请横屏使用」（仅 Android 原生；桌面 exe 不检测横竖屏）。 */
-    private void drawPortraitHint(Canvas c, long t) {
-        rr(c, 0f, 0f, W, DH, 0f, C.al(C.BG, 245));
-        float pw = Math.min(W - 140f, 720f), ph = 340f;
-        float l = (W - pw) / 2f, tp0 = (DH - ph) / 2f, r = l + pw, b = tp0 + ph;
-        float pulse = 0.5f + 0.5f * (float) Math.sin(t / 700.0);
-        bevel(c, l - 4f, tp0 - 4f, r + 4f, b + 4f, 22f, 0, C.al(C.MINT, 30 + (int) (35 * pulse)), 6f);
-        bevel(c, l, tp0, r, b, 20f, C.al(C.PANEL, 250), C.al(C.LINE2, 235), 2f);
-        brackets(c, l + 14f, tp0 + 14f, r - 14f, b - 14f, 22f, C.al(C.MINT, 170), 1.6f);
-        line(c, l + 30f, tp0 + 1.2f, l + 96f, tp0 + 1.2f, C.al(C.MINT, 230), 3f);
-        // 旋转中的手机图标：竖框 → 箭头弧 + 横框
-        float icx = (l + r) / 2f, icy = tp0 + 116f;
-        float wob = (float) Math.sin(t / 900.0) * 4f;
-        c.save();
-        c.rotate(wob, icx, icy);
-        bevel(c, icx - 84f, icy - 44f, icx - 24f, icy + 44f, 9f, C.al(C.PANEL2, 240), C.al(C.MINT, 235), 2.4f);
-        line(c, icx - 68f, icy - 32f, icx - 40f, icy - 32f, C.al(C.DIM, 220), 2f);
-        line(c, icx - 62f, icy + 33f, icx - 46f, icy + 33f, C.al(C.MINT, 220), 2.4f);
-        bevel(c, icx + 20f, icy - 22f, icx + 90f, icy + 22f, 8f, C.al(C.PANEL2, 240), C.al(C.MINT, 235), 2.4f);
-        line(c, icx + 46f, icy + 14f, icx + 64f, icy + 14f, C.al(C.MINT, 220), 2.2f);
-        c.restore();
-        // 旋转弧箭头
-        Paint ap = tp;
-        ap.reset(); ap.setAntiAlias(true); ap.setStyle(Paint.Style.STROKE); ap.setColor(C.al(C.MINT, 230)); ap.setStrokeWidth(3.2f);
-        c.drawArc(icx - 26f, icy - 40f, icx + 26f, icy + 40f, -70f, 140f, false, ap);
-        ap.setStyle(Paint.Style.FILL);
-        textC(c, Lang.t("请横屏使用"), icx, tp0 + 216f, 44f, C.CREAM, Paint.Align.CENTER, true);
-        textM(c, "PLEASE ROTATE TO LANDSCAPE", icx, tp0 + 258f, 16f, C.al(C.DIM, 225), Paint.Align.CENTER, false);
-        textC(c, Lang.t("旋转手机至横屏即可继续使用星盒"), icx, tp0 + 300f, 18f, C.al(C.DIM, 230), Paint.Align.CENTER, false);
     }
 
     private void drawLinkPanel(Canvas c, Snapshot s, long t) {
@@ -10398,6 +10671,28 @@ public class CockpitView extends View {
                     if (inRect(hapticSliderR, px, py)) { sliderDrag = 2; pressedKey = null; setSliderFromX(2, px); invalidate(); return true; }
                 }
                 Hit h = findHit(px, py);
+                if (settingsTab == 3 && h != null && "__vc:ptt".equals(h.key)) {
+                    if (!vcEnabled) { notify("语音指令已关闭，请先点「启用语音指令」", false); invalidate(); return true; }
+                    if (vcConfirmPending != null) { doConfirmPending(false); }
+                    vcPttHeld = true; pressedKey = h.key; vcError = "";
+                    haptic(12);
+                    if (listener != null) listener.onVoiceCmdStart();
+                    invalidate();
+                    return true;
+                }
+                if (settingsTab == 3 && (vcStateVal == 1 || vcStateVal == 2 || vcStateVal == 3)) {
+                    if (listener != null) listener.onVoiceCmdCancel();
+                    vcStateVal = 0; vcPartial = ""; vcPttHeld = false; pressedKey = null;
+                    invalidate(); return true;
+                }
+                if (settingsTab == 4 && h != null && "__vc:r:vp:hold".equals(h.key)) {
+                    if (vpEnrollBusy != 0) return true;
+                    if (vpEnrollPass == 0) vpEnrollPass = 1;
+                    vpHeld = true; pressedKey = h.key; vpNote = "正在录音…读完松开";
+                    haptic(12);
+                    if (listener != null) listener.onVpEnrollStart();
+                    invalidate(); return true;
+                }
                 if (settingsTab == 1 && h != null && h.key != null && h.key.startsWith("theme:") && !K_THEME_FOLLOW.equals(h.key)) {
                     // 配色页：长按色块 → 置暗并产生跟随指尖的幽灵色块；短按仍然直接选择船厂主题
                     themePendingKey = h.key.substring(6);
@@ -10411,6 +10706,15 @@ public class CockpitView extends View {
                 if ("__setcustom".equals(pressedKey)) { customPressAt = now(); handler.postDelayed(longPress, 650); }
                 invalidate(); return true;
             case MotionEvent.ACTION_MOVE: {
+                if (vpHeld) return true;
+                if (vcPttHeld) {
+                    if (px < vcPttR[0] - 60f || px > vcPttR[2] + 60f || py < vcPttR[1] - 90f || py > vcPttR[3] + 90f) {
+                        vcPttHeld = false; pressedKey = null;
+                        if (listener != null) listener.onVoiceCmdCancel();
+                        vcStateVal = 0; vcPartial = ""; invalidate();
+                    }
+                    return true;
+                }
                 if (sliderDrag > 0) { setSliderFromX(sliderDrag, px); invalidate(); return true; }
                 if (themePendingKey != null) {
                     if (themeDragging) {
@@ -10429,7 +10733,7 @@ public class CockpitView extends View {
                     return true;
                 }
                 float dy = settingsDownY - py;
-                if (settingsTab == 3 && Math.abs(dy) > 8f) {
+                if ((settingsTab == 3 || settingsTab == 4 || settingsTab == 5) && Math.abs(dy) > 8f) {
                     settingsScrolled = true; pressedKey = null;
                     float max = Math.max(0f, settingsContentH - (setContentR[3] - setContentR[1]));
                     settingsScroll = clamp(settingsScroll0 + dy, 0f, max);
@@ -10438,6 +10742,16 @@ public class CockpitView extends View {
                 return true;
             }
             case MotionEvent.ACTION_UP: {
+                if (vpHeld) {
+                    vpHeld = false; pressedKey = null;
+                    if (listener != null) listener.onVpEnrollStop();
+                    invalidate(); return true;
+                }
+                if (vcPttHeld) {
+                    vcPttHeld = false; pressedKey = null;
+                    if (listener != null) listener.onVoiceCmdStop();
+                    invalidate(); return true;
+                }
                 if (sliderDrag > 0) {
                     int which = sliderDrag; sliderDrag = 0;
                     if (which == 1) saveFeedback();
@@ -10467,6 +10781,12 @@ public class CockpitView extends View {
             }
             case MotionEvent.ACTION_CANCEL:
                 handler.removeCallbacks(longPress); customPressAt = 0;
+                if (vpHeld) { vpHeld = false; if (listener != null) listener.onVpEnrollStop(); }
+                if (vcPttHeld) {
+                    vcPttHeld = false;
+                    if (listener != null) listener.onVoiceCmdCancel();
+                    vcStateVal = 0; vcPartial = ""; invalidate();
+                }
                 if (sliderDrag > 0) {
                     int sw = sliderDrag; sliderDrag = 0;
                     if (listener != null) listener.onKeyFeedback(sw == 1 ? keySound : -1, keyHaptic, keyHapticLevel, keyVolume);
@@ -10478,10 +10798,6 @@ public class CockpitView extends View {
 
     @Override
     public boolean onTouchEvent(MotionEvent ev) {
-        if (portraitMode) {            // 17.0.4-r2: 竖持提示层拦截全部触摸，横屏后恢复
-            if (ev.getActionMasked() == MotionEvent.ACTION_DOWN) { pressedKey = null; invalidate(); }
-            return true;
-        }
         // StarBoxVM: boarding title card — taps are swallowed while it runs; it can no longer be
         // skipped with a click (17.0.0 final) and never reach a button underneath.
         if (boardActive(now())) {
@@ -10693,6 +11009,9 @@ public class CockpitView extends View {
     }
 
     private void fire(String k) {
+        // 语音指令 / 识别设置页的按钮
+        if (k != null && k.startsWith("__vc:r:")) { fireRecogTab(k); return; }
+        if (k != null && k.startsWith("__vc:")) { fireVoiceTab(k); return; }
         // 17.0.6Beta 小队屏 entry + overlay keys
         if ("__squadopen".equals(k)) {
             haptic(12);
@@ -10715,7 +11034,7 @@ public class CockpitView extends View {
         }
         if (k != null && (k.startsWith("sq:") || k.startsWith("sqfield:"))) { haptic(12); fireSquad(k); return; }
         // 17.0.0 settings page navigation & actions
-        if ("__setopen".equals(k)) { haptic(12); settingsOpen = true; settingsAt = now(); settingsTabAt = now(); settingsScroll = 0f; rebuildHits(); invalidate(); return; }
+        if ("__setopen".equals(k)) { haptic(12); settingsOpen = true; settingsAt = now(); settingsTabAt = now(); settingsScroll = 0f; if ((settingsTab == 3 || settingsTab == 4) && listener != null) listener.onVoiceCmdWarm(); rebuildHits(); invalidate(); return; }
         if ("__setexit".equals(k)) { haptic(12); setSettingsOpen(false); return; }
         if (k != null && k.startsWith("__settab:")) {
             haptic(12);
@@ -11140,6 +11459,1014 @@ public class CockpitView extends View {
         return "v_invoke_ping".equals(id) || "v_scanning_trigger_scan".equals(id);
     }
 
+    // ---- 离线语音指令（17.0.6-beta）
+    public void setVoiceCmdPrefs(boolean enabled, boolean debug, boolean confirm, boolean pinyin) {
+        vcEnabled = enabled; vcDebug = debug; vcConfirm = confirm; vcPinyin = pinyin;
+        // 这里不用重排：onCreate 之后马上会走 onSizeChanged -> layout()，那边会按新的 vcDebug 算布局
+        invalidate();
+    }
+    public void setVoiceCmdModel(String key) {
+        vcModel = "smallctc".equals(key) ? "smallctc" : "zh14m";
+        rebuildHits(); invalidate();
+    }
+    public void setVoiceWakePrefs(boolean enabled, String presets, String custom, int sensitivity) {
+        vcWake = enabled;
+        vcWakePresets = presets == null ? "" : presets;
+        vcWakeCustom = custom == null ? "" : custom.trim();
+        vcWakeSens = Math.max(0, Math.min(2, sensitivity));
+        if (!vcWake) { wakeStateVal = 0; wakePartial = ""; wakeFlash = ""; wakeFlashUntil = 0L; }
+        invalidate();
+    }
+    public void setWakeState(int state, String note) {
+        wakeStateVal = state;
+        wakeNote = note == null ? "" : note;
+        if (state == 0 || state == 1 || state == 2) wakePartial = "";
+        invalidate();
+    }
+    public void setWakePartial(String text) {
+        wakePartial = text == null ? "" : text;
+        invalidate();
+    }
+    // 唤醒命中后剥掉唤醒词、剩下的指令从这里进现有的匹配/确认/执行
+    public void onWakeCommand(String wake, String raw, String command, long ms) {
+        wakePartial = "";
+        wakeHitWord = wake == null || wake.isEmpty() ? "唤醒" : wake;
+        String r = raw == null ? "" : raw;
+        String c = command == null ? "" : command.trim();
+        if (c.isEmpty()) return;
+        wakeFlash = ""; wakeFlashUntil = 0L;
+        if (vcConfirmPending != null) {
+            if (VoiceCommandMatcher.isConfirmWord(c)) { doConfirmPending(true); return; }
+            if (VoiceCommandMatcher.isCancelWord(c)) { doConfirmPending(false); return; }
+            vcConfirmPending = null;
+            rebuildHits();
+        }
+        addVoiceLog("唤醒「" + wakeHitWord + "」原文「" + r + "」→ " + c);
+        handleVoiceText(c, "唤醒", ms);
+        if (vcHasResult && vcResultText != null && !vcResultText.isEmpty()) {
+            wakeFlash = vcResultText;
+            wakeFlashUntil = now() + 2600L;
+        }
+        invalidate();
+    }
+    public void onWakeIdle(String raw, boolean timeout) {
+        wakePartial = "";
+        if (timeout) addVoiceLog("唤醒只听到唤醒词，没有听到指令");
+        invalidate();
+    }
+    public void setWakeError(String message) {
+        wakeStateVal = 0; wakePartial = ""; wakeFlash = ""; wakeFlashUntil = 0L;
+        String msg = message == null ? "" : message;
+        if (!msg.isEmpty()) { addVoiceLog("唤醒错误：" + msg); notify(msg, false); }
+        invalidate();
+    }
+    /** 主驾驶舱页（飞船/玩家模式）前台、没有弹层/输入框/环形菜单/官方语音气泡时才允许听唤醒词。 */
+    public boolean isWakeAllowed() {
+        if (settingsOpen || overlay || langOpen || themeOpen || custOpen || squadOpen || aiOpen || updateOpen) return false;
+        if (inputField != null || ringOpen || vbActive || vbDown) return false;
+        if (boardActive(now())) return false;
+        return shownMode == MODE_SHIP || shownMode == MODE_PLAYER;
+    }
+    // 0 空闲 1 加载中 2 聆听 3 收尾
+    public void setVoiceCmdState(int state, String note) {
+        vcStateVal = state;
+        if (state == 2) vcPartial = "";
+        if (state == 0 && !vcPttHeld) vcPartial = "";
+        invalidate();
+    }
+    public void setVoiceCmdPartial(String text) {
+        vcPartial = text == null ? "" : text;
+        invalidate();
+    }
+    public void setVoiceCmdError(String message) {
+        vcStateVal = 0; vcPartial = "";
+        String msg = message == null ? "" : message;
+        vcError = msg;
+        setVoiceResult(false, msg);
+        addVoiceLog("错误：" + msg);
+        invalidate();
+    }
+    // 识别出来的一句话，进匹配/确认/执行
+    public void onVoiceCmdFinal(String text, long ms) {
+        vcStateVal = 0; vcPartial = "";
+        String t = text == null ? "" : text.trim();
+        vcRaw = t; vcLastMs = ms;
+        if (t.isEmpty()) {
+            setVoiceResult(false, "未识别到语音内容，请靠近麦克风再说一次");
+            addVoiceLog("空识别结果");
+            invalidate();
+            return;
+        }
+        if (vcConfirmPending != null) {
+            if (VoiceCommandMatcher.isConfirmWord(t)) { doConfirmPending(true); return; }
+            if (VoiceCommandMatcher.isCancelWord(t)) { doConfirmPending(false); return; }
+            vcConfirmPending = null;    // a new command replaces the pending one
+            rebuildHits();
+        }
+        handleVoiceText(t, "语音", ms);
+    }
+    private void cancelVoiceSession() {
+        vcPttHeld = false;
+        vcStateVal = 0; vcPartial = "";
+        vcConfirmPending = null;
+        if (listener != null) listener.onVoiceCmdCancel();
+        rebuildHits();
+    }
+    private void persistVoicePrefs() {
+        if (listener != null) listener.onVoiceCmdSettingChanged(vcEnabled, vcDebug, vcConfirm, vcPinyin);
+    }
+    private void setVoiceResult(boolean ok, String text) {
+        vcHasResult = true; vcResultOk = ok; vcResultText = text == null ? "" : text;
+        invalidate();
+    }
+    private void addVoiceLog(String s) {
+        java.text.SimpleDateFormat f = new java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US);
+        vcLog.add(0, f.format(new java.util.Date()) + "  " + s);
+        while (vcLog.size() > 5) vcLog.remove(vcLog.size() - 1);
+    }
+    private void tickVoiceConfirm(long t) {
+        if (vcConfirmPending != null && t > vcConfirmUntil) {
+            String lbl = vcConfirmLabel;
+            vcConfirmPending = null;
+            setVoiceResult(false, "二次确认超时 · 已取消：" + lbl);
+            addVoiceLog("确认超时取消 " + lbl);
+            rebuildHits(); invalidate();
+        }
+    }
+    // ---- 识别设置：语音助手扩展包 / 热词 / 声纹 ----
+    public void setRecogPrefs(String source, boolean hotOn, String hotCustom) {
+        vcBridgeMode = "bridge".equals(source);
+        vcHotOn = hotOn;
+        vcHotCustom = hotCustom == null ? "" : hotCustom;
+        invalidate();
+    }
+    public void setHotPrefs(boolean on, String custom) {
+        vcHotOn = on; vcHotCustom = custom == null ? "" : custom; invalidate();
+    }
+    public void setAssistantStatus(org.json.JSONObject j) {
+        if (j == null) j = new org.json.JSONObject();
+        boolean ok = j.optBoolean("ok", false);
+        if (!ok) {
+            String em = j.optString("message", j.optString("error", "未连接桥接"));
+            if (em.contains("ConnectException") || em.contains("Failed to connect") || em.contains("timeout")
+                    || em.contains("refused") || em.contains("UnknownHost") || em.contains("no_bridge") || em.contains("network"))
+                em = "未连接桥接";
+            asstError = em;
+            asstAsrReady = false;
+        } else {
+            asstError = "";
+            asstInstalled = j.optBoolean("installed", false);
+            asstAsrReady = j.optBoolean("asrReady", false);
+            org.json.JSONObject cfg = j.optJSONObject("config");
+            if (cfg != null) { String m = cfg.optString("model", asstModel); if (m != null && !m.isEmpty()) asstModel = m; }
+            org.json.JSONObject llm = j.optJSONObject("llm");
+            if (llm != null) {
+                asstLlmMode = llm.optString("mode", asstLlmMode);
+                asstLlmConfigured = llm.optBoolean("configured", false);
+                if (!"asst_url".equals(inputField)) asstLlmUrlDraft = llm.optString("baseUrl", asstLlmUrlDraft);
+                if (!"asst_model".equals(inputField)) asstLlmModelDraft = llm.optString("model", asstLlmModelDraft);
+            }
+            org.json.JSONArray ma = j.optJSONArray("models");
+            if (ma != null && ma.length() > 0) {
+                int n = Math.min(4, ma.length());
+                String[] arr = new String[n];
+                for (int i = 0; i < n; i++) {
+                    org.json.JSONObject o = ma.optJSONObject(i);
+                    arr[i] = o != null ? o.optString("name", "?") : ma.optString(i, "?");
+                }
+                asstModels = arr;
+            }
+            org.json.JSONObject dl = j.optJSONObject("download");
+            if (dl != null) {
+                if (dl.optBoolean("active", false)) {
+                    long rec = dl.optLong("received", 0), tot = dl.optLong("total", 0);
+                    String pct = tot > 0 ? (" " + (rec * 100 / tot) + "%") : "";
+                    asstDownload = "正在下载模型 " + dl.optString("model", "") + " · " + dl.optString("file", "") + pct;
+                } else if (dl.optBoolean("done", false)) {
+                    asstDownload = "模型 " + dl.optString("model", "") + " 下载完成，可点检测后切换";
+                } else if (!dl.optString("error", "").isEmpty()) {
+                    asstDownload = "模型下载失败：" + dl.optString("error", "");
+                } else asstDownload = "";
+            } else asstDownload = "";
+            org.json.JSONObject vp = j.optJSONObject("voiceprint");
+            if (vp != null) {
+                vpRemoteEnrolled = vp.optBoolean("enrolled", false);
+                vpRemoteDim = vp.optInt("dim", 0);
+                vpRemoteAt = vp.optLong("updatedAt", 0L);
+            }
+            vpRemoteReady = j.optBoolean("voiceprintRuntime", false);
+        }
+        if (settingsOpen) { layoutRecogTab(); rebuildHits(); }
+        invalidate();
+    }
+    public void setAssistantNote(String msg) {
+        asstNote = msg == null ? "" : msg;
+        asstNoteUntil = now() + 5000L;
+        invalidate();
+    }
+    public void setVpPrefs(int mode, int loc, int thr) {
+        vpMode = Math.max(0, Math.min(2, mode));
+        vpLoc = loc == 1 ? 1 : 0;
+        vpThr = Math.max(0, Math.min(2, thr));
+        invalidate();
+    }
+    public void setVpStatus(boolean localEnrolled, long localAt, boolean remoteEnrolled, int remoteDim, long remoteAt, boolean remoteReady) {
+        vpLocalEnrolled = localEnrolled; vpLocalAt = localAt;
+        vpRemoteEnrolled = remoteEnrolled; vpRemoteDim = remoteDim; vpRemoteAt = remoteAt;
+        vpRemoteReady = remoteReady;
+        invalidate();
+    }
+    public void setVpEnrollState(int state, String note) {
+        vpEnrollBusy = state;
+        vpNote = note == null ? "" : note;
+        invalidate();
+    }
+    public void onVpEnrollResult(int pass, boolean ok, float score, boolean saved, String message) {
+        vpEnrollBusy = 0;
+        vpNote = message == null ? "" : message;
+        if (ok && saved) {
+            vpEnrollPass = 0;
+            if (vpLoc == 0) { vpLocalEnrolled = true; vpLocalAt = System.currentTimeMillis(); }
+            else { vpRemoteEnrolled = true; vpRemoteAt = System.currentTimeMillis(); vpRemoteDim = 192; }
+        } else if (ok && pass <= 1) {
+            vpEnrollPass = 2;
+        } else if (!ok) {
+            if (pass >= 2) vpEnrollPass = 1;
+            else if (vpEnrollPass == 0) vpEnrollPass = 1;
+        }
+        addVoiceLog("声纹：" + vpNote);
+        if (!vpNote.isEmpty()) notify(vpNote, ok);
+        rebuildHits(); invalidate();
+    }
+    public void onVpRejected(boolean wake, float score, float threshold) {
+        String msg = "声纹不匹配，已忽略指令（" + String.format(java.util.Locale.US, "%.2f", score) + " / 阈值 " + String.format(java.util.Locale.US, "%.2f", threshold) + "）";
+        addVoiceLog(msg);
+        if (wake) { wakeFlash = msg; wakeFlashUntil = now() + 2400L; }
+        else setVoiceResult(false, msg);
+        notify(msg, false);
+        invalidate();
+    }
+    public void onAsrNote(String message) {
+        String msg = message == null ? "" : message;
+        if (!msg.isEmpty()) { addVoiceLog(msg); notify(msg, true); }
+        invalidate();
+    }
+
+    private static int rsParseInt(String s, int def) {
+        try { return Integer.parseInt(s); } catch (Throwable t) { return def; }
+    }
+    private static int countHotWords(String s) {
+        if (s == null || s.trim().isEmpty()) return 0;
+        int n = 0;
+        for (String x : s.trim().split("[,，、;；\\s]+")) if (x != null && !x.trim().isEmpty()) n++;
+        return n;
+    }
+    private String llmModeLabel() {
+        if ("correct".equals(asstLlmMode)) return asstLlmConfigured ? "指令纠错" : "指令纠错(未配置)";
+        if ("assistant".equals(asstLlmMode)) return asstLlmConfigured ? "自由指令" : "自由指令(未配置)";
+        return "关闭";
+    }
+
+    private void fireRecogTab(String k) {
+        if (k == null) return;
+        if (k.startsWith("__vc:r:source:")) {
+            boolean bridge = k.endsWith("bridge");
+            haptic(12);
+            vcBridgeMode = bridge;
+            if (listener != null) { listener.onRecogSourceChanged(bridge); if (bridge) listener.onAsstRefresh(); }
+            rebuildHits(); invalidate();
+            notify(bridge ? "识别方式：语音助手扩展包（失败自动回退手机离线）" : "识别方式：手机离线", true);
+            return;
+        }
+        if ("__vc:r:check".equals(k)) {
+            haptic(10); asstError = "";
+            if (listener != null) { listener.onAsstRefresh(); listener.onVpRefresh(); }
+            notify("正在检测语音助手扩展包…", true); invalidate(); return;
+        }
+        if ("__vc:r:install".equals(k)) {
+            haptic(14);
+            if (asstInstalled) { if (listener != null) listener.onAsstUninstall(); notify("正在卸载语音助手扩展包…", true); }
+            else { if (listener != null) listener.onAsstInstall(); notify("正在安装语音助手扩展包…", true); }
+            invalidate(); return;
+        }
+        if (k.startsWith("__vc:r:pcmodel:")) {
+            String name = k.substring("__vc:r:pcmodel:".length());
+            if (!asstInstalled) { notify("请先安装语音助手扩展包", false); return; }
+            if (!name.equals(asstModel)) {
+                haptic(12); asstModel = name;
+                if (listener != null) listener.onAsstModelSelect(name);
+                notify("正在切换电脑模型：" + name, true);
+            }
+            rebuildHits(); invalidate(); return;
+        }
+        if ("__vc:r:dl:small".equals(k)) {
+            haptic(10);
+            if (!asstInstalled) { notify("请先安装语音助手扩展包", false); return; }
+            if (asstDownload != null && !asstDownload.isEmpty()) { notify("模型任务进行中：" + asstDownload, true); return; }
+            if (listener != null) listener.onAsstDownloadModel("small");
+            notify("已开始下载 small 模型（约 460MB）", true); return;
+        }
+        if (k.startsWith("__vc:r:llmmode:")) {
+            String m = k.substring("__vc:r:llmmode:".length());
+            if (m.equals("off") || m.equals("correct") || m.equals("assistant")) {
+                haptic(10); asstLlmMode = m; invalidate();
+            }
+            return;
+        }
+        if ("__vc:r:llmurl".equals(k) || "__vc:r:llmmodel".equals(k) || "__vc:r:llmkey".equals(k)) {
+            haptic(10);
+            String f = k.endsWith("llmurl") ? "asst_url" : (k.endsWith("llmmodel") ? "asst_model" : "asst_key");
+            inputField = f;
+            inputText = f.equals("asst_url") ? asstLlmUrlDraft : (f.equals("asst_model") ? asstLlmModelDraft : asstLlmKeyDraft);
+            inputCursor = inputText.length();
+            if (listener != null) listener.onInputRequested(f, inputText, inputCursor);
+            rebuildHits(); invalidate(); return;
+        }
+        if ("__vc:r:llmsave".equals(k)) {
+            haptic(12);
+            if ("asst_url".equals(inputField) || "asst_model".equals(inputField) || "asst_key".equals(inputField)) commitInput();
+            if (!asstInstalled) { notify("请先安装语音助手扩展包", false); return; }
+            if (listener != null) listener.onAsstConfig(asstModel, asstLlmMode, asstLlmUrlDraft, asstLlmModelDraft, asstLlmKeyDraft, false);
+            asstLlmKeyDraft = ""; asstKeyHasNew = false;
+            notify("正在保存语音助手配置…", true); invalidate(); return;
+        }
+        if ("__vc:r:llmclear".equals(k)) {
+            haptic(12);
+            asstLlmKeyDraft = ""; asstKeyHasNew = false;
+            if (listener != null) listener.onAsstConfig(asstModel, asstLlmMode, asstLlmUrlDraft, asstLlmModelDraft, "", true);
+            notify("正在清除电脑端保存的 API Key…", true); invalidate(); return;
+        }
+        if ("__vc:r:llmtest".equals(k)) {
+            haptic(10);
+            if (listener != null) listener.onAsstTest("llm");
+            notify("正在测试大模型连接…", true); return;
+        }
+        if ("__vc:r:hottoggle".equals(k)) {
+            haptic(12); vcHotOn = !vcHotOn;
+            if (listener != null) listener.onHotSettingChanged(vcHotOn, vcHotCustom);
+            rebuildHits(); invalidate(); return;
+        }
+        if ("__vc:r:hottxt".equals(k)) {
+            haptic(10); inputField = "vc_hot_text";
+            inputText = vcHotCustom == null ? "" : vcHotCustom; inputCursor = inputText.length();
+            if (listener != null) listener.onInputRequested("vc_hot_text", inputText, inputCursor);
+            rebuildHits(); invalidate(); return;
+        }
+        if ("__vc:r:hotsave".equals(k)) {
+            haptic(12);
+            if ("vc_hot_text".equals(inputField)) commitInput();
+            else { if (listener != null) listener.onHotSettingChanged(vcHotOn, vcHotCustom); notify("热词已保存", true); invalidate(); }
+            return;
+        }
+        if ("__vc:r:hotreset".equals(k)) {
+            haptic(12);
+            vcHotCustom = ""; if ("vc_hot_text".equals(inputField)) inputField = null;
+            if (listener != null) listener.onHotSettingChanged(vcHotOn, vcHotCustom);
+            notify("已恢复默认热词", true); rebuildHits(); invalidate(); return;
+        }
+        if (k.startsWith("__vc:r:vpmode:")) {
+            int v = rsParseInt(k.substring("__vc:r:vpmode:".length()), -1);
+            if (v < 0 || v > 2) return;
+            haptic(12); vpMode = v;
+            if (listener != null) listener.onVpSettingChanged(vpMode, vpLoc, vpThr);
+            if (vpMode > 0 && vpLoc == 1 && listener != null) listener.onVpRefresh();
+            rebuildHits(); invalidate();
+            notify("声纹校验：" + new String[]{"关闭", "仅唤醒", "全部"}[vpMode], true); return;
+        }
+        if (k.startsWith("__vc:r:vploc:")) {
+            int v = rsParseInt(k.substring("__vc:r:vploc:".length()), -1);
+            if (v < 0 || v > 1) return;
+            haptic(12); vpLoc = v;
+            if (listener != null) { listener.onVpSettingChanged(vpMode, vpLoc, vpThr); listener.onVpRefresh(); }
+            rebuildHits(); invalidate();
+            notify("声纹位置：" + (v == 0 ? "手机本地" : "电脑远端"), true); return;
+        }
+        if (k.startsWith("__vc:r:vpthr:")) {
+            int v = rsParseInt(k.substring("__vc:r:vpthr:".length()), -1);
+            if (v < 0 || v > 2) return;
+            haptic(12); vpThr = v;
+            if (listener != null) listener.onVpSettingChanged(vpMode, vpLoc, vpThr);
+            rebuildHits(); invalidate();
+            notify("声纹阈值：" + new String[]{"宽松", "标准", "严格"}[vpThr], true); return;
+        }
+        if ("__vc:r:vpenroll".equals(k)) {
+            haptic(12);
+            if (vpLoc == 1 && !asstInstalled) { notify("电脑远端声纹需要先安装语音助手扩展包", false); return; }
+            vpEnrollPass = 1; vpEnrollBusy = 0; vpNote = "按住下方「按住朗读」读完提示文字";
+            if (listener != null) listener.onVpEnrollReset();
+            rebuildHits(); invalidate(); return;
+        }
+        if ("__vc:r:vpdel".equals(k)) {
+            haptic(12);
+            vpEnrollPass = 0; vpEnrollBusy = 0; vpNote = "已删除声纹";
+            vpLocalEnrolled = false; vpRemoteEnrolled = false; vpRemoteDim = 0; vpRemoteAt = 0;
+            if (listener != null) listener.onVpDelete();
+            notify("已删除声纹", true); rebuildHits(); invalidate(); return;
+        }
+    }
+
+    private void drawRsChip(Canvas c, float[] q, String label, boolean on, boolean pressed) {
+        bevel(c, q[0], q[1], q[2], q[3], 12f, on ? C.al(C.MINT, 58) : (pressed ? C.al(C.PANEL2, 255) : C.al(C.PANEL, 228)),
+                on ? C.lighten(C.MINT, 0.22f) : C.al(C.LINE2, 205), on ? 2f : 1.3f);
+        textCShrink(c, label, (q[0] + q[2]) / 2f, (q[1] + q[3]) / 2f + 5f, 14f, 9.5f,
+                on ? C.CREAM : C.al(C.CREAM, 228), Paint.Align.CENTER, on, (q[2] - q[0]) - 10f);
+    }
+
+    private void drawInputField(Canvas c, float[] q, String label, String value, String placeholder, String field) {
+        boolean ed = field.equals(inputField);
+        bevel(c, q[0], q[1], q[2], q[3], 12f, C.al(C.PANEL, 235), ed ? C.lighten(C.MINT, 0.25f) : C.al(C.LINE2, 205), ed ? 2.2f : 1.4f);
+        String tv = ed ? inputText : value;
+        boolean ph = tv == null || tv.isEmpty();
+        String shown = ph ? placeholder : tv;
+        textCShrink(c, shown, q[0] + 12f, (q[1] + q[3]) / 2f + 5f, 12.5f, 9.5f, ph ? C.al(C.DIM, 210) : C.al(C.CREAM, 242), Paint.Align.LEFT, false, (q[2] - q[0]) - 24f);
+        if (ed) {
+            String t2 = tv == null ? "" : tv;
+            int cur = Math.max(0, Math.min(inputCursor, t2.length()));
+            float cxp = q[0] + 12f + measureRaw(t2.substring(0, cur), 12.5f, false, false) + 2f;
+            line(c, cxp, q[1] + 8f, cxp, q[3] - 8f, C.al(C.MINT, 235), 2f);
+        }
+    }
+
+    private void drawWakeControls(Canvas c) {
+        float vx = setContentR[0] + 12f, vxr = setContentR[2] - 12f;
+        textC(c, "语音唤醒", vx, vcWakeR[1] - 6f, 16f, C.al(C.MINT, 232), Paint.Align.LEFT, true);
+        textM(c, "WAKE WORD · 仅主驾驶舱页前台监听 · 默认关闭", vx + 80f, vcWakeR[1] - 7f, 11f, C.al(C.DIM, 222), Paint.Align.LEFT, false);
+        drawVcToggle(c, vcWakeR, "语音唤醒", "主驾驶舱页 · 本地离线", vcWake, "__vc:wake", false);
+        for (int i = 0; i < 4; i++) {
+            boolean on = hasWakePreset(vcWakePresets, WakeWords.PRESETS[i]);
+            boolean pr = ("__vc:wpreset:" + i).equals(pressedKey);
+            drawWakeChip(c, vcWakePresetR[i], WakeWords.PRESETS[i], on, pr, false);
+        }
+        textC(c, "灵敏度", vcWakeSensR[0][0] - 44f, vcWakeR[1] + 29f, 13f, C.al(C.DIM, 230), Paint.Align.LEFT, true);
+        for (int i = 0; i < 3; i++) drawWakeChip(c, vcWakeSensR[i], i == 0 ? "低" : (i == 1 ? "中" : "高"), vcWakeSens == i, ("__vc:wsens:" + i).equals(pressedKey), true);
+        textC(c, "自定义唤醒词", vx, vcWakeTextR[1] + 28f, 15f, C.al(C.MINT, 232), Paint.Align.LEFT, true);
+        boolean wEditing = "vc_wake_text".equals(inputField);
+        float[] wf = vcWakeTextR;
+        bevel(c, wf[0], wf[1], wf[2], wf[3], 12f, C.al(C.PANEL, 235),
+                wEditing ? C.lighten(C.MINT, 0.25f) : C.al(C.LINE2, 205), wEditing ? 2.2f : 1.4f);
+        String wtv = wEditing ? inputText : vcWakeCustom;
+        if (wtv == null || wtv.isEmpty()) {
+            textC(c, "2–4 个汉字，可留空", wf[0] + 14f, wf[1] + 28f, 14.5f, C.al(C.DIM, 206), Paint.Align.LEFT, false);
+        } else {
+            textCShrink(c, wtv, wf[0] + 14f, wf[1] + 28f, 16f, 11f, C.al(C.CREAM, 242), Paint.Align.LEFT, false, (wf[2] - wf[0]) - 28f);
+        }
+        if (wEditing) {
+            int cur = Math.max(0, Math.min(inputCursor, wtv.length()));
+            float cxp = wf[0] + 14f + measureRaw(wtv.substring(0, cur), 16f, false, false) + 2f;
+            line(c, cxp, wf[1] + 12f, cxp, wf[3] - 10f, C.al(C.MINT, 235), 2f);
+        }
+        boolean wsp = "__vc:wsave".equals(pressedKey);
+        bevel(c, vcWakeSaveR[0], vcWakeSaveR[1], vcWakeSaveR[2], vcWakeSaveR[3], 12f,
+                wsp ? C.al(C.MINT, 235) : C.al(C.mix(C.MINT, C.PANEL, 0.5f), 235), C.lighten(C.MINT, 0.25f), 1.8f);
+        textC(c, "保存", (vcWakeSaveR[0] + vcWakeSaveR[2]) / 2f, vcWakeSaveR[1] + 28f, 16f, C.CREAM, Paint.Align.CENTER, true);
+        String wakeHint = vcWake
+                ? ("已开启 · 唤醒后静音 1.3 秒收尾；当前唤醒词：" + wakeWordSummary())
+                : "打开后仅主驾驶舱页前台监听，进设置 / 切后台自动暂停";
+        textMShrink(c, wakeHint, vcWakeSaveR[2] + 14f, vcWakeTextR[1] + 28f, 12f, 9.5f, C.al(C.DIM, 224), Paint.Align.LEFT, false, vxr - vcWakeSaveR[2] - 16f);
+    }
+
+    private void drawRecogTab(Canvas c, long t) {
+        float vx = setContentR[0] + 12f, vxr = setContentR[2] - 12f, cy = setContentR[1], vw = vxr - vx;
+        c.save();
+        c.clipRect(setContentR[0], setContentR[1], setContentR[2], setContentR[3]);
+        c.translate(0f, -settingsScroll);
+        long nw = now();
+        textC(c, "识别设置", vx, cy + 34f, 27f, C.CREAM, Paint.Align.LEFT, true);
+        textM(c, "RECOGNITION · 本地离线 / 语音助手扩展包 / 声纹", vx + 120f, cy + 32f, 12.5f, C.al(C.DIM, 228), Paint.Align.LEFT, false);
+
+        // 1 识别方式
+        float sec = cy + 54f;
+        textC(c, "识别方式", vx, sec + 14f, 16f, C.al(C.MINT, 232), Paint.Align.LEFT, true);
+        drawRsChip(c, rsLocalR, "手机离线", !vcBridgeMode, "__vc:r:source:local".equals(pressedKey));
+        drawRsChip(c, rsBridgeR, "语音助手扩展包（电脑）", vcBridgeMode, "__vc:r:source:bridge".equals(pressedKey));
+        drawRsChip(c, rsCheckR, "检测", false, "__vc:r:check".equals(pressedKey));
+        drawRsChip(c, rsInstallR, asstInstalled ? "卸载扩展包" : "安装扩展包", asstInstalled, "__vc:r:install".equals(pressedKey));
+        String stat; int stCol = C.al(C.DIM, 232);
+        if (!asstError.isEmpty()) { stat = "扩展包：未连接或出错 · " + asstError; stCol = C.al(C.RED, 238); }
+        else if (!asstInstalled) stat = "扩展包未安装 · 手机离线直接可用；安装后启用电脑识别 / 大模型 / 远端声纹";
+        else { stat = "已安装 · 模型 " + asstModel + " · 电脑识别" + (asstAsrReady ? "已就绪" : "预热中") + " · 大模型" + llmModeLabel(); stCol = C.al(C.MINT, 235); }
+        textCShrink(c, stat, vx, sec + 88f, 13f, 10f, stCol, Paint.Align.LEFT, false, vw);
+        if (asstDownload != null && !asstDownload.isEmpty()) textCShrink(c, asstDownload, vx, sec + 108f, 12.5f, 9.5f, C.al(C.AMBER, 236), Paint.Align.LEFT, false, vw);
+        else if (nw < asstNoteUntil && !asstNote.isEmpty()) textCShrink(c, asstNote, vx, sec + 108f, 12.5f, 9.5f, C.al(C.SKY, 236), Paint.Align.LEFT, false, vw);
+
+        // 2 本地离线识别
+        sec = cy + 54f + 128f;
+        textC(c, "本地离线识别", vx, sec + 14f, 16f, C.al(C.MINT, 232), Paint.Align.LEFT, true);
+        textC(c, "识别模型", vx, vcModel14R[1] + 27f, 14f, C.al(C.DIM, 230), Paint.Align.LEFT, true);
+        drawVcModelTile(c, vcModel14R, "14M 标准", "更快 · 推荐", "zh14m", "__vc:model:zh14m");
+        drawVcModelTile(c, vcModelCtcR, "small-CTC", "稍慢 · 略准", "smallctc", "__vc:model:smallctc");
+        drawVcToggle(c, vcPinyinR, "拼音优先", "PINYIN FIRST", vcPinyin, "__vc:pinyin", false);
+
+        // 3 热词与提示词
+        sec = cy + 54f + 128f + 88f;
+        textC(c, "热词与提示词（不训练）", vx, sec + 14f, 16f, C.al(C.MINT, 232), Paint.Align.LEFT, true);
+        textM(c, "电脑 Whisper 提示词 / 大模型纠错词表；本地识别仍用内置词表 + 拼音后处理", vx + 180f, sec + 13f, 11f, C.al(C.DIM, 222), Paint.Align.LEFT, false);
+        drawRsChip(c, rsHotToggleR, vcHotOn ? "热词提示词 开" : "热词提示词 关", vcHotOn, "__vc:r:hottoggle".equals(pressedKey));
+        int hc = countHotWords(vcHotCustom);
+        textCShrink(c, "内置 80 条指令 / 213 别名" + (hc > 0 ? " · 自定义 " + hc + " 个" : " · 可加自定义热词"), rsHotToggleR[2] + 14f, sec + 48f, 12.5f, 10f, C.al(C.DIM, 228), Paint.Align.LEFT, false, vxr - rsHotToggleR[2] - 16f);
+        textC(c, "自定义热词", vx, rsHotTextR[1] + 28f, 14f, C.al(C.MINT, 232), Paint.Align.LEFT, true);
+        boolean hEditing = "vc_hot_text".equals(inputField);
+        float[] hf = rsHotTextR;
+        bevel(c, hf[0], hf[1], hf[2], hf[3], 12f, C.al(C.PANEL, 235), hEditing ? C.lighten(C.MINT, 0.25f) : C.al(C.LINE2, 205), hEditing ? 2.2f : 1.4f);
+        String htv = hEditing ? inputText : vcHotCustom;
+        if (htv == null || htv.isEmpty()) textC(c, "逗号/空格分隔，可留空", hf[0] + 14f, hf[1] + 28f, 13.5f, C.al(C.DIM, 206), Paint.Align.LEFT, false);
+        else textCShrink(c, htv, hf[0] + 14f, hf[1] + 28f, 15f, 10.5f, C.al(C.CREAM, 242), Paint.Align.LEFT, false, (hf[2] - hf[0]) - 28f);
+        if (hEditing) {
+            int cur = Math.max(0, Math.min(inputCursor, htv.length()));
+            float cxp = hf[0] + 14f + measureRaw(htv.substring(0, cur), 15f, false, false) + 2f;
+            line(c, cxp, hf[1] + 11f, cxp, hf[3] - 10f, C.al(C.MINT, 235), 2f);
+        }
+        drawRsChip(c, rsHotSaveR, "保存", false, "__vc:r:hotsave".equals(pressedKey));
+        drawRsChip(c, rsHotResetR, "恢复默认", false, "__vc:r:hotreset".equals(pressedKey));
+
+        // 4 语音助手扩展包 · 调整
+        sec = cy + 54f + 128f + 88f + 138f;
+        textC(c, "语音助手扩展包 · 调整", vx, sec + 14f, 16f, C.al(C.MINT, 232), Paint.Align.LEFT, true);
+        textC(c, "电脑模型", vx, rsPcModelR[0][1] + 27f, 14f, C.al(C.MINT, 232), Paint.Align.LEFT, true);
+        int mc = Math.min(4, asstModels == null ? 0 : asstModels.length);
+        for (int i = 0; i < mc; i++) {
+            String mn = asstModels[i];
+            drawRsChip(c, rsPcModelR[i], mn, mn.equals(asstModel), ("__vc:r:pcmodel:" + mn).equals(pressedKey));
+        }
+        boolean smallPresent = false;
+        for (String mn : asstModels) if ("small".equals(mn)) smallPresent = true;
+        drawRsChip(c, rsDlSmallR, smallPresent ? "small 已装" : "下载 small", false, "__vc:r:dl:small".equals(pressedKey));
+        textC(c, "大模型", vx, rsLlmModeR[0][1] + 27f, 14f, C.al(C.MINT, 232), Paint.Align.LEFT, true);
+        String[] lm = {"off", "correct", "assistant"};
+        String[] lmLbl = {"关闭", "指令纠错", "自由指令"};
+        for (int i = 0; i < 3; i++) drawRsChip(c, rsLlmModeR[i], lmLbl[i], lm[i].equals(asstLlmMode), ("__vc:r:llmmode:" + lm[i]).equals(pressedKey));
+        drawInputField(c, rsLlmUrlR, "Base URL", asstLlmUrlDraft, "Base URL，如 https://api.deepseek.com/v1", "asst_url");
+        drawInputField(c, rsLlmModelR, "模型名", asstLlmModelDraft, "模型名，如 deepseek-chat", "asst_model");
+        String keyShown = asstKeyHasNew ? "新 Key 待保存" : (asstLlmConfigured ? "API Key 已配置" : "API Key（本地模型可留空）");
+        drawInputField(c, rsLlmKeyR, "API Key", asstKeyHasNew ? asstLlmKeyDraft : "", keyShown, "asst_key");
+        drawRsChip(c, rsLlmSaveR, "保存配置", false, "__vc:r:llmsave".equals(pressedKey));
+        drawRsChip(c, rsLlmTestR, "测试大模型", false, "__vc:r:llmtest".equals(pressedKey));
+        drawRsChip(c, rsLlmClearR, "清除 Key", false, "__vc:r:llmclear".equals(pressedKey));
+        String llmHint = "off".equals(asstLlmMode) ? "大模型未启用 · 支持 DeepSeek / OpenAI 兼容 / 本地 Ollama"
+                : (asstLlmConfigured ? ("当前大模型：" + llmModeLabel() + " · " + (asstLlmModelDraft.isEmpty() ? "未填模型名" : asstLlmModelDraft) + "（只发识别文本，不传音频）")
+                                     : "已选模式，还没填 Base URL / 模型名");
+        textCShrink(c, llmHint, rsLlmClearR[2] + 14f, rsLlmSaveR[1] + 26f, 12.5f, 10f, C.al(C.DIM, 228), Paint.Align.LEFT, false, vxr - rsLlmClearR[2] - 16f);
+
+        // 5 语音唤醒
+        drawWakeControls(c);
+
+        // 6 声纹
+        sec = cy + 54f + 128f + 88f + 138f + 232f + 142f;
+        textC(c, "声纹", vx, sec + 14f, 16f, C.al(C.MINT, 232), Paint.Align.LEFT, true);
+        textM(c, "确认机主本人 · 校准麦克风（不改变识别词库）· 20 字两遍", vx + 46f, sec + 13f, 11f, C.al(C.DIM, 222), Paint.Align.LEFT, false);
+        textC(c, "校验", vx, rsVpModeR[0][1] + 27f, 13f, C.al(C.MINT, 232), Paint.Align.LEFT, true);
+        String[] vpm = {"关闭", "仅唤醒", "全部"};
+        for (int i = 0; i < 3; i++) drawRsChip(c, rsVpModeR[i], vpm[i], vpMode == i, ("__vc:r:vpmode:" + i).equals(pressedKey));
+        textC(c, "位置", vx + 372f, rsVpModeR[0][1] + 27f, 13f, C.al(C.MINT, 232), Paint.Align.LEFT, true);
+        String[] vpl = {"手机本地", "电脑远端"};
+        for (int i = 0; i < 2; i++) drawRsChip(c, rsVpLocR[i], vpl[i], vpLoc == i, ("__vc:r:vploc:" + i).equals(pressedKey));
+        textC(c, "阈值", vx + 662f, rsVpModeR[0][1] + 27f, 13f, C.al(C.MINT, 232), Paint.Align.LEFT, true);
+        String[] vpt = {"宽松", "标准", "严格"};
+        for (int i = 0; i < 3; i++) drawRsChip(c, rsVpThrR[i], vpt[i], vpThr == i, ("__vc:r:vpthr:" + i).equals(pressedKey));
+        String vpStatus;
+        if (vpLoc == 0) vpStatus = vpLocalEnrolled ? "本地声纹：已录入（手机本地，不联网）" : "本地声纹：未录入";
+        else vpStatus = asstInstalled ? (vpRemoteEnrolled ? "电脑远端声纹：已录入（" + vpRemoteDim + " 维）" : (vpRemoteReady ? "电脑远端声纹：未录入" : "电脑远端声纹：组件不可用")) : "电脑远端声纹：需先安装语音助手扩展包";
+        textCShrink(c, vpStatus, vx, rsVpEnrollR[1] + 26f, 13.5f, 10f, C.al(C.DIM, 236), Paint.Align.LEFT, false, rsVpEnrollR[0] - vx - 16f);
+        drawRsChip(c, rsVpEnrollR, (vpLocalEnrolled || vpRemoteEnrolled) ? "重新录入" : "开始录入", false, "__vc:r:vpenroll".equals(pressedKey));
+        drawRsChip(c, rsVpDelR, "删除声纹", false, "__vc:r:vpdel".equals(pressedKey));
+        float hy = rsVpHoldR[1];
+        float tx = rsVpHoldR[2] + 16f, tw2 = vxr - tx;
+        if (vpEnrollPass > 0) {
+            String prompt = "第 " + (vpEnrollPass >= 2 ? 2 : 1) + "/2 遍：按住左侧按钮读完：" + VP_READ_TEXT;
+            textCShrink(c, prompt, tx, hy + 20f, 14f, 10.5f, C.al(C.CREAM, 238), Paint.Align.LEFT, false, tw2);
+            String note = vpEnrollBusy == 2 ? "正在提取声纹…" : (vpNote == null ? "" : vpNote);
+            textCShrink(c, note, tx, hy + 42f, 12.5f, 9.5f, C.al(C.AMBER, 236), Paint.Align.LEFT, false, tw2);
+        } else {
+            String hint = (vpNote != null && !vpNote.isEmpty()) ? vpNote : "点「开始录入」后按住「按住朗读」读完 20 字，录两遍（相似度需 ≥0.60）";
+            textCShrink(c, hint, tx, hy + 30f, 13f, 10f, C.al(C.DIM, 228), Paint.Align.LEFT, false, tw2);
+        }
+        boolean hp = vpHeld || "__vc:r:vp:hold".equals(pressedKey);
+        boolean holdOn = vpEnrollPass > 0 && vpEnrollBusy != 2;
+        bevel(c, rsVpHoldR[0], rsVpHoldR[1], rsVpHoldR[2], rsVpHoldR[3], 14f,
+                hp ? C.al(C.AMBER, 70) : (holdOn ? C.al(C.PANEL, 235) : C.al(C.PANEL, 160)),
+                holdOn ? C.al(hp ? C.AMBER : C.MINT, 215) : C.al(C.LINE2, 150), 1.8f);
+        String hLabel = !holdOn ? "按住朗读" : (vpEnrollBusy == 1 ? "松开发送" : (vpEnrollBusy == 2 ? "处理中…" : ("按住朗读（第 " + (vpEnrollPass >= 2 ? 2 : 1) + " 遍）")));
+        textCShrink(c, hLabel, (rsVpHoldR[0] + rsVpHoldR[2]) / 2f, rsVpHoldR[1] + 26f, 17f, 11f, holdOn ? C.CREAM : C.al(C.DIM, 220), Paint.Align.CENTER, true, (rsVpHoldR[2] - rsVpHoldR[0]) - 20f);
+        textM(c, "HOLD TO ENROLL", (rsVpHoldR[0] + rsVpHoldR[2]) / 2f, rsVpHoldR[3] - 8f, 9f, C.al(C.DIM, 205), Paint.Align.CENTER, false);
+        c.restore();
+    }
+
+    private void fireVoiceTab(String k) {
+        if (k != null && k.startsWith("__vc:wpreset:")) {
+            int idx;
+            try { idx = Integer.parseInt(k.substring("__vc:wpreset:".length())); } catch (Exception e) { return; }
+            if (idx < 0 || idx >= WakeWords.PRESETS.length) return;
+            String w = WakeWords.PRESETS[idx];
+            StringBuilder nb = new StringBuilder();
+            for (String p : WakeWords.PRESETS) {
+                boolean on = p.equals(w) ? !hasWakePreset(vcWakePresets, p) : hasWakePreset(vcWakePresets, p);
+                if (on) { if (nb.length() > 0) nb.append('|'); nb.append(p); }
+            }
+            if (nb.length() == 0 && vcWakeCustom.isEmpty()) { notify("至少保留一个唤醒词（可先填自定义词）", false); return; }
+            haptic(12);
+            vcWakePresets = nb.toString();
+            persistWakePrefs(); rebuildHits(); invalidate();
+            return;
+        }
+        if (k != null && k.startsWith("__vc:wsens:")) {
+            int idx;
+            try { idx = Integer.parseInt(k.substring("__vc:wsens:".length())); } catch (Exception e) { return; }
+            if (idx < 0 || idx > 2) return;
+            haptic(12);
+            vcWakeSens = idx;
+            persistWakePrefs(); rebuildHits(); invalidate();
+            notify("唤醒灵敏度：" + (idx == 0 ? "低" : (idx == 1 ? "中" : "高")), true);
+            return;
+        }
+        if ("__vc:wake".equals(k)) {
+            haptic(14);
+            vcWake = !vcWake;
+            if (vcWake) {
+                if (vcWakePresets.isEmpty() && vcWakeCustom.isEmpty()) vcWakePresets = "星盒";
+                wakeFlash = ""; wakeFlashUntil = 0L;
+                if (wakeStateVal == 0) wakeStateVal = 1;
+            } else {
+                wakeStateVal = 0; wakePartial = ""; wakeFlash = ""; wakeFlashUntil = 0L;
+            }
+            persistWakePrefs(); rebuildHits(); invalidate();
+            notify(vcWake ? ("语音唤醒已开启：回到主驾驶舱说「" + wakeWordSummary() + "」") : "语音唤醒已关闭", true);
+            return;
+        }
+        if ("__vc:wtext".equals(k)) {
+            haptic(10);
+            inputField = "vc_wake_text";
+            inputText = vcWakeCustom == null ? "" : vcWakeCustom;
+            inputCursor = inputText.length();
+            if (listener != null) listener.onInputRequested("vc_wake_text", inputText, inputCursor);
+            rebuildHits(); invalidate();
+            return;
+        }
+        if ("__vc:wsave".equals(k)) {
+            haptic(12);
+            if ("vc_wake_text".equals(inputField)) commitInput(); else commitWakeCustom(vcWakeCustom);
+            return;
+        }
+        if (k != null && k.startsWith("__vc:model:")) {
+            String want = k.endsWith("smallctc") ? "smallctc" : "zh14m";
+            if (!want.equals(vcModel)) {
+                haptic(12);
+                vcModel = want;
+                vcStateVal = 0; vcPartial = "";
+                String label = "smallctc".equals(vcModel) ? "small-CTC" : "14M 标准";
+                if (listener != null) listener.onVoiceCmdModelChanged(vcModel);
+                setVoiceResult(true, "已切换识别模型：" + label + " · 正在准备…");
+                addVoiceLog("切换模型 → " + label);
+                rebuildHits(); invalidate();
+            }
+            return;
+        }
+        if ("__vc:enable".equals(k)) {
+            haptic(12);
+            vcEnabled = !vcEnabled;
+            if (!vcEnabled) cancelVoiceSession();
+            persistVoicePrefs(); rebuildHits(); invalidate();
+            return;
+        }
+        if ("__vc:confirm_toggle".equals(k)) {
+            haptic(12);
+            vcConfirm = !vcConfirm;
+            persistVoicePrefs(); rebuildHits(); invalidate();
+            return;
+        }
+        if ("__vc:pinyin".equals(k)) {
+            haptic(12);
+            vcPinyin = !vcPinyin;
+            persistVoicePrefs(); rebuildHits(); invalidate();
+            notify(vcPinyin ? "拼音优先已开启：先按拼音锁定同音字指令" : "拼音优先已关闭", true);
+            return;
+        }
+        if ("__vc:debug".equals(k)) {
+            haptic(12);
+            vcDebug = !vcDebug;
+            if (!vcDebug) vcLog.clear();
+            persistVoicePrefs(); layoutSettingsContent(); rebuildHits(); invalidate();
+            notify(vcDebug ? "调试模式已开启：只识别与匹配，不发送动作" : "调试模式已关闭", true);
+            return;
+        }
+        if ("__vc:reload".equals(k)) {
+            haptic(12);
+            vcError = ""; vcPartial = ""; vcStateVal = 0;
+            if (listener != null) listener.onVoiceCmdReload();
+            notify("正在重置离线识别引擎…", true);
+            invalidate();
+            return;
+        }
+        if ("__vc:text".equals(k)) {
+            haptic(10);
+            inputField = "vc_text";
+            inputText = vcInput;
+            inputCursor = inputText.length();
+            if (listener != null) listener.onInputRequested("vc_text", inputText, inputCursor);
+            rebuildHits(); invalidate();
+            return;
+        }
+        if ("__vc:send".equals(k)) {
+            haptic(12);
+            if ("vc_text".equals(inputField)) commitInput(); else runVoiceTextSim();
+            return;
+        }
+        if ("__vc:confirm_yes".equals(k)) { haptic(16); doConfirmPending(true); return; }
+        if ("__vc:confirm_no".equals(k)) { haptic(12); doConfirmPending(false); return; }
+    }
+    private void runVoiceTextSim() {
+        String t = vcInput == null ? "" : vcInput.trim();
+        if (t.isEmpty()) { notify("请先在输入框里输入一句话", false); return; }
+        if (vcConfirmPending != null) {
+            if (VoiceCommandMatcher.isConfirmWord(t)) { doConfirmPending(true); return; }
+            if (VoiceCommandMatcher.isCancelWord(t)) { doConfirmPending(false); return; }
+            vcConfirmPending = null;
+            rebuildHits();
+        }
+        vcRaw = t; vcLastMs = 0;
+        handleVoiceText(t, "文字模拟", 0);
+    }
+    private void handleVoiceText(String raw, String source, long ms) {
+        VoiceCommandMatcher.Match m = VoiceCommandMatcher.match(raw, vcPinyin);
+        vcRaw = raw; vcNorm = m.norm; vcLastMs = ms;
+        vcMatchedAction = m.action == null ? "" : m.action;
+        vcMatchedLabel = m.label;
+        vcMethod = m.method;
+        if (m.ambiguous) {
+            setVoiceResult(false, "有歧义：" + m.note + "，请说得更具体");
+            addVoiceLog(source + "「" + raw + "」→ 歧义 " + m.note);
+            return;
+        }
+        if (m.action == null) {
+            setVoiceResult(false, "未识别指令：「" + raw + "」");
+            addVoiceLog(source + "「" + raw + "」→ 未匹配");
+            return;
+        }
+        if (vcConfirm && m.confirm) {
+            vcConfirmPending = m.action;
+            vcConfirmLabel = m.label;
+            vcConfirmUntil = now() + 6000L;
+            setVoiceResult(true, "识别为「" + m.label + "」· 需要二次确认：点「确认执行」或再说“确认”");
+            addVoiceLog(source + "「" + raw + "」→ " + m.label + "（" + m.action + "）需确认");
+            rebuildHits(); invalidate();
+            return;
+        }
+        executeVoiceAction(m.action, m.label, source, raw);
+    }
+    private void doConfirmPending(boolean yes) {
+        if (vcConfirmPending == null) return;
+        String act = vcConfirmPending, lbl = vcConfirmLabel;
+        vcConfirmPending = null;
+        rebuildHits();
+        if (yes) executeVoiceAction(act, lbl, "确认", lbl);
+        else { setVoiceResult(false, "已取消执行：" + lbl); addVoiceLog("取消 " + lbl); invalidate(); }
+    }
+    private void executeVoiceAction(String action, String label, String source, String raw) {
+        if (vcDebug) {
+            setVoiceResult(true, "调试模式 · 将执行「" + label + "」(" + action + ") · 未发送");
+            addVoiceLog(source + "「" + raw + "」→ " + label + " → 模拟执行（调试，不发送）");
+            return;
+        }
+        if (preview) {
+            setVoiceResult(true, "预览模式：未发送到游戏 · " + label);
+            addVoiceLog(source + "「" + raw + "」→ " + label + " → 预览模式未发送");
+            return;
+        }
+        Snapshot s = snap;
+        if (s == null || !"live".equals(s.bridgeStatus)) {
+            setVoiceResult(false, "未连接桥接，未发送：" + label);
+            addVoiceLog(source + "「" + raw + "」→ " + label + " → 未连接桥接");
+            return;
+        }
+        long t = now();
+        if (t - vcLastExec < 1200L) {
+            setVoiceResult(false, "操作太快 · 请稍等再试");
+            return;
+        }
+        if (!K_START.equals(action) && !availFor(action)) {
+            setVoiceResult(false, "「" + label + "」当前不可用");
+            addVoiceLog(source + "「" + raw + "」→ " + label + " → 当前不可用");
+            return;
+        }
+        vcLastExec = t;
+        if (K_START.equals(action)) {
+            fire(K_START);
+        } else {
+            Btn b = findBtn(action);
+            if (b != null) {
+                fire(action);
+            } else {
+                boolean gs = groundSimAction(action);
+                String actOut = resolveGroundAction(action);
+                if (gs) { updateStates(s); fillPanels(s); rebuildHits(); invalidate(); }
+                sendAction(actOut);
+            }
+        }
+        setVoiceResult(true, "已执行：「" + label + "」(" + action + ")");
+        addVoiceLog(source + "「" + raw + "」→ " + label + " → 已执行");
+    }
+
+    // 语音指令页：按住说话 + 调试模式 + 指令表
+    private void drawVoiceTab(Canvas c, long t) {
+        float cx = setContentR[0], cy = setContentR[1], vx = cx + 12f, vxr = setContentR[2] - 12f, vw = vxr - vx;
+        c.save();
+        c.clipRect(setContentR[0], setContentR[1], setContentR[2], setContentR[3]);
+        c.translate(0f, -settingsScroll);
+        long nw = now();
+        // header
+        textC(c, "语音指令", vx, cy + 34f, 27f, C.CREAM, Paint.Align.LEFT, true);
+        textM(c, "VOICE COMMAND · 按住说话调试 · 识别配置在「识别设置」", vx + 120f, cy + 32f, 12.5f, C.al(C.DIM, 228), Paint.Align.LEFT, false);
+        boolean rl = "__vc:reload".equals(pressedKey);
+        bevel(c, vcReloadR[0], vcReloadR[1], vcReloadR[2], vcReloadR[3], 12f,
+                rl ? C.al(C.PANEL2, 255) : C.al(C.PANEL, 228), C.al(C.LINE2, 205), rl ? 2.0f : 1.3f);
+        textC(c, "重载识别引擎", (vcReloadR[0] + vcReloadR[2]) / 2f, vcReloadR[1] + 28f, 15f, C.al(C.CREAM, 232), Paint.Align.CENTER, true);
+        // debug banner
+        if (vcDebug) {
+            float by0 = cy + 50f;
+            bevel(c, vx, by0, vxr, by0 + 38f, 10f, C.al(C.RED, 40), C.al(C.RED, 220), 1.8f);
+            textCShrink(c, "调试模式 · 只识别与匹配，不发送任何游戏动作（无需连接桥接或打开游戏）",
+                    vx + 18f, by0 + 26f, 15.5f, 11f, C.al(C.lighten(C.RED, 0.28f), 248), Paint.Align.LEFT, true, vw - 36f);
+        }
+        // PTT button
+        float[] p = vcPttR;
+        boolean held = vcPttHeld || vcStateVal == 2;
+        boolean loading = vcStateVal == 1, fin = vcStateVal == 3;
+        float pulse = 0.5f + 0.5f * (float) Math.sin(nw / 190.0);
+        int pttAcc = !vcEnabled ? C.DIM : (held ? C.AMBER : ((loading || fin) ? C.SKY : C.MINT));
+        if (held) bevel(c, p[0] - 4f, p[1] - 4f, p[2] + 4f, p[3] + 4f, 20f, 0, C.al(pttAcc, 40 + (int) (70 * pulse)), 6f);
+        bevel(c, p[0], p[1], p[2], p[3], 16f,
+                held ? C.al(C.AMBER, 52) : C.al(C.PANEL, 232),
+                C.al(pttAcc, held ? 245 : 205), held ? 2.8f : 1.8f);
+        float mcx = p[0] + 62f, mcy = (p[1] + p[3]) / 2f;
+        int micCol = held ? C.AMBER : C.al(pttAcc, 235);
+        rr(c, mcx - 13f, mcy - 38f, mcx + 13f, mcy + 4f, 13f, C.al(micCol, held ? 242 : 205));
+        ring(c, mcx, mcy - 16f, 24f, C.al(micCol, 220), 3.2f);
+        line(c, mcx, mcy + 12f, mcx, mcy + 30f, micCol, 3.2f);
+        line(c, mcx - 14f, mcy + 30f, mcx + 14f, mcy + 30f, micCol, 3.2f);
+        String pttTxt = !vcEnabled ? "语音指令已关闭" : (held ? "松开发送" : (loading ? "准备中…" : (fin ? "识别中…" : "按住说话")));
+        textC(c, pttTxt, p[0] + 116f, mcy + 8f, 31f, held ? C.CREAM : C.al(C.CREAM, 240), Paint.Align.LEFT, true);
+        textM(c, "中文离线识别 · 按住说话，松开自动识别", p[0] + 116f, mcy + 38f, 12.5f, C.al(C.DIM, 226), Paint.Align.LEFT, false);
+        // status box
+        float[] st = vcStatusR;
+        bevel(c, st[0], st[1], st[2], st[3], 14f, C.al(C.PANEL, 222), C.al(C.LINE2, 190), 1.4f);
+        String stateTxt; int stateCol = C.al(C.MINT, 232);
+        if (vcStateVal == 1) { stateTxt = "正在准备离线识别引擎（首次加载模型需 1–3 秒）…"; stateCol = C.al(C.SKY, 242); }
+        else if (vcStateVal == 2) { stateTxt = "正在聆听…松开结束"; stateCol = C.al(C.AMBER, 246); }
+        else if (vcStateVal == 3) { stateTxt = "识别中…"; stateCol = C.al(C.SKY, 242); }
+        else { stateTxt = vcEnabled ? (vcDebug ? "调试模式 · 待命" : "待命 · 按住左侧按钮说话") : "语音指令已关闭"; stateCol = C.al(C.DIM, 236); }
+        textCShrink(c, stateTxt, st[0] + 16f, st[1] + 28f, 15.5f, 11f, stateCol, Paint.Align.LEFT, true, (st[2] - st[0]) - 32f);
+        String live = vcStateVal == 2 ? vcPartial : (vcStateVal == 3 ? "…" : vcRaw);
+        if (live == null || live.isEmpty()) live = "（这里会显示识别到的文字）";
+        textCShrink(c, live, st[0] + 16f, st[1] + 80f, 26f, 14f, C.al(C.CREAM, 244), Paint.Align.LEFT, true, (st[2] - st[0]) - 32f);
+        if (vcLastMs > 0 && vcStateVal == 0 && vcRaw != null && !vcRaw.isEmpty()) {
+            textM(c, "RECOGNIZED IN " + vcLastMs + " ms", st[0] + 16f, st[3] - 10f, 10.5f, C.al(C.DIM, 212), Paint.Align.LEFT, false);
+        }
+        // toggles
+        drawVcToggle(c, vcEnableR, "启用语音指令", "ENABLED", vcEnabled, "__vc:enable", false);
+        drawVcToggle(c, vcConfirmR, "二次确认", "CONFIRM DANGEROUS", vcConfirm, "__vc:confirm_toggle", false);
+        drawVcToggle(c, vcDebugR, "调试模式", "DEBUG · 不发送动作", vcDebug, "__vc:debug", true);
+        // result card
+        float[] r = vcResultR;
+        int cardAcc = vcConfirmPending != null ? C.AMBER : (vcHasResult ? (vcResultOk ? C.MINT : C.RED) : C.LINE2);
+        bevel(c, r[0], r[1], r[2], r[3], 14f, C.al(C.PANEL, 224), C.al(cardAcc, 185), 1.6f);
+        textC(c, "最近一次结果", r[0] + 16f, r[1] + 28f, 15f, C.al(C.MINT, 236), Paint.Align.LEFT, true);
+        if (vcHasResult) {
+            int rc = vcResultOk ? C.al(C.LIME, 246) : C.al(C.RED, 246);
+            textCShrink(c, vcResultText, r[0] + 16f, r[1] + 62f, 21f, 12f, rc, Paint.Align.LEFT, true, (r[2] - r[0]) - 32f);
+            String line1 = "归一化：" + (vcNorm == null || vcNorm.isEmpty() ? "—" : vcNorm) + "    耗时：" + (vcLastMs > 0 ? vcLastMs + " ms" : "—");
+            String line2 = (vcMatchedAction == null || vcMatchedAction.isEmpty()) ? "匹配：—"
+                    : ("匹配：" + vcMatchedLabel + "  →  " + vcMatchedAction + (vcMethod.isEmpty() ? "" : "  [" + vcMethod + "]"));
+            float lineMaxW = (r[2] - r[0]) - (vcConfirmPending != null ? 440f : 32f);
+            textCShrink(c, line1, r[0] + 16f, r[1] + 96f, 15f, 11f, C.al(C.CREAM, 228), Paint.Align.LEFT, false, lineMaxW);
+            textCShrink(c, line2, r[0] + 16f, r[1] + 122f, 15f, 11f, C.al(C.CREAM, 228), Paint.Align.LEFT, false, lineMaxW);
+        } else {
+            textC(c, "按住「按住说话」开始，识别结果与匹配动作会显示在这里", r[0] + 16f, r[1] + 76f, 16f, C.al(C.DIM, 232), Paint.Align.LEFT, false);
+            textM(c, "OFFLINE · SHERPA-ONNX · CHINESE STREAMING ZIPFORMER", r[0] + 16f, r[1] + 108f, 11f, C.al(C.DIM2, 235), Paint.Align.LEFT, false);
+        }
+        if (vcConfirmPending != null) {
+            long leftMs = Math.max(0L, vcConfirmUntil - nw);
+            textCShrink(c, "等待确认：" + vcConfirmLabel + " · " + ((leftMs + 999) / 1000) + " 秒内点确认 / 取消，也可说“确认”或“取消”",
+                    r[0] + 16f, r[1] + 152f, 14.5f, 10.5f, C.al(C.AMBER, 242), Paint.Align.LEFT, true, (r[2] - r[0]) - 440f);
+            boolean yp = "__vc:confirm_yes".equals(pressedKey), np = "__vc:confirm_no".equals(pressedKey);
+            bevel(c, vcConfirmYesR[0], vcConfirmYesR[1], vcConfirmYesR[2], vcConfirmYesR[3], 12f,
+                    yp ? C.al(C.AMBER, 235) : C.al(C.mix(C.AMBER, C.PANEL, 0.45f), 245), C.lighten(C.AMBER, 0.2f), 1.8f);
+            textC(c, "确认执行", (vcConfirmYesR[0] + vcConfirmYesR[2]) / 2f, vcConfirmYesR[1] + 31f, 19f, C.CREAM, Paint.Align.CENTER, true);
+            bevel(c, vcConfirmNoR[0], vcConfirmNoR[1], vcConfirmNoR[2], vcConfirmNoR[3], 12f,
+                    np ? C.al(C.PANEL2, 255) : C.al(C.PANEL, 235), C.al(C.LINE2, 210), 1.6f);
+            textC(c, "取消", (vcConfirmNoR[0] + vcConfirmNoR[2]) / 2f, vcConfirmNoR[1] + 31f, 19f, C.al(C.CREAM, 235), Paint.Align.CENTER, true);
+        }
+        // debug tools
+        if (vcDebug) {
+            float dbgY = r[3] + 14f;
+            textC(c, "调试工具", vx, dbgY + 20f, 17f, C.al(C.RED, 242), Paint.Align.LEFT, true);
+            textM(c, "TEXT SIMULATION · 手输一句话测试匹配，不需要麦克风", vx + 86f, dbgY + 18f, 11f, C.al(C.DIM, 222), Paint.Align.LEFT, false);
+            boolean editing = "vc_text".equals(inputField);
+            float[] f = vcTextR;
+            bevel(c, f[0], f[1], f[2], f[3], 12f, C.al(C.PANEL, 235),
+                    editing ? C.lighten(C.MINT, 0.25f) : C.al(C.LINE2, 205), editing ? 2.2f : 1.4f);
+            String tv = editing ? inputText : vcInput;
+            if (tv == null || tv.isEmpty()) {
+                textC(c, "点此输入一句话，例如：收起起落架 / 打开护盾 / 关闭主电源", f[2] - f[0] > 420f ? f[0] + 16f : f[0] + 16f, f[1] + 36f, 17f, C.al(C.DIM, 206), Paint.Align.LEFT, false);
+            } else {
+                textCShrink(c, tv, f[0] + 16f, f[1] + 36f, 19f, 12f, C.al(C.CREAM, 242), Paint.Align.LEFT, false, (f[2] - f[0]) - 32f);
+            }
+            if (editing) {
+                int cur = Math.max(0, Math.min(inputCursor, tv.length()));
+                float cxp = f[0] + 16f + measureRaw(tv.substring(0, cur), 19f, false, false) + 2f;
+                line(c, cxp, f[1] + 16f, cxp, f[3] - 14f, C.al(C.MINT, 235), 2f);
+            }
+            boolean sp = "__vc:send".equals(pressedKey);
+            bevel(c, vcSendR[0], vcSendR[1], vcSendR[2], vcSendR[3], 12f,
+                    sp ? C.al(C.MINT, 235) : C.al(C.mix(C.MINT, C.PANEL, 0.5f), 235), C.lighten(C.MINT, 0.25f), 1.8f);
+            textC(c, "模拟识别", (vcSendR[0] + vcSendR[2]) / 2f, vcSendR[1] + 34f, 18f, C.CREAM, Paint.Align.CENTER, true);
+            // 最近 5 条调试日志
+            if (vcLog.isEmpty()) {
+                textC(c, "（暂无调试日志）", vx, dbgY + 134f, 14f, C.al(C.DIM, 210), Paint.Align.LEFT, false);
+            } else {
+                for (int i = 0; i < vcLog.size(); i++) {
+                    textCShrink(c, vcLog.get(i), vx, dbgY + 134f + i * 22f, 14f, 10f, C.al(C.CREAM, 220), Paint.Align.LEFT, false, vw);
+                }
+            }
+        }
+        // command list
+        textC(c, "支持的指令（" + VoiceCommandsData.COMMANDS.length + " 条 · 需确认的指令以橙色标注）", vx, vcListY - 14f, 18f, C.al(C.MINT, 240), Paint.Align.LEFT, true);
+        int cols = vw >= 1180f ? 2 : 1;
+        float gap = 12f, cellW = (vw - (cols - 1) * gap) / cols, cellH = 48f;
+        for (int i = 0; i < VoiceCommandsData.COMMANDS.length; i++) {
+            String[] cmd = VoiceCommandsData.COMMANDS[i];
+            int col = i % cols, row = i / cols;
+            float x = vx + col * (cellW + gap), y = vcListY + row * 56f;
+            bevel(c, x, y, x + cellW, y + cellH, 10f, C.al(C.PANEL, 202), C.al(C.LINE2, 152), 1.1f);
+            textC(c, cmd[1], x + 14f, y + 30f, 17f, C.al(C.CREAM, 238), Paint.Align.LEFT, true);
+            float lw = measure(cmd[1], 17f, true, false);
+            String al = cmd[3].replace('|', ' ');
+            boolean cf = "1".equals(cmd[2]);
+            if (cf) textC(c, "需确认", x + cellW - 12f, y + 30f, 12.5f, C.al(C.AMBER, 236), Paint.Align.RIGHT, true);
+            textCShrink(c, al, x + 14f + lw + 14f, y + 29f, 13f, 9.5f,
+                    cf ? C.al(C.AMBER, 226) : C.al(C.DIM, 222), Paint.Align.LEFT, false, cellW - lw - (cf ? 86f : 40f));
+        }
+        c.restore();
+    }
+
+    private static boolean hasWakePreset(String csv, String w) {
+        return csv != null && ("|" + csv + "|").contains("|" + w + "|");
+    }
+
+    private String wakeWordSummary() {
+        StringBuilder sb = new StringBuilder();
+        String ps = vcWakePresets == null ? "" : vcWakePresets;
+        if (!ps.isEmpty()) sb.append(ps.replace('|', '/'));
+        if (vcWakeCustom != null && !vcWakeCustom.isEmpty()) {
+            if (sb.length() > 0) sb.append("+");
+            sb.append(vcWakeCustom);
+        }
+        return sb.length() == 0 ? "星盒" : sb.toString();
+    }
+
+    private void persistWakePrefs() {
+        if (listener != null) listener.onWakeSettingChanged(vcWake, vcWakePresets, vcWakeCustom, vcWakeSens);
+    }
+
+    private void commitWakeCustom(String raw) {
+        String w = raw == null ? "" : raw.trim();
+        String err = WakeWords.validateCustom(w);
+        inputField = null;
+        if (!err.isEmpty()) {
+            notify(err, false);
+            invalidate();
+            return;
+        }
+        vcWakeCustom = w;
+        persistWakePrefs();
+        rebuildHits(); invalidate();
+        notify(w.isEmpty() ? "已清空自定义唤醒词" : "自定义唤醒词已保存：" + w, true);
+    }
+
+    private void drawWakeChip(Canvas c, float[] q, String label, boolean on, boolean pressed, boolean small) {
+        bevel(c, q[0], q[1], q[2], q[3], 12f, on ? C.al(C.MINT, 58) : (pressed ? C.al(C.PANEL2, 255) : C.al(C.PANEL, 228)),
+                on ? C.lighten(C.MINT, 0.22f) : C.al(C.LINE2, 205), on ? 2f : 1.3f);
+        textCShrink(c, label, (q[0] + q[2]) / 2f, q[1] + 28f, small ? 15f : 14.5f, 10f,
+                on ? C.CREAM : C.al(C.CREAM, 224), Paint.Align.CENTER, on, (q[2] - q[0]) - 10f);
+    }
+
+    private void drawVcToggle(Canvas c, float[] q, String label, String en, boolean on, String key, boolean danger) {
+        boolean pr = key.equals(pressedKey);
+        int acc = danger ? C.RED : C.MINT;
+        bevel(c, q[0], q[1], q[2], q[3], 12f, on ? C.al(acc, 58) : (pr ? C.al(C.PANEL2, 255) : C.al(C.PANEL, 228)),
+                on ? C.lighten(acc, 0.22f) : C.al(C.LINE2, 205), on ? 2.2f : 1.4f);
+        dot(c, q[0] + 20f, (q[1] + q[3]) / 2f, 6.5f, on ? C.al(acc, 245) : C.al(C.LINE2, 235));
+        textC(c, label + (on ? " 开" : " 关"), q[0] + 38f, q[1] + 24f, 17f, on ? C.CREAM : C.al(C.CREAM, 224), Paint.Align.LEFT, true);
+        textM(c, en, q[0] + 38f, q[1] + 43f, 9.5f, C.al(C.DIM, 214), Paint.Align.LEFT, false);
+    }
+
+    private void drawVcModelTile(Canvas c, float[] q, String title, String sub, String key, String hitKey) {
+        boolean on = key.equals(vcModel), pr = hitKey.equals(pressedKey);
+        bevel(c, q[0], q[1], q[2], q[3], 12f, on ? C.al(C.MINT, 58) : (pr ? C.al(C.PANEL2, 255) : C.al(C.PANEL, 228)),
+                on ? C.lighten(C.MINT, 0.22f) : C.al(C.LINE2, 205), on ? 2.2f : 1.4f);
+        dot(c, q[0] + 18f, (q[1] + q[3]) / 2f, 5.5f, on ? C.al(C.MINT, 245) : C.al(C.LINE2, 235));
+        textC(c, title, q[0] + 34f, q[1] + 21f, 15.5f, on ? C.CREAM : C.al(C.CREAM, 226), Paint.Align.LEFT, true);
+        textC(c, sub, q[0] + 34f, q[1] + 38f, 11f, C.al(C.DIM, 220), Paint.Align.LEFT, false);
+    }
+
     /** Called from onDraw so the long-press progress bar animates. */
     private void tickHold() {
         if (holdBtn == null) return;
@@ -11512,6 +12839,29 @@ public class CockpitView extends View {
             }
         }
         invalidate();
+    }
+
+    /** 主驾驶舱页上方的小状态胶囊：待唤醒 / 识别中 / 我在听… / 最近一次结果，不挡按钮。 */
+    private void drawWakeCapsule(Canvas c, long t) {
+        if (!vcWake) return;
+        long n = now();
+        boolean flash = wakeFlash != null && !wakeFlash.isEmpty() && n < wakeFlashUntil;
+        if (wakeStateVal == 0 && !flash) return;
+        if (shownMode != MODE_SHIP && shownMode != MODE_PLAYER) return;
+        String txt; int acc;
+        if (flash) { txt = wakeFlash; acc = C.MINT; }
+        else if (wakeStateVal == 1) { txt = wakeNote.isEmpty() ? "语音唤醒准备中…" : wakeNote; acc = C.SKY; }
+        else if (wakeStateVal == 2) { txt = "待唤醒 · 说「" + wakeWordSummary() + "」"; acc = C.MINT; }
+        else if (wakeStateVal == 3) { txt = wakePartial.isEmpty() ? "识别中…" : wakePartial; acc = C.AMBER; }
+        else if (wakeStateVal == 4) { txt = "我在听…"; acc = C.AMBER; }
+        else { txt = "语音唤醒已关闭"; acc = C.DIM; }
+        // 放在底部页点之下、下排按钮之上，避开顶部飞船名和预览提示
+        float w = 280f, h = 28f;
+        float x = logoCx - w / 2f, y = midB - h - 1f;
+        bevel(c, x, y, x + w, y + h, 14f, C.al(C.PANEL, 228), C.al(acc, 190), 1.4f);
+        float pulse = (wakeStateVal == 3 || wakeStateVal == 4) ? 1.4f * Fx.wave(t, 520f, 0f) : 0f;
+        dot(c, x + 16f, y + h / 2f, 4.8f + pulse, C.al(acc, 244));
+        textCShrink(c, txt, x + 29f, y + h / 2f + 4.5f, 13.5f, 9.5f, C.al(C.CREAM, 238), Paint.Align.LEFT, true, w - 40f);
     }
 
     /** 中心圈下方弹出的大语音气泡：listening（波形）/ busy（转圈）/ result（识别文本 + 星声回复）/ error。 */
