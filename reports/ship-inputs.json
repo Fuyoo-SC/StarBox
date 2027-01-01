@@ -1,0 +1,37 @@
+{
+  "gameVersion": "5.0.0-LIVE.13486822",
+  "version": "2026.12.27-1",
+  "checked": "2026-12-27",
+  "reviewBy": "2027-03-27T00:00:00Z",
+  "scope": "local-noncommercial",
+  "license": "https://creativecommons.org/licenses/by-sa/4.0/",
+  "commit": "8335e5e9e6597871537e514a8fbdf3363527d81e",
+  "vehicleSource": "https://api.star-citizen.wiki/api/vehicles?version=5.0.0-LIVE.13486822",
+  "credits": [
+    "https://api.star-citizen.wiki/developers",
+    "https://uexcorp.space/about/terms",
+    "https://starcitizen.tools/",
+    "https://github.com/Xharig/VerseSpotter/blob/8335e5e9e6597871537e514a8fbdf3363527d81e/LICENSE-IMAGES.md"
+  ],
+  "handoff": "0f9415489916ec4092970a2ce91ea4d90b2b8852f1ed1939839d24b87ed7a3e7",
+  "uex": "1b9380208f72fe5ac65b0f9a406158a21ef96a0ac4ab327102faaced5bfc3986",
+  "files": {
+    "vehicles_1.json": "f21f8ed65a14c7caecdedcf739e4b5616c4d12c3dabaeb1f5fcd15804261bcea",
+    "vehicles_2.json": "7bd7c9dde21c16ab2e92cccdd98ce19180a93531381f11d9b0779aaf3770cb42",
+    "vehicles_3.json": "d48ae8bab58a2645b30ed311a3dc1be6bbebe189ce11c361d6ad94a9d4624e8b",
+    "vehicles_4.json": "5d281ec2c1a3875be9e5229fb17386d8416594c2cc22806529c4d0ec5bc07574",
+    "vehicles_5.json": "1aa962a92179f048e17298a77ae594fe50550c852ba1779d73e9bb20f0d3f4dd",
+    "vehicles_6.json": "5a769346fd0c19750f3c96e9c55b638408d55c422a436003d4e4b2e8e693371b",
+    "vehicles_7.json": "3e36b1b76429a0177d85c82524797799d667725194b9f02342f466be0707c307",
+    "page1.json": "c85dba70016f52d69c87bebc94d258bc19a2a6169b3adca47f75bc9795d58c30",
+    "page2.json": "4b9aaed4ea7a9f1cd7d3a8f68c57b7a761987fc842b9729b79c064759d5c656c",
+    "page3.json": "14b1eed41456e12ee827fe7471e95c7005249d1313e20099ec95df32567fdce5",
+    "checks.json": "00d9217cfb0bfa587c27fca4dced5ab56a499bedee3655381c3b321babeb0683",
+    "photo-rights.json": "f800c46e57ecfd303ad302956fa48af51cd0a5e231b0ed2e42d42d7c403eb541",
+    "verse-photos.json": "2b79f0805507e324adf5bbb762c521048fa10842326eac4b7db96b31abe94eda",
+    "wiki-above.json": "aa6caf577cc887da177f5c3e028ca03a49594e2738584f0026c351edfa19a25e",
+    "wiki-alt.json": "87ca2065d27177bb60cb3ad6c18f478229d048f7a5aadf1b03f0d41c60420dd8",
+    "wiki-rights.json": "98669535e9cd96e616173dc88a34c8dd4a476e9059756a19ca5e25d18a43cdce",
+    "selection.json": "cae5f90fff9b7938c627ebda404b33979504c3a0466f31a690825c5c690218cb"
+  }
+}

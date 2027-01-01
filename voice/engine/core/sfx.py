@@ -18,7 +18,7 @@ def _mci_send(cmd: str) -> int:
 
 
 def _resolve_sounds_dirs(app_root: Path) -> list[Path]:
-    dirs = [app_root / "sounds"]
+    dirs = [app_root / "sounds", Path(__file__).resolve().parent.parent / "sounds"]
     if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
         dirs.append(Path(getattr(sys, "_MEIPASS")) / "sounds")
     return dirs
@@ -146,6 +146,11 @@ class CockpitSfx:
 
     def play(self, cue: str, *, force: bool = False) -> bool:
         if sys.platform != "win32":
+            return False
+        # 17.0.6Sigma-r2：用户反馈不定时出现电话音“嘟嘟”一高一低两声。
+        # 该声音来自 gpws.wav（两段 0.24s 高低音），已确认会因下降率/拉起提醒误触发；
+        # 按用户要求彻底停用 GPWS whoop 音效，只保留语音播报。RWR 锁定/导弹告警音不受影响。
+        if str(cue or "").strip().lower() == "gpws":
             return False
         with self._lock:
             if not force and not self.enabled:

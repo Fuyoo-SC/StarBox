@@ -15,21 +15,17 @@
  * or Cloud Imperium Games. The game telemetry passphrase is never stored in this repository: it is
  * read from the local game profile at run time, or supplied through SC_PASSPHRASE.
  *
- * Every telemetry / action endpoint is protected by a pairing secret that is generated on first
- * start, kept in app/.pairing and app/.device-token (never committed); the six-digit pairing code is
- * printed in the console. GET /api/hello answers an HMAC challenge so a phone can verify that an
- * address really is this bridge before switching to it automatically.
+ * Devices request approval on the PC. Credentials never go in URLs.
  */
 'use strict';
 
 const http = require('http');
-const https = require('https');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
 const net = require('net');
-// 星盒桥接程序（StarBoxBridge.exe）内置的按键音效播放管道：移动端选择「电脑」作为音效播放源时，把按键音发给桥接由电脑声卡即时播放
+// 星桥程序（StarBoxBridge.exe）内置的按键音效播放管道：移动端选择「电脑」作为音效播放源时，把按键音发给星桥由电脑声卡即时播放
 let _soundSock = null;
 function sendKeySoundToBridge(msg) {
   try {
@@ -45,12 +41,25 @@ function sendKeySoundToBridge(msg) {
 }
 const grpc = require('@grpc/grpc-js');
 const protoLoader = require('@grpc/proto-loader');
+const vm = require('vm');
 const { VoiceManager } = require('./voice-manager');
+const voiceAssistant = require('./voice-assistant/manager');
+const debugLog = require('./debug-log');
+const socialClient = require('./social-client');
+const { ControlStateMachine, snapshotFromFrame } = require('./control-state');
 
-const VERSION = '2.0.0V';
+const VERSION = '17.0.6-Alpha1261231_3';
+const BUILD=83;
 const DEMO = process.argv.includes('--demo') || process.env.MFD_DEMO === '1';
 const PORT = Number(process.env.PORT || (DEMO ? 8788 : 8787));
-const GAME_ENDPOINT = process.env.SC_TELEMETRY_HOST || '127.0.0.1:2942';
+const GAME_ENDPOINT = /^127\.0\.0\.1:\d{1,5}$/.test(process.env.SC_TELEMETRY_HOST||'')?process.env.SC_TELEMETRY_HOST:'127.0.0.1:2942';
+const STATE_DIR=path.resolve(process.env.SB_STATE_DIR||
+  (DEMO?path.join(os.tmpdir(),'StarBox-Demo-'+PORT):path.join(process.env.LOCALAPPDATA||os.homedir(),'StarBox','state-v2')));
+fs.mkdirSync(STATE_DIR,{recursive:true,mode:0o700});
+const {ShipLibrary}=require('./ship-library');
+const {UpdateSource}=require('./update-source');
+const ships=new ShipLibrary(path.join(STATE_DIR,'ships'));
+const updates=new UpdateSource({version:VERSION,build:BUILD,folder:process.env.SB_UPDATE_DIR||path.resolve(__dirname,'..')});
 const PROTO_DIR = path.join(__dirname, '..', 'proto');
 const PUBLIC_DIR = path.join(__dirname, 'public');
 // The game profile (attributes.xml) can live anywhere the RSI launcher was pointed at; profile.js
@@ -71,78 +80,18 @@ const packageDef = protoLoader.loadSync('sc/game/telemetry/v1/api.proto', {
 const proto = grpc.loadPackageDefinition(packageDef).sc.game.telemetry.v1;
 const TelemetryClient = proto.GameTelemetryService;
 
-// Runtime overrides set from the phone app ("telemetry interface" page): another player can point
-// this bridge at their own game passphrase without touching this machine's profile.
-let passphraseOverride = null;
-let endpointOverride = null;
 
-function gameEndpoint() { return endpointOverride || GAME_ENDPOINT; }
-function passphraseSource() {
-  if (passphraseOverride) return 'override';
-  if (process.env.SC_PASSPHRASE) return 'env';
-  return 'profile';
-}
-function getPassphrase() {
-  return passphraseOverride || process.env.SC_PASSPHRASE || profile.readPassphraseFromProfile();
-}
+function gameEndpoint(){return GAME_ENDPOINT;}
+function getPassphrase(){return DEMO?'':process.env.SC_PASSPHRASE||profile.readPassphraseFromProfile();}
 function authMeta() {
   const meta = new grpc.Metadata();
   meta.set('authorization', 'Bearer ' + getPassphrase());
   return meta;
 }
 
-// ---------------------------------------------------------------------------
-// Pairing code — the only thing that lets a phone on the LAN read telemetry or
-// trigger game actions. Generated once, kept in app/.pairing, printed on start.
-// ---------------------------------------------------------------------------
-const PAIRING_FILE = path.join(__dirname, '.pairing');
 
-function loadOrCreatePairing() {
-  try {
-    const v = fs.readFileSync(PAIRING_FILE, 'utf8').trim();
-    if (/^\d{6}$/.test(v)) return v;
-  } catch (_) { /* first run */ }
-  const code = String(crypto.randomInt(100000, 1000000));
-  try { fs.writeFileSync(PAIRING_FILE, code, { mode: 0o600 }); } catch (_) {}
-  return code;
-}
-const PAIRING_CODE = /^\d{6}$/.test(process.env.MFD_PAIRING || '') ? process.env.MFD_PAIRING : loadOrCreatePairing();
-
-function requestToken(req, u) {
-  const h = req.headers['x-mfd-token'];
-  if (typeof h === 'string' && h.trim()) return h.trim();
-  const q = u.searchParams.get('token');
-  return q ? q.trim() : '';
-}
-function tokenEquals(given, expected) {
-  const a = Buffer.from(String(given || ''), 'utf8');
-  const b = Buffer.from(String(expected || ''), 'utf8');
-  return a.length === b.length && crypto.timingSafeEqual(a, b);
-}
-
-// ---------------------------------------------------------------------------
-// Device token — a 128-bit secret handed to a device that proves it knows the
-// pairing code (POST /api/pair). Kept in app/.device-token. It is the HMAC key
-// behind GET /api/hello, so a phone can verify a bridge address without ever
-// sending its secret across the LAN; the pairing code itself is still accepted
-// for older builds and the web dashboard.
-// ---------------------------------------------------------------------------
-const DEVICE_TOKEN_FILE = path.join(__dirname, '.device-token');
-function loadOrCreateDeviceToken() {
-  try {
-    const v = fs.readFileSync(DEVICE_TOKEN_FILE, 'utf8').trim();
-    if (/^[0-9a-f]{32}$/.test(v)) return v;
-  } catch (_) { /* first run */ }
-  const t = crypto.randomBytes(16).toString('hex');
-  try { fs.writeFileSync(DEVICE_TOKEN_FILE, t, { mode: 0o600 }); } catch (_) {}
-  return t;
-}
-const DEVICE_TOKEN = loadOrCreateDeviceToken();
-
-function helloProof(nonce) {
-  return crypto.createHmac('sha256', DEVICE_TOKEN).update(String(nonce)).digest('hex');
-}
-
+// The optional short code only identifies this PC. It can never authorize any operation by itself.
+const PAIRING_CODE=/^\d{6}$/.test(process.env.MFD_PAIRING||'')?process.env.MFD_PAIRING:String(crypto.randomInt(100000,1000000));
 // Per-IP throttle for /api/pair: a six-digit code must not be brute-forceable online.
 const pairFailures = new Map();
 function pairBlocked(ip) {
@@ -162,112 +111,13 @@ function notePairFailure(ip) {
   }
 }
 
-function authorized(req, u) {
-  const t = requestToken(req, u);
-  if (!t) return false;
-  return tokenEquals(t, DEVICE_TOKEN) || tokenEquals(t, PAIRING_CODE);
-}
-
-// ---------------------------------------------------------------------------
-// Ship silhouette library (FleetYards fleet-chart top views, cached locally)
-// ---------------------------------------------------------------------------
-const SHIP_INDEX_FILE = path.join(__dirname, 'ship-index.json');
-const SHIP_CACHE_DIR = path.join(__dirname, 'cache', 'ships');
-let shipIndex = {};
-let shipBySig = {};
-const shipMatchCache = new Map();
-
-function tokenSig(s) {
-  return String(s || '').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).sort().join(':');
-}
-function loadShipIndex() {
-  try {
-    shipIndex = JSON.parse(fs.readFileSync(SHIP_INDEX_FILE, 'utf8'));
-    shipBySig = {};
-    for (const id of Object.keys(shipIndex)) {
-      const s = tokenSig(id);
-      if (s && !shipBySig[s]) shipBySig[s] = id;
-    }
-    console.log(`[sc-mfd] ship silhouette index: ${Object.keys(shipIndex).length} models`);
-  } catch (e) { shipIndex = {}; shipBySig = {}; }
-}
-function findShip(cls, name) {
-  const cacheKey = String(cls || '').toLowerCase() + '|' + String(name || '').toLowerCase();
-  if (shipMatchCache.has(cacheKey)) return shipMatchCache.get(cacheKey);
-  let result = null;
-  const lower = String(cls || '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
-  if (lower && shipIndex[lower]) result = Object.assign({ id: lower }, shipIndex[lower]);
-  if (!result && lower) {
-    const sig = tokenSig(lower);
-    if (sig && shipBySig[sig]) result = Object.assign({ id: shipBySig[sig] }, shipIndex[shipBySig[sig]]);
-  }
-  if (!result && lower) {
-    // variant / edition suffixes: "anvl_arrow_...", "anvl_lightning_f8c_exec"
-    const ids = Object.keys(shipIndex).sort((a, b) => b.length - a.length);
-    const hit = ids.find(id => lower.startsWith(id + '_') || lower === id);
-    if (hit) result = Object.assign({ id: hit }, shipIndex[hit]);
-  }
-  if (!result && (name || cls)) {
-    const nm = String(name || '').toLowerCase();
-    const ids = Object.keys(shipIndex);
-    let hit = '';
-    if (nm) {
-      hit = ids.find(id => shipIndex[id].name && shipIndex[id].name.toLowerCase() === nm) || '';
-      if (!hit) hit = ids.find(id => shipIndex[id].name && shipIndex[id].name.length > 2 && nm.includes(shipIndex[id].name.toLowerCase())) || '';
-    }
-    if (!hit) {
-      const srcTokens = tokenSig(nm + ' ' + lower).split(':').filter(t => t.length > 1);
-      let best = '', bestScore = 0;
-      for (const id of ids) {
-        if (!shipIndex[id].image) continue;
-        const ft = tokenSig(id + ' ' + (shipIndex[id].name || '')).split(':').filter(t => t.length > 1);
-        if (!ft.length) continue;
-        const inter = ft.filter(t => srcTokens.includes(t)).length;
-        const score = inter / ft.length;
-        if (score > bestScore) { bestScore = score; best = id; }
-      }
-      if (best && bestScore >= 0.6) hit = best;
-    }
-    if (hit) result = Object.assign({ id: hit }, shipIndex[hit]);
-  }
-  if (result && !result.image) result = null;
-  shipMatchCache.set(cacheKey, result);
-  return result;
-}
-async function fetchShipImage(match) {
-  if (!match || !match.image) return null;
-  fs.mkdirSync(SHIP_CACHE_DIR, { recursive: true });
-  const safe = match.id.replace(/[^a-z0-9_\-]/g, '_');
-  const file = path.join(SHIP_CACHE_DIR, safe + '.png');
-  try {
-    if (fs.existsSync(file) && fs.statSync(file).size > 500) return { file, type: 'image/png', cached: true };
-  } catch (_) {}
-  const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), 15000);
-  try {
-    const r = await fetch(match.image, { redirect: 'follow', signal: ctl.signal, headers: { 'User-Agent': 'SC-MFD/1.1' } });
-    if (!r.ok) throw new Error('http ' + r.status);
-    const type = (r.headers.get('content-type') || 'image/png').split(';')[0];
-    if (!/^image\//.test(type)) throw new Error('not an image: ' + type);
-    const buf = Buffer.from(await r.arrayBuffer());
-    if (buf.length < 500) throw new Error('image too small');
-    fs.writeFileSync(file, buf);
-    return { file, type, cached: false };
-  } catch (e) {
-    return null;
-  } finally { clearTimeout(timer); }
-}
-
-// ---------------------------------------------------------------------------
-// Shared state
-// ---------------------------------------------------------------------------
 const state = {
   connected: false,
   status: 'connecting',     // connecting | live | stale | offline | auth_error
   lastError: '',
   frame: null,
   frameReceivedAt: 0,
-  seq: 0,
+  seq: '',
   hz: 0,
   frameTimes: [],
   actionKeys: {},           // logical key -> engine action name
@@ -275,83 +125,284 @@ const state = {
   actionsFetchedAt: 0,
 };
 
-const sseClients = new Set();
-let lastBroadcastAt = 0;
-let pendingBroadcast = false;
-
-// 星声引擎：VerseCopilot 语音内核作为内部子进程，由本桥接统一代理，不额外开放 LAN 端口。
-const voice = new VoiceManager({
-  demo: DEMO,
-  version: VERSION,
-  getLink: () => ({ endpoint: gameEndpoint(), passphrase: getPassphrase() }),
+// P0-01：动作元数据集中在 app/public/cockpit-data.js（window.SB_CONTROL_META），星桥只读取不复制。
+function loadControlMeta() {
+  try {
+    const code = fs.readFileSync(path.join(PUBLIC_DIR, 'cockpit-data.js'), 'utf8');
+    const sandbox = { window: {} };
+    vm.runInNewContext(code, sandbox, { timeout: 1000 });
+    return (sandbox.window && sandbox.window.SB_CONTROL_META) || {};
+  } catch (_) { return {}; }
+}
+// No global delay. Combine only repeated presses of the same action on one device.
+const CONTROL_DEDUPE_MS = 60;
+const CONTROL_RECEIPT_TIMEOUT_MS = Number(process.env.CONTROL_RECEIPT_TIMEOUT_MS || 8000);
+const CONTROL_TOKEN_TTL_MS = Number(process.env.CONTROL_TOKEN_TTL_MS || 8000);
+const control = new ControlStateMachine({
+  meta: loadControlMeta(),
+  dedupeMs: CONTROL_DEDUPE_MS,
+  receiptTimeoutMs: CONTROL_RECEIPT_TIMEOUT_MS,
+  tokenTtlMs: CONTROL_TOKEN_TTL_MS,
+  onResult:(result,deviceId)=>emit('control_result',result,deviceId),
+  trigger: (action, holdMs, cb) => triggerAction(action, holdMs, cb),
 });
 
-function readJsonBody(req, res, limit, cb) {
-  let body = '';
-  let done = false;
-  req.on('data', (c) => {
-    body += c;
-    if (body.length > limit) {
-      done = true;
-      try { req.destroy(); } catch (_) {}
-      res.writeHead(413, Object.assign({ 'Content-Type': 'application/json; charset=utf-8' }, CORS_HEADERS));
-      res.end(JSON.stringify({ ok: false, error: 'payload too large' }));
+const sseClients=new Set();
+let lastBroadcastAt=0,pendingBroadcast=null,squad=null;
+const {DeviceTrust,secretEqual,bearer}=require('./device-trust');
+const {handleApproval,localOnly,bridgeCallAllowed}=require('./approval');
+const {JumpState}=require('./jump-state');
+const jump=new JumpState();
+// StarBridge star-map resolver: address telemetry at 1 Hz, player/squad map fix at 5 s.
+const {Locator: MapLocator,setRouteContext}=require('./map-locator');
+const mapLocator=new MapLocator();
+const trust=new DeviceTrust({dir:path.join(STATE_DIR,'trust'),onRevoke(deviceId){
+  control.revoke(deviceId);
+  clearLandingHint(deviceId);
+  for(const res of sseClients)if(res.deviceId===deviceId){
+    sseClients.delete(res);
+    try{res.end('event: revoked\ndata: {"authRequired":true}\n\n');}catch{}
+  }
+  squad?.revoke(deviceId);
+}});
+function emit(type,data,deviceId){
+  if(!/^[a-z_]+$/.test(type))return;
+  const msg='event: '+type+'\ndata: '+JSON.stringify(data)+'\n\n';
+  for(const res of sseClients)if(!deviceId||res.deviceId===deviceId)writeEvent(res,msg);
+}
+function writeEvent(res,msg){
+  if(res.writableEnded||res.destroyed)return;
+  if(res.writableLength>2*1024*1024){res.destroy();return;}
+  try{res.write(msg);}catch{res.destroy();}
+}
+const voice=new VoiceManager({stateDir:path.join(STATE_DIR,"squad"),demo:DEMO,version:VERSION,
+  getLink:()=>({endpoint:gameEndpoint(),passphrase:getPassphrase()}),
+  onDialogue:data=>emit('dialogue',data),
+  // 17.0.6-Alpha1261230_8 T09g：语音队列快照经 SSE 全量下发（voice_queue，data={seq,queue,current}，客户端按 seq 去重）。
+  onSpeechQueue:data=>emit('voice_queue',data)});
+let landingHint=null, hintCommands=Promise.resolve();
+function clearLandingHint(deviceId){
+  if(!landingHint||(deviceId&&landingHint.owner!==deviceId))return;
+  landingHint=null;
+  // This only ends a reminder. A slow start must complete before its cancellation is sent.
+  hintCommands=hintCommands.then(()=>voice.ready&&voice.call('landing_hint',{action:'stop'})).catch(()=>{});
+}
+function hintContext(){
+  return JSON.stringify([control.snapshot.session,control.context.shipId,control.context.seat]);
+}
+async function setLandingHint(action,deviceId,authorized){
+  if(action!=='start'&&action!=='stop')return {ok:false,error:'请选择开启或关闭进近提醒'};
+  const start=action==='start';
+  if(start&&(!control.active||!control.context.seat||!state.connected))
+    return {ok:false,error:'请先在驾驶席连接遥测'};
+  const request=start?{owner:deviceId,context:hintContext()}:null;
+  landingHint=request;
+  const cancelled={ok:false,error:'连接或席位已改变，请重新检查进近提醒'};
+  const command=hintCommands.then(()=>{
+    if(start&&(landingHint!==request||!authorized()||syncUpdateState()))return cancelled;
+    return voice.call('landing_hint',{action},12000);
+  });
+  hintCommands=command.catch(()=>{});
+  const result=await command;
+  if(!authorized()||landingHint!==request)return cancelled;
+  if(!result.ok)landingHint=null;
+  return result;
+}
+if(process.env.SB_NO_SQUAD!=='1'){
+  const {createSquadAPI}=require('./squad-api');
+  squad=createSquadAPI({voice,httpPort:PORT,version:VERSION,stateDir:path.join(STATE_DIR,'squad'),emit,getTelemetry:()=>state.frame});
+}
+// 社交客户端：/api/social/* 与 WS 长连接；初始化失败不影响星桥启动
+try{
+  socialClient.init({stateDir:STATE_DIR,port:PORT,voice,debugLog,publicDir:PUBLIC_DIR,
+    getTelemetry:()=>({connected:state.connected,status:state.status,frame:state.frame,frameReceivedAt:state.frameReceivedAt})});
+}catch(e){try{debugLog.push('social','初始化失败 '+((e&&e.message)||e));}catch(_){}}
+setInterval(()=>{try{trust.expire();}catch{}},10000).unref();
+
+// The two Windows launchers own separate update journals. Never accept their paths over HTTP.
+const updateMarkers=[process.env.SB_UPDATING_MARKER,process.env.SB_PANEL_UPDATING_MARKER]
+  .filter(file=>file&&path.isAbsolute(file));
+let updating=false, radioSuspended=false, switchingRadio=false;
+function updatePending(){
+  return updateMarkers.some(file=>{
+    try{return !!fs.statSync(file,{throwIfNoEntry:false});}
+    catch{return true;}
+  });
+}
+function syncUpdateState(){
+  if(!updateMarkers.length)return false;
+  const pending=updatePending();
+  if(pending&&!updating){
+    updating=true;
+    clearLandingHint();
+    control.invalidate('正在更新，请等待星桥完成自检');
+    pushStatus();
+  }
+  if(!updating||switchingRadio)return updating;
+  // A failed microphone stop must be confirmed before any attempt to resume.
+  const targetPaused=pending||radioSuspended===null;
+  if(radioSuspended!==targetPaused){
+    switchingRadio=true;
+    Promise.resolve().then(()=>squad?.suspendRadio?.(targetPaused))
+      .then(()=>{radioSuspended=targetPaused;})
+      .catch(()=>{radioSuspended=null;})
+      .finally(()=>{switchingRadio=false;});
+  }else if(!pending){
+    // The next fresh frame rebuilds capabilities and issues new control tokens.
+    updating=false;
+    pushStatus();
+  }
+  return updating;
+}
+if(updateMarkers.length){
+  syncUpdateState();
+  setInterval(syncUpdateState,150).unref();
+}
+
+function readJsonBody(req,res,limit,cb){
+  let size=0,done=false; const parts=[];
+  req.on('error',()=>{done=true;});
+  req.on('data',chunk=>{
+    if(done)return;
+    size+=chunk.length;
+    if(size>limit){done=true;sendJson(res,{ok:false,error:'内容过大'},413);return;}
+    parts.push(chunk);
+  });
+  req.on('end',()=>{
+    if(done)return;
+    if(req.device&&trust.lookup(bearer(req))!==req.device){sendJson(res,{ok:false,authRequired:true},401);return;}
+    if(req.device&&syncUpdateState())return sendJson(res,{ok:false,status:'STALE',updating:true,error:'星桥正在更新'});
+    let j;
+    try{
+      j=JSON.parse(Buffer.concat(parts).toString()||'{}');
+      if(!j||typeof j!=='object'||Array.isArray(j))throw Error();
+    }catch{return sendJson(res,{ok:false,error:'请求格式错误'},400);}
+    try{Promise.resolve(cb(j)).catch(()=>sendJson(res,{ok:false,error:'操作未完成'},500));}
+    catch{sendJson(res,{ok:false,error:'操作未完成'},500);}
+  });
+}
+function voiceStateInfo(){
+  return {voiceReady:!!voice.ready,voiceStarting:!!voice.starting,voiceError:voice.lastError?'请在电脑检查语音运行环境':''};
+}
+function publicStatus(deviceId){
+  return {
+    mfd:'starbox',version:VERSION,build:BUILD,protocol:2,demo:DEMO,connected:state.connected,status:state.status,updating,
+    lastError:state.lastError,hz:Number(state.hz.toFixed(1)),frameReceivedAt:state.frameReceivedAt,
+    seq:state.seq,actionKeys:control.active?state.actionKeys:{},actionCount:control.capSet.size,
+    control:control.controlPayload(deviceId),jump:state.jump||null,
+    ...voiceStateInfo(),authRequired:false,
+    // 17.0.7 #28：随状态下发「始终允许」当前值，设备端在申请配对前即可知道是否需要电脑点同意。
+    autoApprove:trust.autoApprove(),
+  };
+}
+function discoveryStatus(){
+  return {mfd:'starbox',version:VERSION,build:BUILD,protocol:2,demo:DEMO,status:state.status,authRequired:true,updating,
+    ...voiceStateInfo(),
+    // 未配对设备同样可见「始终允许」（只是一个布尔值，不含敏感信息）。
+    autoApprove:trust.autoApprove()};
+}
+function diagnostics(){
+  const live=state.connected&&state.status==='live';
+  let hint='请在手机上确认已连接同一网络，使用星桥显示的地址申请配对。';
+  if(!voice.ready)hint='请检查语音运行环境。其它仪表仍可使用。';
+  if(!live)hint='请在电脑上启动游戏并开启游戏遥测。星桥会自动重连。';
+  if(state.status==='auth_error')hint='请在电脑上核对当前游戏的遥测口令。修改后星桥会自动重连。';
+  if(state.status==='stale')hint='遥测已停更，请检查游戏连接和遥测设置。收到新数据后会恢复。';
+  if(updating)hint='请等待电脑上的更新或恢复自检完成。';
+  if(trust.blocked)hint='请检查设备记录的访问权限，修复后重启星桥。';
+  return {time:new Date().toISOString(),version:VERSION,build:BUILD,protocol:2,updating,
+    bridge:{ok:true,text:updating?'更新中，仅读取遥测':'运行中'},game:{ok:live,text:DEMO?'隔离演示':live?'已连接':state.status==='auth_error'?'口令不匹配':state.status==='stale'?'遥测已停更':'等待遥测'},
+    voice:{ok:!!voice.ready,text:voice.ready?'已就绪':voice.starting?'正在启动':'未就绪'},
+    network:{ok:true,text:'已连接星桥'},
+    devices:{ok:!trust.blocked,text:trust.blocked?'请修复授权记录':trust.sessions.size?'已有设备获准':'等待设备申请'},
+    trust:{ok:!trust.blocked,text:trust.blocked?'存储异常':'正常'},hint};
+}
+function broadcastNow(){
+  if(!state.frame||!sseClients.size)return;
+  lastBroadcastAt=Date.now();
+  const body=JSON.stringify(state.frame);
+  for(const res of sseClients){
+    // A subscriber may already have received this frame as its initial snapshot.
+    if(res.frameSeq===state.seq)continue;
+    res.frameSeq=state.seq;
+    const status=JSON.stringify(publicStatus(res.deviceId));
+    writeEvent(res,'event: frame\ndata: {"now":'+lastBroadcastAt+',"status":'+status+',"frame":'+body+'}\n\n');
+  }
+}
+function pushStatus(){
+  for(const res of sseClients)writeEvent(res,'event: status\ndata: '+JSON.stringify({now:Date.now(),status:publicStatus(res.deviceId)})+'\n\n');
+}
+function lost(status,error=''){
+  clearTimeout(pendingBroadcast);
+  pendingBroadcast=null;
+  for(const res of sseClients)res.frameSeq='';
+  state.connected=false;state.frameTimes=[];state.hz=0;state.status=status;state.lastError=error;
+  state.frame=null;state.frameReceivedAt=0;state.jump=null;state.actions=[];state.actionKeys={};state.actionsFetchedAt=0;
+  // While the same stream is open, a repeated old sample cannot bring stale controls back.
+  if(status!=='stale')state.seq='';
+  control.invalidate('已断开遥测');clearLandingHint();jump.reset();mapLocator.reset();state.mapFix=null;squad?.frame(null);pushStatus();
+}
+function subscribe(req,res){
+  res.writeHead(200,{'Content-Type':'text/event-stream; charset=utf-8','Cache-Control':'no-store, no-transform',
+    'Connection':'keep-alive','X-Accel-Buffering':'no'});
+  res.deviceId=req.device.id;
+  res.write('retry: 1000\n\n');
+  sseClients.add(res);
+  try{debugLog.push('sse','SSE 已连接 '+req.device.id);}catch(_){}
+  const status=publicStatus(res.deviceId),now=Date.now();
+  writeEvent(res,'event: status\ndata: '+JSON.stringify({now,status})+'\n\n');
+  if(state.frame){
+    res.frameSeq=state.seq;
+    writeEvent(res,'event: frame\ndata: '+JSON.stringify({now,status,frame:state.frame})+'\n\n');
+  }
+  const room=squad?.snapshot(res.deviceId);
+  if(room)writeEvent(res,'event: squad\ndata: '+JSON.stringify(room)+'\n\n');
+  const hb=setInterval(()=>{
+    if(trust.lookup(bearer(req))!==req.device){res.end();return;}
+    writeEvent(res,'event: status\ndata: '+JSON.stringify({now:Date.now(),status:publicStatus(res.deviceId)})+'\n\n');
+  },2000);
+  res.on('close',()=>{
+    clearInterval(hb);sseClients.delete(res);
+    try{debugLog.push('sse','SSE 已断开 '+res.deviceId);}catch(_){}
+    if(![...sseClients].some(c=>c.deviceId===res.deviceId)){
+      control.revoke(res.deviceId);
+      clearLandingHint(res.deviceId);
+      squad?.disconnect?.(res.deviceId);
     }
   });
-  req.on('end', () => {
-    if (done) return;
-    let j = {};
-    try { j = JSON.parse(body || '{}'); } catch (_) {}
-    cb(j && typeof j === 'object' ? j : {});
-  });
 }
 
-function voiceStateInfo() {
-  return {
-    voiceReady: !!(voice && voice.ready),
-    voiceStarting: !!(voice && voice.starting),
-    voiceError: (voice && voice.lastError) ? String(voice.lastError) : '',
-  };
+// v88：网卡名 → 类型（bt/usb/wifi/virtual/eth/other），授权页按 Wi-Fi 默认、USB/蓝牙备选分组展示
+function lanKind(name) {
+  const n = String(name || '').toLowerCase();
+  // 蓝牙先判：蓝牙 PAN 的描述里常带 ndis / network，别被 USB 抢走
+  if (n.includes('bluetooth') || n.includes('蓝牙')) return 'bt';
+  // 虚拟网卡 / VPN 先于 Wi-Fi、USB：像 "Microsoft Wi-Fi Direct Virtual Adapter" 这种不算真无线
+  if (/(vmware|virtual|vbox|vethernet|hyper-v|wsl|tap|loopback|docker|zerotier|radmin|wireguard|tailscale|vpn)/.test(n)) return 'virtual';
+  // 中文系统里 USB 共享网卡叫「远程 NDIS …」，所以按 ndis/rndis 一起认
+  if (n.includes('usb') || n.includes('rndis') || n.includes('ndis') || n.includes('nat')) return 'usb';
+  if (n.includes('wlan') || n.includes('wi-fi') || n.includes('wifi')) return 'wifi';
+  if (n.includes('以太网') || n.includes('ethernet') || /\beth\d*\b/.test(n)) return 'eth';
+  return 'other';
 }
-
-function publicStatus() {
-  return {
-    version: VERSION,
-    demo: DEMO,
-    connected: state.connected,
-    status: state.status,
-    lastError: state.lastError,
-    hz: Number(state.hz.toFixed(1)),
-    frameReceivedAt: state.frameReceivedAt,
-    seq: state.seq,
-    actionKeys: state.actionKeys,
-    passphraseSource: passphraseSource(),
-    actionCount: state.actions.length,
-    endpoint: gameEndpoint(),
-    ...voiceStateInfo(),
-    urls: lanUrls(),
-  };
+// 17.0.7：网卡名 → 中文标注（无线 / USB 共享 / 蓝牙共享 / 虚拟 VPN），给授权页扫码区用
+function lanNote(name) {
+  switch (lanKind(name)) {
+    case 'bt': return '蓝牙网络共享';
+    case 'usb': return 'USB 网络共享';
+    case 'wifi': return '无线网络';
+    case 'eth': return '有线网络';
+    case 'virtual': return '虚拟 / VPN';
+    default: return '本机网卡';
+  }
 }
-
-/** What an unpaired device on the LAN may see: just enough for the phone to find the bridge. */
-function discoveryStatus() {
-  return {
-    version: VERSION,
-    demo: DEMO,
-    status: state.status,
-    ...voiceStateInfo(),
-    urls: lanUrls(),
-    authRequired: true,
-  };
-}
-
 function lanUrls() {
   const urls = [];
   const ifs = os.networkInterfaces();
   for (const name of Object.keys(ifs)) {
     for (const ni of ifs[name] || []) {
       if (ni.family === 'IPv4' && !ni.internal) {
-        urls.push({ name, address: ni.address, url: `http://${ni.address}:${PORT}/` });
+        urls.push({ name, note: lanNote(name), kind: lanKind(name), address: ni.address, url: `http://${ni.address}:${PORT}/` });
       }
     }
   }
@@ -359,20 +410,50 @@ function lanUrls() {
 }
 
 // ---------------------------------------------------------------------------
-// Frame rate measurement + broadcast (throttled ~12 Hz to the browser)
+// Frame rate measurement and broadcast at the normal game telemetry cadence.
 // ---------------------------------------------------------------------------
+// 遥测一旦开始出帧，立刻确保语音内核使用当前口令连接到同一游戏遥测，避免语音端长时间停留在“遥测未连接”。
+let lastVoiceLinkSyncAt = 0;
 function onFrame(frame) {
   const now = Date.now();
-  if (frame && frame.header && frame.header.sequence) {
-    const seq = String(frame.header.sequence);
-    if (seq === state.seq) return;         // repeated frame
-    state.seq = seq;
-  }
-  state.frame = frame;
+  // FrameHeader.sequence is a uint64. Never round it to a JavaScript number.
+  const seq=String(frame?.header?.sequence??'');
+  if(!/^\d{1,20}$/.test(seq))return;
+  if(state.seq!=='' && BigInt(seq)<=BigInt(state.seq))return;
+  state.seq=seq;
+  state.jump=jump.step(frame,now);
+  if(state.jump)frame.starboxJump=state.jump;else delete frame.starboxJump;
+  // 17.0.6-Alpha1261230_8 T14：本机跃迁线（quantum.from/to + routeHistory，最多 3 条历史）
+  // 随主遥测快照下发 —— 单人无小队时客户端同样能从 frame.starboxRoute 取到与小队成员摘要同构的字段。
+  const _route=jump.routeSnapshot();
+  if(_route.quantum.from||_route.quantum.to||_route.routeHistory.length)frame.starboxRoute=_route;
+  else delete frame.starboxRoute;
+  // 17.0.6-Alpha1261231_2 #10：跃迁途中 / 中断点位置上下文 → 星图定位沿跃迁线推算（小队摘要的定位器共用）。
+  setRouteContext(jump.routeContext(now));
+  const _mloc=mapLocator.update(frame,now);
+  if(_mloc.addr)frame.starboxAddr=_mloc.addr;else delete frame.starboxAddr;
+  if(_mloc.map){frame.starboxMap=_mloc.map;state.mapFix=_mloc.map;}else delete frame.starboxMap;
+  state.frame=frame;
+  squad?.frame(frame);
   state.frameReceivedAt = now;
   state.connected = true;
   state.status = 'live';
   state.lastError = '';
+  // P0-01：每帧驱动上下文（船/座位/模式/角色）与遥测回执闭环；上下文变化立即使旧控制 token 失效。
+  try {
+    const ctxChanged = !updating && control.updateTelemetry(snapshotFromFrame(frame));
+    if(landingHint&&(!control.active||landingHint.context!==hintContext()))clearLandingHint();
+    if (ctxChanged && DEMO) control.setCapabilities(state.actions,control.contextKey(),now);
+    if (ctxChanged && !DEMO) {
+      state.actions=[];state.actionKeys={};state.actionsFetchedAt=0;
+      // 换船 / 上下座 / 模式变化后重新拉取 ListTriggerableActions，并绑定到新上下文
+      refreshActions(() => pushStatus());
+    }
+  } catch (_) { control.invalidate('遥测格式异常'); clearLandingHint(); }
+  if (!DEMO && now - lastVoiceLinkSyncAt > 3000) {
+    lastVoiceLinkSyncAt = now;
+    try { voice.ensureReadyAndConnected().catch(() => {}); } catch (_) {}
+  }
   state.frameTimes.push(now);
   while (state.frameTimes.length > 60) state.frameTimes.shift();
   if (state.frameTimes.length >= 2) {
@@ -386,29 +467,14 @@ function scheduleBroadcast() {
   const now = Date.now();
   const minGap = 45;                         // ≈20 Hz, same cadence as the game stream
   if (now - lastBroadcastAt >= minGap) {
+    clearTimeout(pendingBroadcast);
+    pendingBroadcast=null;
     broadcastNow();
   } else if (!pendingBroadcast) {
-    pendingBroadcast = true;
-    setTimeout(() => { pendingBroadcast = false; broadcastNow(); }, minGap - (now - lastBroadcastAt));
+    pendingBroadcast=setTimeout(() => { pendingBroadcast=null; broadcastNow(); }, minGap - (now - lastBroadcastAt));
   }
 }
 
-function broadcastNow() {
-  if (!state.frame || sseClients.size === 0) return;
-  lastBroadcastAt = Date.now();
-  const payload = JSON.stringify({
-    now: lastBroadcastAt,
-    status: publicStatus(),
-    frame: state.frame,
-  });
-  for (const res of sseClients) {
-    try { res.write('event: frame\ndata: ' + payload + '\n\n'); } catch (_) { /* handled by close */ }
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Game stream connection with auto-reconnect
-// ---------------------------------------------------------------------------
 let streamCall = null;
 let reconnectTimer = null;
 
@@ -424,54 +490,19 @@ function connectStream() {
   const client = new TelemetryClient(gameEndpoint(), grpc.credentials.createInsecure());
   const call = client.telemetryStream({}, authMeta());
   streamCall = call;
-  let gotFrame = false;
-
-  call.on('data', (frame) => { gotFrame = true; onFrame(frame); });
+  call.on('data', (frame) => { if(streamCall===call)onFrame(frame); });
   call.on('error', (err) => {
     if (streamCall !== call) return;
     streamCall = null;
-    state.connected = false;
-    state.frameTimes = [];
-    state.hz = 0;
-    state.status = err.code === grpc.status.UNAUTHENTICATED ? 'auth_error' : 'offline';
-    state.lastError = `${err.code} ${err.details || err.message}`;
-    pushStatus();
-    scheduleReconnect(state.status === 'auth_error' ? 5000 : 2000);
-    try { client.close(); } catch (_) {}
+    lost(err.code===grpc.status.UNAUTHENTICATED?'auth_error':'offline','请检查本机游戏遥测与口令');
+    scheduleReconnect(state.status==='auth_error'?5000:2000);
+    client.close();
   });
-  call.on('end', () => {
-    if (streamCall !== call) return;
-    streamCall = null;
-    state.connected = false;
-    state.frameTimes = [];
-    state.hz = 0;
-    if (state.status === 'live' || state.status === 'connecting') state.status = 'offline';
-    pushStatus();
-    scheduleReconnect(1500);
-    try { client.close(); } catch (_) {}
+  call.on('end',()=>{
+    if(streamCall!==call)return;
+    streamCall=null;lost('offline');scheduleReconnect(1500);client.close();
   });
-
-  if (!gotFrame) {
-    // watch for stale data (stream open but game froze)
-    setTimeout(() => {
-      if (streamCall === call && state.status === 'live' && Date.now() - state.frameReceivedAt > 3000) {
-        state.status = 'stale';
-        pushStatus();
-      }
-    }, 3500);
-  }
 }
-
-function pushStatus() {
-  const payload = JSON.stringify({ now: Date.now(), status: publicStatus() });
-  for (const res of sseClients) {
-    try { res.write('event: status\ndata: ' + payload + '\n\n'); } catch (_) {}
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Triggerable actions
-// ---------------------------------------------------------------------------
 function matchActionKeys(actions) {
   const find = (re) => {
     const hit = actions.find(a => re.test(a.actionName || ''));
@@ -479,8 +510,12 @@ function matchActionKeys(actions) {
   };
   return {
     couple: find(/vector_decoupling_toggle|toggle_coupling/i),
-    cruise: find(/ifcs_toggle_cruise|toggle_cruise/i),
-    gear: find(/landing_system|landing_gear|deploy_landing/i),
+    cruise: find(/ifcs_toggle_cruise|toggle_cruise|ifcs_throttle_set_sticky/i),
+    cruise_off: find(/ifcs_throttle_set_normal/i),
+    speed_limiter_toggle: find(/ifcs_speed_limiter_toggle/i),
+    speed_limiter_up: find(/ifcs_speed_limiter_up/i),
+    speed_limiter_down: find(/ifcs_speed_limiter_down/i),
+    gear: find(/^v_toggle_landing_(system|gear)$/i),
     vtol: find(/vtol_toggle/i),
     master_scm: find(/master_mode_set_scm/i),
     master_nav: find(/master_mode_set_nav|master_mode_set_navigation/i),
@@ -495,69 +530,58 @@ function matchActionKeys(actions) {
   };
 }
 
-function refreshActions(cb) {
-  if (DEMO) { if (cb) cb(); return; }
-  const client = new TelemetryClient(gameEndpoint(), grpc.credentials.createInsecure());
-  client.listTriggerableActions({}, authMeta(), { deadline: Date.now() + 4000 }, (err, res) => {
-    try { client.close(); } catch (_) {}
-    if (err) {
-      state.lastError = `actions: ${err.details || err.message}`;
-      if (cb) cb(err);
-      return;
+
+let actionRead=null;
+function refreshActions(cb=()=>{}){
+  if(updating||!state.connected||!control.active){cb(Error('offline'));return;}
+  if(DEMO){control.setCapabilities(state.actions);cb();return;}
+  const key=control.contextKey(),version=control.version;
+  if(actionRead?.version===version){
+    actionRead.waiters.push(cb);
+    return;
+  }
+  const read={version,waiters:[cb]};
+  actionRead=read;
+  const client=new TelemetryClient(gameEndpoint(),grpc.credentials.createInsecure());
+  client.listTriggerableActions({},authMeta(),{deadline:Date.now()+4000},(err,response)=>{
+    client.close();
+    if(read===actionRead)actionRead=null;
+    if(version!==control.version||key!==control.contextKey())err=Error('stale');
+    const list=(response?.actions||[]).map(a=>({actionName:a.actionName,category:a.category,holdable:!!a.holdable}));
+    if(!err&&control.setCapabilities(list,key,Date.now(),version)){
+      state.actions=list;state.actionsFetchedAt=Date.now();state.actionKeys=matchActionKeys(list);pushStatus();
     }
-    const list = (res.actions || []).map(a => ({
-      actionName: a.actionName, category: a.category, holdable: !!a.holdable,
-    }));
-    state.actions = list;
-    state.actionsFetchedAt = Date.now();
-    state.actionKeys = matchActionKeys(list);
-    try { fs.writeFileSync(path.join(__dirname, 'actions-cache.json'), JSON.stringify({ fetchedAt: state.actionsFetchedAt, keys: state.actionKeys, actions: list }, null, 2)); } catch (_) {}
-    pushStatus();
-    if (cb) cb(null, list);
+    for(const reply of read.waiters)reply(err);
   });
 }
-
-function loadActionsCache() {
-  try {
-    const c = JSON.parse(fs.readFileSync(path.join(__dirname, 'actions-cache.json'), 'utf8'));
-    if (c && c.actions) { state.actions = c.actions; state.actionKeys = c.keys || {}; state.actionsFetchedAt = c.fetchedAt || 0; }
-  } catch (_) {}
-}
-
-function triggerAction(actionName, holdMs, cb) {
-  if (DEMO) { cb(null, { status: 'TRIGGER_GAME_ACTION_STATUS_OK', message: 'demo' }); return; }
-  let hm = Number(holdMs) || 0;
-  // hold_ms is only valid for actions the game marks holdable; a client long-press that is just a
-  // local hold-to-confirm (e.g. self-destruct / eject) arrives here as a tap instead
-  const meta = (state.actions || []).find((a) => a && a.actionName === actionName);
-  if (hm > 0 && meta && meta.holdable === false) hm = 0;
-  const client = new TelemetryClient(gameEndpoint(), grpc.credentials.createInsecure());
-  const req = { actionName };
-  if (hm) req.holdMs = hm;
-  client.triggerGameAction(req, authMeta(), { deadline: Date.now() + 4000 }, (err, res) => {
-    try { client.close(); } catch (_) {}
-    if (err) { cb(err); return; }
-    if (hm > 0 && res && String(res.status).indexOf('HOLD_NOT_ALLOWED') >= 0) {
-      // the game rejected hold_ms (list cache was stale / action not holdable): retry as a plain tap
-      triggerAction(actionName, 0, cb);
-      return;
-    }
-    cb(null, res);
+function triggerAction(actionName,holdMs,cb){
+  if(DEMO){
+    if(process.env.SB_DEMO_ACTION_LOG)fs.appendFileSync(process.env.SB_DEMO_ACTION_LOG,JSON.stringify({actionName,holdMs})+'\n');
+    return cb(null,{status:'TRIGGER_GAME_ACTION_STATUS_OK',message:'demo'});
+  }
+  const client=new TelemetryClient(gameEndpoint(),grpc.credentials.createInsecure(),{'grpc.enable_retries':0});
+  const request={actionName};
+  if(holdMs>0)request.holdMs=holdMs;
+  return client.triggerGameAction(request,authMeta(),{deadline:Date.now()+4000},(err,response)=>{
+    client.close();cb(err,response);
   });
 }
-
-// ---------------------------------------------------------------------------
-// Demo mode (for UI preview without the game running)
-// ---------------------------------------------------------------------------
 function startDemo() {
   const demoFile = path.join(__dirname, 'demo-frame.json');
   const frame = JSON.parse(fs.readFileSync(demoFile, 'utf8'));
   state.connected = true;
   state.status = 'live';
   state.actionKeys = { couple: 'v_ifcs_vector_decoupling_toggle', cruise: '', gear: 'v_deploy_landing_system', vtol: 'v_vtol_toggle', master_scm: 'v_master_mode_set_scm', master_nav: 'v_master_mode_set_nav', power_master: 'v_power_toggle', power_weapons: 'v_power_toggle_weapons', power_thrusters: 'v_power_toggle_thrusters', power_shields: 'v_power_toggle_shields' };
-  let seq = 0;
+  state.actions = [...new Set([...Object.keys(control.metaMap || {}),...Object.values(state.actionKeys),'v_open_all_doors','v_power_set_thrusters_on','v_power_set_thrusters_off','v_power_set_on','v_power_set_off'])].filter(Boolean).filter((id) => !id.startsWith('__')).map((id) => {
+    const m = control.metaMap[id] || {};
+    return { actionName: id, category: m.icon || 'action', holdable: /invoke_ping|scanning_trigger_scan/.test(id) };
+  });
+  state.actionsFetchedAt = Date.now();
+  onFrame(frame);
+  let seq = 1;
   setInterval(() => {
     seq++;
+    if(seq%400===0){state.actionsFetchedAt=Date.now();control.setCapabilities(state.actions);}
     frame.header.sequence = String(seq);
     onFrame(frame);
   }, 50);
@@ -575,208 +599,255 @@ const MIME = {
   '.png': 'image/png',
   '.ico': 'image/x-icon',
   '.webmanifest': 'application/manifest+json',
+  '.sig':'text/plain; charset=us-ascii',
 };
 
-const CORS_HEADERS = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'X-MFD-Token, Content-Type',
-  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-  // 17.0.4: allow the Windows exe (https://starbox.local) to reach this bridge over LAN HTTP
-  'Access-Control-Allow-Private-Network': 'true',
-  'Access-Control-Max-Age': '600',
-};
-function sendJson(res, obj, code = 200) {
-  const body = JSON.stringify(obj);
-  res.writeHead(code, Object.assign({ 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, CORS_HEADERS));
-  res.end(body);
+const allowOrigins=new Set((process.env.SB_PANEL_ORIGINS||'').split(',').filter(Boolean));
+// Reserved origins for the two native WebViews. Device approval still requires a local request.
+allowOrigins.add('https://starbox.local');
+allowOrigins.add('http://starbox.harmony.invalid');
+const voiceSettingNames=new Set([
+  'mute','volume','voice_id','voice_fx','voice_rate','sfx_enabled','squad_alerts','preset','language',
+  'alert_frequency','cooldown_seconds','shield_critical_pct','hydrogen_fuel_low_pct','quantum_fuel_low_pct',
+  'thirst_low_pct','hunger_low_pct','countermeasure_low_count','hf_alert_freqs',
+]);
+function sendJson(res,obj,code=200) {
+  if(res.headersSent||res.destroyed)return;
+  res.writeHead(code,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});
+  res.end(JSON.stringify(obj));
 }
-
-function serveStatic(req, res, urlPath) {
-  let rel = decodeURIComponent(urlPath.split('?')[0]);
-  if (rel === '/' || rel === '') rel = '/index.html';
-  const filePath = path.normalize(path.join(PUBLIC_DIR, rel));
-  if (!filePath.startsWith(PUBLIC_DIR)) { res.writeHead(403); res.end('forbidden'); return; }
-  fs.readFile(filePath, (err, buf) => {
-    if (err) { res.writeHead(404); res.end('not found'); return; }
-    const ext = path.extname(filePath).toLowerCase();
-    res.writeHead(200, {
-      'Content-Type': MIME[ext] || 'application/octet-stream',
-      'Cache-Control': (ext === '.html' || ext === '.webmanifest' || path.basename(filePath) === 'sw.js') ? 'no-cache' : 'public, max-age=300',
-      'Access-Control-Allow-Origin': '*',
-    });
+// The iOS QR entry links to the ordinary LAN WebLink with "#ios". Only iPhone/iPad Safari
+// navigations receive this tiny helper, and only when that fragment is present: the normal
+// web page stays byte-identical for the signed manifest checks and for every other client.
+// It waits for the existing "Game link" panel and presses its pairing button once; the PC
+// still has to approve the request, and the fragment is removed so a refresh is not a retry.
+const iosAutoPair = `(function(){
+  if(location.hash!=='#ios')return;
+  try{history.replaceState(null,'',location.pathname+location.search);}catch(e){}
+  // A freshly scanned iPhone should land on the pairing panel, not the four-tap tutorial.
+  // Existing remembered devices keep their saved tutorial state untouched.
+  try{if(!localStorage.getItem('starbox.pairedDevice.v2'))localStorage.setItem('sb_tutorial_v1','1');}catch(e){}
+  var tries=0,started=false;
+  function tick(){
+    if(started)return;
+    tries++;
+    var modal=document.getElementById('linkModal'),ok=document.getElementById('linkOk'),host=document.getElementById('inHost');
+    if(modal&&!modal.hidden&&ok&&!ok.disabled&&host&&host.value){started=true;try{ok.click();}catch(e){}return;}
+    if(tries<600)setTimeout(tick,250);
+  }
+  if(document.readyState==='complete')tick();else window.addEventListener('load',tick,{once:true});
+  setTimeout(tick,800);
+})();`;
+function serveStatic(req,res,pathname){
+  if(!['GET','HEAD'].includes(req.method))return sendJson(res,{ok:false},405);
+  let rel;
+  try{rel=decodeURIComponent(pathname==='/'?'index.html':pathname.slice(1));}
+  catch{return sendJson(res,{ok:false},400);}
+  if(!rel||rel.includes('\\')||rel.includes(':')||rel.includes('\0')||rel.split('/').some(v=>v.startsWith('.')))
+    return sendJson(res,{ok:false},400);
+  const file=path.resolve(PUBLIC_DIR,rel);
+  if(!file.startsWith(PUBLIC_DIR+path.sep))return sendJson(res,{ok:false},403);
+  fs.readFile(file,(err,buf)=>{
+    if(err)return sendJson(res,{ok:false},404);
+    if(rel==='index.html'&&/iPhone|iPad|iPod/i.test(req.headers['user-agent']||'')){
+      const html=buf.toString('utf8'),cut=html.lastIndexOf('</body>');
+      if(cut>=0)buf=Buffer.from(html.slice(0,cut)+'<script>'+iosAutoPair+'</'+'script>'+html.slice(cut),'utf8');
+    }
+    res.writeHead(200,{'Content-Type':MIME[path.extname(file).toLowerCase()]||'application/octet-stream',
+      'Cache-Control':'no-cache, must-revalidate','Content-Length':buf.length});
     res.end(buf);
   });
 }
-
-// ---------------------------------------------------------------------------
-// App update check (public, read-only): the Android app asks the bridge first so an update can
-// be found even on a LAN without internet; the bridge proxies GitHub's latest release.
-// ---------------------------------------------------------------------------
-const UPDATE_REPO = 'Fuyoo-SC/StarBox';
-let updateCache = { at: 0, data: null };
-function fetchLatestRelease(cb) {
-  const now = Date.now();
-  if (updateCache.data && now - updateCache.at < 5 * 60 * 1000) { cb(updateCache.data); return; }
-  let done = false;
-  const finish = (d) => { if (done) return; done = true; cb(d); };
-  // Fallback when api.github.com is unreachable: follow the public releases/latest redirect and
-  // read the tag from the final URL (still works on networks where only the API is blocked).
-  const fallbackByRedirect = () => {
-    if (done) return;
-    const u = new URL(`https://github.com/${UPDATE_REPO}/releases/latest`);
-    const rq = https.get({
-      hostname: u.hostname,
-      path: u.pathname,
-      headers: { 'User-Agent': 'StarBoxBridge/' + VERSION },
-    }, (r) => {
-      r.resume();
-      const loc = String(r.headers && r.headers.location || '');
-      const m = loc.match(/\/releases\/tag\/([^/?#]+)/);
-      if (!m) { finish(null); return; }
-      const tag = decodeURIComponent(m[1]);
-      const latest = tag.replace(/^v/i, '');
-      if (!latest) { finish(null); return; }
-      const data = {
-        ok: true, latest, tag,
-        htmlUrl: loc.startsWith('http') ? loc : `https://github.com/${UPDATE_REPO}/releases/tag/${encodeURIComponent(tag)}`,
-        apkUrl: `https://github.com/${UPDATE_REPO}/releases/download/${encodeURIComponent(tag)}/StarBox.apk`,
-        hapUrl: '', notes: '',
-      };
-      updateCache = { at: Date.now(), data };
-      finish(data);
-    });
-    rq.setTimeout(6000, () => { try { rq.destroy(); } catch (_) {} finish(null); });
-    rq.on('error', () => finish(null));
-  };
-  // Static manifest mirrors (China-friendly) before trying the GitHub web redirect.
-  const manifestUrls = [
-    `https://cdn.jsdelivr.net/gh/${UPDATE_REPO}@main/version.json`,
-    `https://fastly.jsdelivr.net/gh/${UPDATE_REPO}@main/version.json`,
-    `https://gcore.jsdelivr.net/gh/${UPDATE_REPO}@main/version.json`,
-    `https://testingcf.jsdelivr.net/gh/${UPDATE_REPO}@main/version.json`,
-    `https://raw.githubusercontent.com/${UPDATE_REPO}/main/version.json`,
-  ];
-  let mi = 0;
-  const fallbackByManifest = () => {
-    if (done) return;
-    if (mi >= manifestUrls.length) { fallbackByRedirect(); return; }
-    const mu = manifestUrls[mi++];
-    const mr = https.get(mu, { headers: { 'User-Agent': 'StarBoxBridge/' + VERSION } }, (r) => {
-      let body = '';
-      r.setEncoding('utf8');
-      r.on('data', (c) => { body += c; if (body.length > 256 * 1024) { try { mr.destroy(); } catch (_) {} } });
-      r.on('end', () => {
-        try {
-          const j = JSON.parse(body);
-          let latest = String(j.version || '').trim().replace(/^v/i, '');
-          if (!latest) { fallbackByManifest(); return; }
-          const data = {
-            ok: true, latest, tag: j.tag || ('v' + latest),
-            htmlUrl: j.htmlUrl || `https://github.com/${UPDATE_REPO}/releases/latest`,
-            apkUrl: j.apkUrl || '', hapUrl: j.hapUrl || '', notes: String(j.notes || ''),
-          };
-          updateCache = { at: Date.now(), data };
-          finish(data);
-        } catch (_) { fallbackByManifest(); }
-      });
-    });
-    mr.setTimeout(4000, () => { try { mr.destroy(); } catch (_) {} fallbackByManifest(); });
-    mr.on('error', () => fallbackByManifest());
-  };
-  const req = https.get({
-    hostname: 'api.github.com',
-    path: `/repos/${UPDATE_REPO}/releases/latest`,
-    headers: { 'User-Agent': 'StarBoxBridge/' + VERSION, 'Accept': 'application/vnd.github+json' },
-  }, (r) => {
-    let body = '';
-    r.setEncoding('utf8');
-    r.on('data', (c) => { body += c; if (body.length > 512 * 1024) { try { req.destroy(); } catch (_) {} } });
-    r.on('end', () => {
-      if (r.statusCode < 200 || r.statusCode >= 300) { fallbackByManifest(); return; }
-      try {
-        const j = JSON.parse(body);
-        const tag = String(j.tag_name || '').trim();
-        const latest = tag.replace(/^v/i, '');
-        if (!latest) { fallbackByManifest(); return; }
-        let apkUrl = '', hapUrl = '';
-        for (const a of (j.assets || [])) {
-          const nm = String(a.name || '').toLowerCase();
-          if (nm === 'starboxv.apk' || nm === 'starbox.apk') apkUrl = a.browser_download_url || '';
-          if (nm === 'starboxv.hap' || nm === 'starbox.hap') hapUrl = a.browser_download_url || '';
-        }
-        const data = {
-          ok: true,
-          latest,
-          tag: tag || ('v' + latest),
-          htmlUrl: j.html_url || `https://github.com/${UPDATE_REPO}/releases/latest`,
-          apkUrl,
-          hapUrl,
-          notes: String(j.body || '').slice(0, 2000),
-        };
-        updateCache = { at: Date.now(), data };
-        finish(data);
-      } catch (_) { fallbackByManifest(); }
-    });
-  });
-  req.setTimeout(6000, () => { try { req.destroy(); } catch (_) {} fallbackByManifest(); });
-  req.on('error', () => fallbackByManifest());
+function originAllowed(req,res){
+  const origin=req.headers.origin;
+  if(!origin)return true;
+  if(origin!=='http://'+req.headers.host&&!allowOrigins.has(origin))return false;
+  res.setHeader('Access-Control-Allow-Origin',origin);res.setHeader('Vary','Origin');
+  res.setHeader('Access-Control-Allow-Private-Network','true');
+  res.setHeader('Access-Control-Expose-Headers','X-Ship-Id, X-Ship-Rotation');
+  res.setHeader('Access-Control-Allow-Headers','Authorization, X-Device-Token, X-MFD-Token, X-MFD-Control-Token, Content-Type');
+  res.setHeader('Access-Control-Allow-Methods','GET, HEAD, POST, PATCH, OPTIONS');
+  res.setHeader('Access-Control-Max-Age','600');return true;
 }
-
-const server = http.createServer((req, res) => {
-  if (req.method === 'OPTIONS') {
-    res.writeHead(204, CORS_HEADERS);
-    res.end();
-    return;
+async function handle(req,res){
+  res.setHeader('X-Content-Type-Options','nosniff');
+  res.setHeader('Referrer-Policy','no-referrer');
+  res.setHeader('Cache-Control','no-store');
+  const dbgStart=Date.now();
+  let u;
+  try{u=new URL(req.url,'http://localhost');}catch{return sendJson(res,{ok:false},400);}
+  const p=u.pathname;
+  // 调试模式：API 请求摘要进入内存日志环（/api/debug/status 自己与 /events 长连接不记）
+  res.on('finish',()=>{
+    try{
+      if(p==='/api/debug/status'||p==='/events'||!p.startsWith('/api/'))return;
+      debugLog.push('http',req.method+' '+p+' → '+res.statusCode+' ('+(Date.now()-dbgStart)+'ms)',{status:res.statusCode,ms:Date.now()-dbgStart});
+    }catch(_){}
+  });
+  if(p==='/devices'||p.startsWith('/manage/')||p==='/api/local/devices'||p.startsWith('/api/local/devices/'))
+    return handleApproval({req,res,p,port:PORT,trust,sendJson,readJsonBody,diagnose:diagnostics,version:VERSION});
+  // 星桥窗口「设置」：本机语音模型状态/安装（仅回环 + 本机随机密钥，不向局域网暴露）
+  if(p==='/api/local/star'||p.startsWith('/api/local/star/')){
+    if(!localOnly(req,PORT)||!bridgeCallAllowed(req))
+      return sendJson(res,{ok:false,error:'请从星桥窗口查看语音模型'},403);
+    if(req.method!=='GET'&&syncUpdateState())
+      return sendJson(res,{ok:false,status:'STALE',updating:true,error:'星桥正在更新'},503);
+    const mapped='/api/assistant/star/'+p.slice('/api/local/star/'.length);
+    return voiceAssistant.handle(req,res,mapped,u,sendJson);
   }
-  const u = new URL(req.url, 'http://localhost');
-  const p = u.pathname;
-
-  // Everything that exposes telemetry or can trigger a game action needs the pairing secret.
-  // /api/status stays reachable without it, but only returns the discovery stub.
-  // /api/hello only answers an HMAC challenge, /api/pair trades the pairing code for the device token.
-  // /api/update only proxies the public GitHub release feed (no telemetry, no secrets).
-  const authed = authorized(req, u);
-  const publicApi = p === '/api/status' || p === '/api/hello' || p === '/api/pair' || p === '/api/update';
-  if ((p === '/events' || p.startsWith('/api/')) && !publicApi && !authed) {
-    sendJson(res, { ok: false, error: 'unauthorized', authRequired: true }, 401);
-    return;
+  if(!originAllowed(req,res))return sendJson(res,{ok:false,error:'请使用星桥地址或受信任的同源代理'},403);
+  if(req.method==='OPTIONS'){res.writeHead(204);return res.end();}
+  if(p==='/api/health')return sendJson(res,{ok:true,mfd:'starbox',version:VERSION,build:BUILD,protocol:2});
+  if(p==='/api/hello'){
+    const nonce=u.searchParams.get('nonce')||'';
+    if(!/^[a-zA-Z0-9_-]{8,64}$/.test(nonce))return sendJson(res,{ok:false},400);
+    return sendJson(res,{mfd:'starbox',version:VERSION,proof:trust.proof(u.searchParams.get('deviceId'),nonce)});
   }
-
-  if (p === '/events') {
-    res.writeHead(200, {
-      'Content-Type': 'text/event-stream; charset=utf-8',
-      'Cache-Control': 'no-cache, no-transform',
-      'Connection': 'keep-alive',
-      'X-Accel-Buffering': 'no',
-      'Access-Control-Allow-Origin': '*',
+  if(p==='/api/lan-autofill'||p==='/api/pair')
+    return sendJson(res,{ok:false,authRequired:true,error:'请在电脑端同意新设备配对'},410);
+  if(p==='/api/pair/request'||p==='/api/pair/status'){
+    if(req.method!=='POST')return sendJson(res,{ok:false},405);
+    const ip=req.socket.remoteAddress||'';
+    if(p.endsWith('request')&&pairBlocked(ip))return sendJson(res,{ok:false,error:'请稍后重试'},429);
+    return readJsonBody(req,res,2048,j=>{
+      try{
+        if(p.endsWith('status'))return sendJson(res,trust.status(j));
+        if(j.code&& !secretEqual(String(j.code),PAIRING_CODE)){
+          notePairFailure(ip);return sendJson(res,{ok:false,error:'配对码不匹配'},401);
+        }
+        const result=trust.request(j,ip);
+        if(j.code)pairFailures.delete(ip);
+        // 17.0.7 #28：开启「始终允许」时，配对申请一到就按人工同意的同一路径立即放行并记住设备；
+        // 不直接发 token——APK 走与人工点同意完全相同的 /api/pair/status 流程领取一次性 token。
+        if(trust.autoApprove()){
+          const decided=trust.decide({requestId:result.requestId,allow:true,remember:true});
+          Object.assign(result,{status:decided.status,deviceId:decided.deviceId});
+        }
+        return sendJson(res,result);
+      }catch(e){sendJson(res,{ok:false,error:e.status?e.message:'请检查星桥'},e.status||503);}
     });
-    res.write('retry: 1000\n\n');
-    sseClients.add(res);
-    // initial snapshot
-    res.write('event: status\ndata: ' + JSON.stringify({ now: Date.now(), status: publicStatus() }) + '\n\n');
-    if (state.frame) {
-      res.write('event: frame\ndata: ' + JSON.stringify({ now: Date.now(), status: publicStatus(), frame: state.frame }) + '\n\n');
+  }
+  if(p.startsWith('/api/squad/remote/')){
+    if(!squad)return sendJson(res,{ok:false},503);
+    return squad.handle(req,res,{deviceId:''});
+  }
+  if(p.startsWith('/updates/'))return updates.serve(p.slice(9),res);
+  if(p==='/app.apk'||p==='/StarBoxV.apk'||p==='/StarBox.apk')return updates.serve('StarBox.apk',res);
+  if(p==='/api/update'||p==='/api/bridge-update-check'){
+    const result=await updates.check(p==='/api/bridge-update-check'?'StarBridge.exe':u.searchParams.get('asset')||'StarBox-Web.zip');
+    return sendJson(res,result,result.ok?200:503);
+  }
+  if(!p.startsWith('/api/')&&p!=='/events')return serveStatic(req,res,p==='/favicon.ico'?'/icons/favicon.ico':p);
+  const device=trust.lookup(bearer(req));
+  if(p==='/api/status'){
+    const result=device?publicStatus(device.id):discoveryStatus();
+    if(localOnly(req,PORT)){
+      const localTrust=trust.list();
+      result.pendingCount=localTrust.requests.length;
+      result.trustReady=!localTrust.blocked;
+      result.runtimeStamp=process.env.STARBOX_RUNTIME_STAMP||'';
+      result.connected=state.connected;
+      result.hz=Number(state.hz.toFixed(1));
+      result.urls=lanUrls();
+      // 17.0.7 #28：本机授权页的「始终允许」开关当前值（publicStatus/discoveryStatus 均已附带）。
+      result.autoApprove=trust.autoApprove();
     }
-    // 2 秒状态心跳：让网页/桌面端及时发现桥接已关闭，也避免被 WebView2 的静默 SSE 断线拖住
-    const hb = setInterval(() => {
-      try { res.write('event: status\ndata: ' + JSON.stringify({ now: Date.now(), status: publicStatus() }) + '\n\n'); } catch (_) {}
-    }, 2000);
-    req.on('close', () => { clearInterval(hb); sseClients.delete(res); });
-    return;
+    return sendJson(res,result);
+  }
+  if(!device)return sendJson(res,{ok:false,error:'请先在电脑上同意配对',authRequired:true},401);
+  req.device=device;
+  // 17.0.7：APK 通缉键 → 游戏日志面板的数据源（条目化：启动/登录/加载/分片/游玩时长）
+  if(p==='/api/gamelog'&&req.method==='GET')
+    return sendJson(res,require('./game-log-detail').entriesSnapshot({
+      enabled:!DEMO,
+      file:u.searchParams.get('file')||'',
+      refresh:u.searchParams.get('refresh')==='1',
+    }));
+
+  if(p==='/api/game-log'&&req.method==='GET')
+    return sendJson(res,require('./game-log').snapshot({enabled:!DEMO}));
+  const deviceId=device.id,stillAuthorized=()=>trust.lookup(bearer(req))===device;
+  if(p==='/api/pair/logout'&&req.method==='POST')return sendJson(res,trust.revoke(deviceId));
+  if(p==='/events'&&req.method==='GET')return subscribe(req,res);
+  if(p==='/api/diagnostics'&&req.method==='GET')return sendJson(res,diagnostics());
+  // 调试模式：已配对设备可取的运行状态 + 日志环；清空日志
+  if(p==='/api/debug/status'&&req.method==='GET'){
+    let mem={};
+    try{const m=process.memoryUsage();mem={rssMB:+(m.rss/1048576).toFixed(1),heapUsedMB:+(m.heapUsed/1048576).toFixed(1),heapTotalMB:+(m.heapTotal/1048576).toFixed(1),externalMB:+(m.external/1048576).toFixed(1)};}catch(_){}
+    let star=null,assistant=null,social=null;
+    try{if(voiceAssistant.starStatus)star=voiceAssistant.starStatus();}catch(_){}
+    try{const a=voiceAssistant.status&&voiceAssistant.status();if(a)assistant={installed:!!a.installed,asrReady:!!a.asrReady,llmConfigured:!!a.llmConfigured,model:a.model||'',voiceprint:a.voiceprint||null};}catch(_){}
+    try{social=socialClient.summary();}catch(_){}
+    return sendJson(res,{ok:true,time:new Date().toISOString(),version:VERSION,build:BUILD,protocol:2,demo:DEMO,
+      uptimeSec:Math.round(process.uptime()),pid:process.pid,node:process.version,platform:process.platform,memory:mem,
+      device:{id:device.id,name:device.name,platform:device.platform,remember:!!device.remember},port:PORT,urls:lanUrls(),
+      sseClients:sseClients.size,
+      telemetry:{connected:!!state.connected,status:state.status,hz:Number(state.hz.toFixed(1)),lastError:state.lastError||'',frameReceivedAt:state.frameReceivedAt||0},
+      voice:{ready:!!voice.ready,starting:!!voice.starting},
+      trust:{blocked:!!trust.blocked,sessions:trust.sessions?trust.sessions.size:0},
+      star,assistant,social,diagnostics:diagnostics(),logs:debugLog.list(150)});
+  }
+  if(p==='/api/debug/clear'&&req.method==='POST'){debugLog.clear();return sendJson(res,{ok:true});}
+  if(req.method==='POST'&&syncUpdateState())return sendJson(res,{ok:false,status:'STALE',updating:true,
+    message:'电脑正在更新，请等待自检完成后再操作',error:'星桥正在更新'});
+  // 语音助手扩展包（v58 移植 + Star-80 模型管理）：挂在设备鉴权之后，只允许已配对设备访问
+  if(p.startsWith('/api/assistant/')){
+    if(syncUpdateState())return sendJson(res,{ok:false,status:'STALE',updating:true,error:'星桥正在更新'},503);
+    return voiceAssistant.handle(req,res,p,u,sendJson);
+  }
+  // 社交：/api/social/*（GET 更新期间仍可读，写操作受更新门禁）
+  if(p==='/api/social'||p.startsWith('/api/social/')){
+    if(req.method!=='GET'&&syncUpdateState())return sendJson(res,{ok:false,status:'STALE',updating:true,error:'星桥正在更新'},503);
+    return socialClient.handle(req,res,p,u,sendJson);
+  }
+  if(p.startsWith('/api/squad/')){
+    if(!squad)return sendJson(res,{ok:false,error:'小队服务未启动'},503);
+    return squad.handle(req,res,{deviceId,platform:device.platform.toLowerCase(),
+      stillAuthorized:()=>stillAuthorized()&&(req.method==='GET'||!syncUpdateState())});
+  }
+  if(p==='/api/ping')return sendJson(res,{ok:true,mfd:'starbox',version:VERSION,auth:true,deviceId,remember:device.remember});
+  if(p==='/api/start'||p==='/api/session')return sendJson(res,{ok:false,status:'UNAVAILABLE',
+    message:p.endsWith('start')?'请分别点按电源与引擎':'请在运行星桥的电脑上核对遥测设置'},410);
+  if(p==='/api/trigger'&&req.method==='POST'){
+    return readJsonBody(req,res,4096,async j=>{
+      const key=typeof j.key==='string'?j.key.trim():'';
+      const direct=typeof j.action==='string'?j.action.trim():'';
+      const resolved=Object.hasOwn(state.actionKeys,key)?state.actionKeys[key]:key;
+      // Composite tiles have no action of their own. Only an explicitly selected subkey is sent.
+      const name=key.startsWith('__')||(direct&&key&&direct!==resolved)?'':direct||resolved;
+      const r=await control.request(name,{deviceId,stillAuthorized:()=>stillAuthorized()&&!syncUpdateState(),
+        platform:device.platform.toLowerCase(),clientRequestId:j.clientRequestId,
+        token:j.token||req.headers['x-mfd-control-token'],confirmMs:j.confirmMs,holdMs:j.holdMs});
+      sendJson(res,{...r,error:r.ok?undefined:r.message});
+    });
+  }
+  if(p==='/api/actions'&&req.method==='GET'){
+    const reply=err=>{
+      if(!stillAuthorized())return sendJson(res,{ok:false,authRequired:true},401);
+      const ctl=control.controlPayload(deviceId);
+      sendJson(res,{ok:!err,error:err?'暂时无法获取当前席位动作':undefined,keys:err?{}:state.actionKeys,
+        actions:err?[]:state.actions,fetchedAt:state.actionsFetchedAt,token:ctl.token,control:ctl});
+    };
+    if(u.searchParams.get('fresh')==='1'||!control.active||!control.capSet.size||Date.now()-state.actionsFetchedAt>=30000)
+      return refreshActions(reply);
+    return reply();
+  }
+  if(p==='/api/ship-info'||p==='/api/ship-image'){
+    const m=ships.find(u.searchParams.get('cls'),u.searchParams.get('name'));
+    if(p==='/api/ship-info')return sendJson(res,m?{ok:true,...m}:{ok:false});
+    if(!m?.image)return sendJson(res,{ok:false,error:m?.error||'暂无已核验的对应舰图'},404);
+    const got=await ships.read(m);
+    if(!stillAuthorized())return sendJson(res,{ok:false},401);
+    if(!got)return sendJson(res,{ok:false,error:'舰图暂不可用'},502);
+    res.writeHead(200,{'Content-Type':got.type,'Content-Length':got.bytes.length,'X-Ship-Id':m.id,
+      'X-Ship-Rotation':String(m.rotate||0),'Cache-Control':'private, no-store'});
+    return res.end(got.bytes);
   }
 
-  if (p === '/api/status') { sendJson(res, authed ? publicStatus() : discoveryStatus()); return; }
-
-  // lightweight authenticated probe used by the desktop exe connection page
-  if (p === '/api/ping') {
-    sendJson(res, { ok: true, mfd: 'starbox', version: VERSION, auth: true, passphraseSource: passphraseSource() });
-    return;
-  }
-
-  // 按键音效（桥接电脑播放）：{kind:1..4预置 / 5自定义, volume:0..100, data?:base64, name?:文件扩展名}
   if (p === '/api/key-sound' && req.method === 'POST') {
     readJsonBody(req, res, 16 * 1024 * 1024, (j) => {
-      const kind = Math.max(0, Math.min(5, parseInt(j.kind, 10) || 0));
+      // 1–4 and 6–9 are preset tones synthesized by the bridge pipe; 5 is the uploaded custom sound.
+      const kind = Math.max(0, Math.min(9, parseInt(j.kind, 10) || 0));
       const volume = Math.max(0, Math.min(100, parseInt(j.volume, 10) || 0));
       if (kind <= 0 || volume <= 0) { sendJson(res, { ok: true, skipped: true }); return; }
       const msg = { kind, volume };
@@ -792,91 +863,26 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  if (p === '/api/update') {
-    fetchLatestRelease((data) => {
-      if (data && data.ok) sendJson(res, data);
-      else sendJson(res, { ok: false, error: 'update source unreachable' });
-    });
-    return;
-  }
-
-  // Challenge-response: a phone proves a candidate address is this bridge by checking the HMAC
-  // of a fresh nonce — no secret is sent. Only the real bridge knows the 128-bit device token.
-  if (p === '/api/hello') {
-    const nonce = u.searchParams.get('nonce') || '';
-    if (!/^[A-Za-z0-9_-]{8,64}$/.test(nonce)) { sendJson(res, { ok: false, error: 'bad nonce' }, 400); return; }
-    sendJson(res, { mfd: 'starbox', version: VERSION, proof: helloProof(nonce) });
-    return;
-  }
-
-  // Trade the six-digit pairing code for the long-lived device token (throttled per IP).
-  if (p === '/api/pair' && req.method === 'POST') {
-    const ip = (req.socket && req.socket.remoteAddress) || '?';
-    if (pairBlocked(ip)) { sendJson(res, { ok: false, error: 'too many attempts' }, 429); return; }
-    let body = '';
-    req.on('data', (c) => { body += c; if (body.length > 512) req.destroy(); });
-    req.on('end', () => {
-      let code = '';
-      try { code = String(JSON.parse(body || '{}').code || '').trim(); } catch (_) {}
-      if (tokenEquals(code, PAIRING_CODE)) {
-        pairFailures.delete(ip);
-        sendJson(res, { ok: true, token: DEVICE_TOKEN });
-      } else {
-        notePairFailure(ip);
-        sendJson(res, { ok: false, error: 'bad pairing code' }, 401);
-      }
-    });
-    return;
-  }
-
-  // native Android app download (phone browser: http://<PC-IP>:8787/app.apk or /StarBoxV.apk)
-  // Served straight from the project root, where build.ps1 leaves the signed StarBoxV.apk. In the
-  // release zip layout app/ lives one level deeper (StarBoxV/core/app) with StarBoxV.apk at the
-  // top of the extracted folder (StarBoxV/StarBoxV.apk), so check both parents.
-  if (p === '/app.apk' || p === '/StarBoxV.apk' || p === '/StarBox.apk') {
-    const apk = [path.join(__dirname, '..', 'StarBoxV.apk'), path.join(__dirname, '..', '..', 'StarBoxV.apk'),
-      path.join(__dirname, '..', 'StarBox.apk'), path.join(__dirname, '..', '..', 'StarBox.apk')]
-      .find((f) => fs.existsSync(f)) || path.join(__dirname, '..', 'StarBoxV.apk');
-    fs.readFile(apk, (err, buf) => {
-      if (err) { res.writeHead(404); res.end('apk not built yet'); return; }
-      res.writeHead(200, {
-        'Content-Type': 'application/vnd.android.package-archive',
-        'Content-Length': buf.length,
-        'Content-Disposition': 'attachment; filename="StarBoxV.apk"',
-        'Cache-Control': 'no-cache',
-      });
-      res.end(buf);
-    });
-    return;
-  }
-
-  // -------------------------------------------------------------------------
-  // 星声语音播报（VerseCopilot 内核）—— 与星盒共用这一个桥接和同一套配对令牌
-  // -------------------------------------------------------------------------
   if (p === '/api/voice/state' && req.method === 'GET') {
     voice.getState().then((r) => sendJson(res, r, 200));
     return;
   }
   if (p === '/api/voice/settings' && req.method === 'POST') {
-    readJsonBody(req, res, 16384, (j) => {
-      const payload = {};
-      for (const k of ['mute', 'volume', 'voice_id', 'voice_fx', 'voice_rate', 'sfx_enabled', 'preset', 'language', 'alert_frequency', 'cooldown_seconds', 'shield_critical_pct', 'hydrogen_fuel_low_pct', 'quantum_fuel_low_pct', 'thirst_low_pct', 'hunger_low_pct', 'countermeasure_low_count']) {
-        if (Object.prototype.hasOwnProperty.call(j, k)) payload[k] = j[k];
-      }
-      if (payload.preset && Object.keys(payload).length === 1) {
-        voice.call('preset', { preset: payload.preset }).then((r) => sendJson(res, r, 200));
-        return;
-      }
-      delete payload.preset;
-      voice.call('settings', payload).then((r) => sendJson(res, r, 200));
+    readJsonBody(req, res, 16384, async payload => {
+      const keys=Object.keys(payload);
+      if(!keys.length||keys.some(k=>!voiceSettingNames.has(k)))
+        return sendJson(res,{ok:false,error:'含有未支持的语音设置，整组设置未保存'},400);
+      // Apply the preset, then explicit overrides in one worker transaction.
+      const command=keys.length===1&&keys[0]==='preset'?'preset':'settings';
+      sendJson(res,await voice.call(command,payload));
     });
     return;
   }
   if (p === '/api/voice/toggle' && req.method === 'POST') {
     readJsonBody(req, res, 8192, (j) => {
       const key = String(j.key || '').trim();
-      if (!key) { sendJson(res, { ok: false, error: 'missing key' }, 400); return; }
-      voice.call('toggle', { key, value: !!j.value }).then((r) => sendJson(res, r, 200));
+      if (!key||typeof j.value!=='boolean') { sendJson(res, { ok: false, error: '语音开关无效' }, 400); return; }
+      voice.call('toggle', { key, value: j.value }).then((r) => sendJson(res, r, 200));
     });
     return;
   }
@@ -906,197 +912,58 @@ const server = http.createServer((req, res) => {
     });
     return;
   }
+  if (p === '/api/voice/status' && req.method === 'POST') {
+    voice.call('report', {}, 20000).then((r) => sendJson(res, r, 200));
+    return;
+  }
   if (p === '/api/voice/restart' && req.method === 'POST') {
     voice.call('restart', {}, 22000).then((r) => sendJson(res, r, 200));
     return;
   }
+  if (p === '/api/voice/speak' && req.method === 'POST') {
+    readJsonBody(req,res,4096,j=>{
+      const text=String(j.text||'').trim().slice(0,240);
+      if(!text||typeof voice.speak!=='function')return sendJson(res,{ok:false,error:'无可播报内容或语音未就绪'},400);
+      Promise.resolve(voice.speak(text,{ttl:j.ttl,priority:j.priority})).then(r=>sendJson(res,r||{ok:true})).catch(()=>sendJson(res,{ok:false,error:'播报失败'},503));
+    });
+    return;
+  }
   if (p === '/api/voice/autoland' && req.method === 'POST') {
-    readJsonBody(req, res, 4096, (j) => {
-      voice.call('autoland', { action: String(j.action || 'start') }, 12000).then((r) => sendJson(res, r, 200));
+    readJsonBody(req, res, 4096, async j => {
+      const result=await setLandingHint(j.action,deviceId,stillAuthorized);
+      sendJson(res,result);
     });
     return;
   }
 
-  if (p === '/api/ship-info') {
-    const m = findShip(u.searchParams.get('cls') || '', u.searchParams.get('name') || '');
-    sendJson(res, m ? Object.assign({ ok: true }, m) : { ok: false });
-    return;
-  }
 
-  if (p === '/api/ship-image') {
-    const cls = u.searchParams.get('cls') || '';
-    const name = u.searchParams.get('name') || '';
-    if (!cls && !name) { res.writeHead(404, { 'Content-Type': 'application/json' }); res.end('{"ok":false,"error":"missing cls"}'); return; }
-    const m = findShip(cls, name);
-    if (!m) { res.writeHead(404, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ ok: false, error: 'ship not found' })); return; }
-    fetchShipImage(m).then((got) => {
-      if (!got) { res.writeHead(502, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ ok: false, error: 'image fetch failed', id: m.id })); return; }
-      fs.readFile(got.file, (err, buf) => {
-        if (err) { res.writeHead(500); res.end('read error'); return; }
-        res.writeHead(200, { 'Content-Type': got.type, 'Content-Length': buf.length, 'Cache-Control': 'public, max-age=86400', 'X-Ship-Id': m.id });
-        res.end(buf);
-      });
-    });
-    return;
-  }
-
-  if (p === '/api/actions' && req.method === 'GET') {
-    // ?fresh=1: the caller knows the seat / turret context just changed — do not serve the cache
-    const force = u.searchParams.get('fresh') === '1';
-    const fresh = !force && state.actions.length > 0 && Date.now() - state.actionsFetchedAt < 45000;
-    if (fresh) { sendJson(res, { ok: true, keys: state.actionKeys, actions: state.actions, fetchedAt: state.actionsFetchedAt }); return; }
-    refreshActions((err) => {
-      if (err) { sendJson(res, { ok: false, error: String(err.details || err.message), keys: state.actionKeys, actions: state.actions }, 200); return; }
-      sendJson(res, { ok: true, keys: state.actionKeys, actions: state.actions, fetchedAt: state.actionsFetchedAt });
-    });
-    return;
-  }
-
-  // Telemetry interface: switch the passphrase (and optionally the telemetry endpoint) this bridge
-  // uses to talk to the game, then reconnect. Lets one phone drive another player's own game.
-  if (p === '/api/session' && req.method === 'POST') {
-    let body = '';
-    req.on('data', (c) => { body += c; if (body.length > 4096) req.destroy(); });
-    req.on('end', () => {
-      let j = {};
-      try { j = JSON.parse(body || '{}'); } catch (_) {}
-      if (typeof j.passphrase === 'string') passphraseOverride = j.passphrase.trim() || null;
-      if (typeof j.endpoint === 'string') endpointOverride = j.endpoint.trim() || null;
-      if (streamCall) { const c = streamCall; streamCall = null; try { c.cancel(); } catch (_) {} }
-      if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
-      state.connected = false;
-      state.frameTimes = [];
-      state.hz = 0;
-      state.status = 'connecting';
-      state.lastError = '';
-      state.actions = [];
-      state.actionsFetchedAt = 0;
-      pushStatus();
-      if (!DEMO) {
-        connectStream();
-        refreshActions(() => pushStatus());
-        // 让星声引擎跟随新的遥测口令 / 地址
-        setTimeout(() => { voice.relink().catch(() => {}); }, 60);
-      }
-      sendJson(res, { ok: true, passphraseSource: passphraseSource(), endpoint: gameEndpoint() }, 200);
-    });
-    return;
-  }
-
-  if (p === '/api/trigger' && req.method === 'POST') {
-    let body = '';
-    req.on('data', (c) => { body += c; if (body.length > 4096) req.destroy(); });
-    req.on('end', () => {
-      let j = {};
-      try { j = JSON.parse(body || '{}'); } catch (_) {}
-      const key = j.key || '';
-      const actionName = j.action || state.actionKeys[key] || '';
-      if (!actionName) { sendJson(res, { ok: false, error: 'no matching action available' }, 200); return; }
-      // Keyboard-simulation actions were removed from StarBox. Reject them at
-      // the bridge boundary too, not just in the UI.
-      const retired = new Set([
-        'autoland', 'autoland_hotkey', 'power_pips_hotkeys',
-        'shields_inc', 'shields_max', 'thrusters_inc', 'thrusters_max',
-        'weapons_inc', 'weapons_max', 'reset_balance',
-      ]);
-      if (retired.has(String(actionName).trim().toLowerCase())) {
-        sendJson(res, { ok: false, error: 'action_unavailable_no_key_simulation', action: actionName }, 403);
-        return;
-      }
-      triggerAction(actionName, j.holdMs || 0, (err, r) => {
-        if (err) { sendJson(res, { ok: false, error: String(err.details || err.message), action: actionName }, 200); return; }
-        sendJson(res, { ok: r.status === 'TRIGGER_GAME_ACTION_STATUS_OK', action: actionName, status: r.status, message: r.message });
-      });
-    });
-    return;
-  }
-
-  // 浏览器会绕过页面里的 <link rel="icon"> 直接请求根路径 /favicon.ico：明确返回星盒星标并禁用缓存
-  if (p === '/favicon.ico') {
-    fs.readFile(path.join(PUBLIC_DIR, 'icons', 'favicon.ico'), (err, buf) => {
-      if (err) { res.writeHead(404); res.end('not found'); return; }
-      res.writeHead(200, { 'Content-Type': 'image/x-icon', 'Cache-Control': 'no-cache, no-store, must-revalidate', 'Access-Control-Allow-Origin': '*' });
-      res.end(buf);
-    });
-    return;
-  }
-
-  serveStatic(req, res, p);
-});
-
-// ---------------------------------------------------------------------------
-// Boot
-// ---------------------------------------------------------------------------
-function printPairingBanner() {
-  console.log('');
-  console.log('  ==================================================');
-  console.log('');
-  console.log(`        配对码 PAIRING CODE :   ${PAIRING_CODE}`);
-  console.log('');
-  console.log('     手机右上角「游戏连接」填入这 6 位数字（重启不变）');
-  console.log('');
-  console.log('  ==================================================');
-  console.log('');
+  return sendJson(res,{ok:false,error:'未知接口'},404);
 }
-loadActionsCache();
-loadShipIndex();
-if (DEMO) startDemo();
-server.on('error', (err) => {
-  if (err && err.code === 'EADDRINUSE') {
-    console.log('');
-    console.log(`[sc-mfd] 端口 ${PORT} 已被占用 —— 另一个桥接服务已经在运行，无需重复启动。`);
-    console.log('[sc-mfd] 请直接使用已运行的那个窗口 / 关闭本窗口即可；配对码如下：');
-    printPairingBanner();
-    process.exit(0);
-  }
-  console.error('[sc-mfd] server error:', err);
+const server=http.createServer((req,res)=>{
+  handle(req,res).catch(()=>{if(res.headersSent)res.destroy();else sendJson(res,{ok:false,error:'暂时无法处理，请在星桥检查状态'},500);});
+});
+server.on('error',err=>{
+  console.error(err.code==='EADDRINUSE'?'星桥端口被占用，请检查其他实例。':'星桥无法监听，请检查本机网络。');
   process.exit(1);
 });
-server.listen(PORT, '0.0.0.0', () => {
-  console.log(`[sc-mfd] v${VERSION} listening on http://0.0.0.0:${PORT}  (${DEMO ? 'DEMO' : 'LIVE bridge → ' + GAME_ENDPOINT})`);
-  for (const u of lanUrls()) console.log(`[sc-mfd] LAN: ${u.url}  (${u.name})`);
-  printPairingBanner();
-  if (!DEMO) {
-    const profiles = profile.refreshProfiles();
-    if (profiles.length) console.log(`[sc-mfd] 游戏配置: ${profiles[0]}`);
-    if (!getPassphrase()) {
-      if (profiles.length) {
-        console.log('[sc-mfd] 提示：已找到游戏配置，但里面还没有遥测口令。');
-        console.log('[sc-mfd]       请在游戏设置里打开 Game Telemetry；保存后本窗口会自动读取，无需重启或改配置。');
-      } else {
-        console.log('[sc-mfd] 提示：没找到游戏配置文件 (attributes.xml)，暂时也没有遥测口令。');
-        console.log('[sc-mfd]       请在游戏设置里打开 Game Telemetry（保存后会自动识别，无需重启）；');
-        console.log('[sc-mfd]       若游戏装在非常规目录，可设 SC_ATTRIBUTES=<attributes.xml 完整路径> 手动指定。');
-      }
-    }
-  }
-  console.log('[sc-mfd] 非官方工具 · 与 RSI / CIG 无关 · Unofficial fan tool, not affiliated with RSI or CIG');
-  console.log('');
-  if (!DEMO) {
-    connectStream();
-    // 星声引擎随后台桥接一起预热，不阻塞手机连接；状态通过 /api/voice/state 查询
-    voice.ensureReadyAndConnected()
-      .then(() => voice.getState())
-      .then((vs) => {
-        const eng = vs && vs.engine ? vs.engine : {};
-        if (eng.ready) console.log(`[starvoice] 语音引擎已就绪 (${eng.python === 'bundled' ? '内置 Python' : '系统 Python'}, pid ${eng.pid || '?'})`);
-        else console.log(`[starvoice] 语音引擎暂不可用: ${eng.error || 'unknown'}`);
-      })
-      .catch((e) => console.log(`[starvoice] 语音引擎启动失败: ${e.message}`));
-    // keep the triggerable action list fresh while connected
-    setInterval(() => {
-      if (state.connected && Date.now() - state.actionsFetchedAt > 30000) refreshActions();
-    }, 5000);
-    // report stale/offline status periodically
-    setInterval(() => {
-      if (state.status === 'live' && Date.now() - state.frameReceivedAt > 3000) { state.status = 'stale'; pushStatus(); }
-    }, 1500);
-  }
+server.listen(PORT,process.env.SB_BIND||(DEMO?'127.0.0.1':'0.0.0.0'),()=>{
+  console.log('StarBridge '+VERSION+' | '+(DEMO?'模拟遥测':'本机游戏遥测'));
+  console.log('电脑设备管理 http://127.0.0.1:'+PORT+'/devices');
+  for(const lan of lanUrls())if(!DEMO)console.log('面板 '+lan.url);
+  if(DEMO){startDemo();return;}
+  connectStream();
+  voice.ensureReadyAndConnected().catch(()=>console.warn('星声未就绪，请检查语音运行环境。'));
+  setInterval(()=>{if(state.connected&&Date.now()-state.actionsFetchedAt>30000)refreshActions();},5000);
+  setInterval(()=>{if(state.status==='live'&&Date.now()-state.frameReceivedAt>3000)lost('stale');},500);
 });
-
-function shutdownVoice() {
-  try { voice.shutdown(); } catch (_) {}
+function shutdown(){
+  for(const c of sseClients)c.end();
+  try{socialClient.shutdown();}catch{}
+  try{squad?.close();}catch{}
+  try{voiceAssistant.shutdown();}catch{}
+  try{voice.shutdown();}catch{}
+  server.close();
+  setTimeout(()=>process.exit(0),250).unref();
 }
-process.on('SIGINT', () => { shutdownVoice(); setTimeout(() => process.exit(0), 200); });
-process.on('SIGTERM', () => { shutdownVoice(); setTimeout(() => process.exit(0), 200); });
-process.on('exit', shutdownVoice);
+process.on('SIGINT',shutdown);process.on('SIGTERM',shutdown);
+process.on('exit',()=>{try{voiceAssistant.shutdown();socialClient.shutdown();}catch{}try{voice.shutdown();}catch{}});

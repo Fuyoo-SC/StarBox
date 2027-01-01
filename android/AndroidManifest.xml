@@ -1,14 +1,27 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.fuyoo.starbox"
-    android:versionCode="51"
-    android:versionName="17.0.5">
+    android:versionCode="90"
+    android:versionName="17.0.6-Alpha1260101_1">
 
     <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="34" />
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- 17.0.6-Alpha1261231_1 #17b：扫码连接星桥（电脑星桥连接终端页显示的二维码） -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <!-- 17.0.7：后台遥测保活前台服务（已配对连接期间维持 SSE 遥测流，断开即停） -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
 
     <application
         android:allowBackup="false"
@@ -20,17 +33,36 @@
         android:supportsRtl="false"
         android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen"
         android:usesCleartextTraffic="true">
+        <receiver android:name=".InstallReceiver" android:exported="false" />
+        <!-- 17.0.7：已配对连接期间保活遥测的低重要性前台服务（通知逻辑仍在主进程 MainActivity） -->
+        <service
+            android:name=".BridgeService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
         <activity
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize|density|uiMode"
             android:exported="true"
             android:launchMode="singleTask"
-            android:screenOrientation="sensor"
+            android:screenOrientation="sensorLandscape"
             android:windowSoftInputMode="adjustResize|stateHidden">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- 17.0.6-Alpha1261231_1 #17b：扫码连接星桥（全屏取景识别星桥二维码，横屏与主界面一致） -->
+        <activity
+            android:name=".QrScanActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize|density|uiMode"
+            android:exported="false"
+            android:screenOrientation="sensorLandscape" />
+        <!-- 社交：世界/小队/好友/众生相/我的（原生 View 界面，经桥接 /api/social/* 访问） -->
+        <activity
+            android:name=".SocialActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize|density|uiMode"
+            android:exported="false"
+            android:screenOrientation="sensorLandscape"
+            android:windowSoftInputMode="adjustResize|stateHidden" />
     </application>
 </manifest>

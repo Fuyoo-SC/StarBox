@@ -1,0 +1,7 @@
+﻿来源编号,起点星系,起点,起点 UUID,终点星系,终点,终点 UUID,依据,起点轨道 ID,终点轨道 ID,方向,代价,适用游戏版本,实机状态
+1,Stanton,Pyro Gateway,59b22155-405f-4785-9f73-d2028b46f5c3,Pyro,Stanton Gateway,a1b8a311-6465-45dc-873d-e8d06d4372df,https://api.uexcorp.uk/2.0/jump_points,360,398,起点至终点,1 跳，未估算燃料及时间,5.0.0-LIVE.13486822,仅据社区连通记录，游戏内手动复核
+2,Pyro,Stanton Gateway,a1b8a311-6465-45dc-873d-e8d06d4372df,Stanton,Pyro Gateway,59b22155-405f-4785-9f73-d2028b46f5c3,https://api.uexcorp.uk/2.0/jump_points,398,360,起点至终点,1 跳，未估算燃料及时间,5.0.0-LIVE.13486822,仅据社区连通记录，游戏内手动复核
+3,Nyx,Pyro Gateway,a66119fa-6d93-4e56-bcd1-c9bd2c50beb7,Pyro,Nyx Gateway,2cc61d92-b7bc-4533-9b97-6a32482a28f1,https://api.uexcorp.uk/2.0/jump_points,396,395,起点至终点,1 跳，未估算燃料及时间,5.0.0-LIVE.13486822,仅据社区连通记录，游戏内手动复核
+4,Nyx,Stanton Gateway,6396623a-61bd-4ced-9c8b-77c47753ef8f,Stanton,Nyx Gateway,e1501a68-09e5-472e-93a4-01efcde8c8f8,https://api.uexcorp.uk/2.0/jump_points,397,394,起点至终点,1 跳，未估算燃料及时间,5.0.0-LIVE.13486822,仅据社区连通记录，游戏内手动复核
+5,Stanton,Nyx Gateway,e1501a68-09e5-472e-93a4-01efcde8c8f8,Nyx,Stanton Gateway,6396623a-61bd-4ced-9c8b-77c47753ef8f,https://api.uexcorp.uk/2.0/jump_points,394,397,起点至终点,1 跳，未估算燃料及时间,5.0.0-LIVE.13486822,仅据社区连通记录，游戏内手动复核
+6,Pyro,Nyx Gateway,2cc61d92-b7bc-4533-9b97-6a32482a28f1,Nyx,Pyro Gateway,a66119fa-6d93-4e56-bcd1-c9bd2c50beb7,https://api.uexcorp.uk/2.0/jump_points,395,396,起点至终点,1 跳，未估算燃料及时间,5.0.0-LIVE.13486822,仅据社区连通记录，游戏内手动复核

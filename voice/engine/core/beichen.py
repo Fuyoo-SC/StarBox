@@ -17,10 +17,9 @@ import threading
 import time
 import wave
 
-from .softvoice import CRITICAL_PHRASES, normalize_for_softvoice
+from .softvoice import CRITICAL_PHRASES, find_voice_runtime, normalize_for_softvoice
 
 DEFAULT_RATE = 185.0
-EXTERNAL_HANDOFF_EXE = Path(r"Beichen\Beichen.exe")
 
 
 def _split_for_clarity(text: str, max_len: int = 24) -> list[str]:
@@ -63,18 +62,7 @@ def _concat_wavs(parts: list[Path], out_path: Path, pause_ms: int = 160) -> None
 
 
 def find_exe(root: Path) -> Path | None:
-    candidates = (
-        root / "Beichen" / "Beichen.exe",
-        root / "personal" / "Beichen" / "Beichen.exe",
-        EXTERNAL_HANDOFF_EXE,
-    )
-    for cand in candidates:
-        try:
-            if cand.is_file():
-                return cand
-        except OSError:
-            continue
-    return None
+    return find_voice_runtime(root, "Beichen", "beichen.npz")
 
 
 def cache_file(folder: Path, text: str, rate: float) -> Path:
@@ -86,9 +74,10 @@ def cache_file(folder: Path, text: str, rate: float) -> Path:
 class BeichenWorker:
     """One serialized persistent `--daemon` process per SpeechQueue."""
 
-    def __init__(self) -> None:
+    def __init__(self, roots=()) -> None:
         self._lock = threading.Lock()
         self._child: subprocess.Popen | None = None
+        self._roots = tuple(roots)
 
     def _start(self, exe: Path) -> subprocess.Popen:
         exe = exe.resolve()
@@ -192,7 +181,7 @@ class BeichenWorker:
             target = cache_file(folder, text, rate)
             if target.exists() and target.stat().st_size > 44:
                 return target
-            exe = find_exe(folder.parent)
+            exe = next((p for root in (self._roots or (folder.parent,)) if (p := find_exe(root))), None)
             if exe is None:
                 raise FileNotFoundError("Beichen.exe not found")
             spoken_full = normalize_for_softvoice(text)

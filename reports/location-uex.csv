@@ -1,0 +1,451 @@
+﻿类别,UEX 表,UEX ID,UEX 名称,UEX 父级,UEX 显示,UEX 类型,对照结果,可能对应的 UUID,星盒名称,星盒类型,星盒父级,星盒位置,来源
+星系,star_systems,55,Nyx,,1,,名称与所列层级相符,77ed5653-bd14-4952-b904-afd79faeef60,Nyx,Star,,有静态位置,https://api.uexcorp.uk/2.0/star_systems
+星系,star_systems,64,Pyro,,1,,名称与所列层级相符,a14bec87-5801-4440-8ca8-35597487ac9a,Pyro,Star,,有静态位置,https://api.uexcorp.uk/2.0/star_systems
+星系,star_systems,68,Stanton,,1,,名称与所列层级相符,34ff378f-faee-47bb-b5fe-f505e665c5ca,Stanton,Star,,有静态位置,https://api.uexcorp.uk/2.0/star_systems
+行星,planets,4,ArcCorp,Stanton,1,,名称与所列层级相符,35a9f8f5-8f80-4796-83db-7d7362baeb9a,ArcCorp,Planet,Stanton,有静态位置,https://api.uexcorp.uk/2.0/planets
+行星,planets,59,Crusader,Stanton,1,,名称与所列层级相符,c15033ab-2eb3-4d6d-b882-0cb336e67ed8,Crusader,Planet,Stanton,有静态位置,https://api.uexcorp.uk/2.0/planets
+行星,planets,116,Hurston,Stanton,1,,名称与所列层级相符,551af60b-7727-4936-acc7-763d25d7a1de,Hurston,Planet,Stanton,有静态位置,https://api.uexcorp.uk/2.0/planets
+行星,planets,190,MicroTech,Stanton,1,,名称与所列层级相符,5a529db7-1a4e-45b0-bdcb-a5a0c7a7fc57,microTech,Planet,Stanton,有静态位置,https://api.uexcorp.uk/2.0/planets
+行星,planets,204,Nyx I,Nyx,1,,名称与所列层级相符,2a8a3554-b2f2-489d-a50c-5adff46cbf1b,Nyx I,Planet,Nyx,有静态位置,https://api.uexcorp.uk/2.0/planets
+行星,planets,240,Pyro I,Pyro,1,,名称与所列层级相符,bd473b11-e20d-415f-bac3-e9e8099582b2,Pyro I,Planet,Pyro,有静态位置,https://api.uexcorp.uk/2.0/planets
+行星,planets,241,Monox,Pyro,1,,名称与所列层级相符,ee842006-2374-4fe9-939d-8f02ac8cd4f3,Monox,Planet,Pyro,有静态位置,https://api.uexcorp.uk/2.0/planets
+行星,planets,242,Bloom,Pyro,1,,名称与所列层级相符,59637d5a-c67a-47eb-96dc-b648298f0023,Bloom,Planet,Pyro,有静态位置,https://api.uexcorp.uk/2.0/planets
+行星,planets,243,Pyro IV,Pyro,1,,上级差异,ac826dfb-7142-4a15-bcdd-8e15d337ad1f,Pyro IV,Planet,Pyro / Pyro V,有静态位置,https://api.uexcorp.uk/2.0/planets
+行星,planets,244,Pyro V,Pyro,1,,名称与所列层级相符,c8cd0adb-d75e-483e-aa5c-027495c83cdc,Pyro V,Planet,Pyro,有静态位置,https://api.uexcorp.uk/2.0/planets
+行星,planets,245,Terminus,Pyro,1,,名称与所列层级相符,8c462714-a82e-4d91-8d13-33b325a8efa5,Terminus,Planet,Pyro,有静态位置,https://api.uexcorp.uk/2.0/planets
+行星,planets,325,Delamar,Nyx,1,,类型差异,0c39de63-bb45-496e-8029-0ed91580c84a,Delamar,Moon,Nyx,无可靠坐标,https://api.uexcorp.uk/2.0/planets
+卫星,moons,1,Aberdeen,Stanton / Hurston,1,,名称与所列层级相符,f8f07f5b-1c0e-47c9-aa50-46963065bf18,Aberdeen,Moon,Stanton / Hurston,有静态位置,https://api.uexcorp.uk/2.0/moons
+卫星,moons,2,Adir,Pyro / Pyro V,1,,名称与所列层级相符,d8935d2e-1b10-4b50-b188-80e35dd0876a,Adir,Moon,Pyro / Pyro V,有静态位置,https://api.uexcorp.uk/2.0/moons
+卫星,moons,4,Arial,Stanton / Hurston,1,,名称与所列层级相符,f3fa9d13-3fdc-41f3-b5e5-25f0b74c0728,Arial,Moon,Stanton / Hurston,有静态位置,https://api.uexcorp.uk/2.0/moons
+卫星,moons,16,Calliope,Stanton / MicroTech,1,,名称与所列层级相符,3304263b-f133-41f8-85e7-79693e5bb2de,Calliope,Moon,Stanton / microTech,有静态位置,https://api.uexcorp.uk/2.0/moons
+卫星,moons,18,Cellin,Stanton / Crusader,1,,名称与所列层级相符,b41a1bc9-5bca-489b-8273-de90f18ec60d,Cellin,Moon,Stanton / Crusader,有静态位置,https://api.uexcorp.uk/2.0/moons
+卫星,moons,23,Clio,Stanton / MicroTech,1,,名称与所列层级相符,2a21d86f-ebf0-4052-a134-c414c9998592,Clio,Moon,Stanton / microTech,有静态位置,https://api.uexcorp.uk/2.0/moons
+卫星,moons,25,Daymar,Stanton / Crusader,1,,名称与所列层级相符,e658b2b1-fae7-4945-89b8-b332f235d59b,Daymar,Moon,Stanton / Crusader,有静态位置,https://api.uexcorp.uk/2.0/moons
+卫星,moons,34,Euterpe,Stanton / MicroTech,1,,名称与所列层级相符,732dedf3-9530-4972-98ab-2fcae64669db,Euterpe,Moon,Stanton / microTech,有静态位置,https://api.uexcorp.uk/2.0/moons
+卫星,moons,35,Fairo,Pyro / Pyro V,1,,名称与所列层级相符,73733370-d920-4056-9326-8c1f8b5a8a04,Fairo,Moon,Pyro / Pyro V,有静态位置,https://api.uexcorp.uk/2.0/moons
+卫星,moons,36,Fuego,Pyro / Pyro V,1,,名称与所列层级相符,5a680a01-11c3-40f9-a200-42832cf8707a,Fuego,Moon,Pyro / Pyro V,有静态位置,https://api.uexcorp.uk/2.0/moons
+卫星,moons,43,Ignis,Pyro / Pyro V,1,,名称与所列层级相符,88c11b95-0d17-4d48-ad6f-2bbaad4a472f,Ignis,Moon,Pyro / Pyro V,有静态位置,https://api.uexcorp.uk/2.0/moons
+卫星,moons,45,Ita,Stanton / Hurston,1,,名称与所列层级相符,11368ee6-a2de-4948-a9b0-608ce565f3e3,Ita,Moon,Stanton / Hurston,有静态位置,https://api.uexcorp.uk/2.0/moons
+卫星,moons,50,Lyria,Stanton / ArcCorp,1,,名称与所列层级相符,452de0e6-e31d-4e2c-b249-1c4244cb713b,Lyria,Moon,Stanton / ArcCorp,有静态位置,https://api.uexcorp.uk/2.0/moons
+卫星,moons,51,Magda,Stanton / Hurston,1,,名称与所列层级相符,6f22b292-38d6-4429-b504-99b39514a2f8,Magda,Moon,Stanton / Hurston,有静态位置,https://api.uexcorp.uk/2.0/moons
+卫星,moons,69,Vatra,Pyro / Pyro V,1,,名称与所列层级相符,baccdeb5-1960-487e-beab-d7b51f1871d1,Vatra,Moon,Pyro / Pyro V,有静态位置,https://api.uexcorp.uk/2.0/moons
+卫星,moons,73,Vuur,Pyro / Pyro V,1,,名称与所列层级相符,b5240b3a-ee0e-4c3f-b93c-f7aaadc81b2e,Vuur,Moon,Pyro / Pyro V,有静态位置,https://api.uexcorp.uk/2.0/moons
+卫星,moons,74,Wala,Stanton / ArcCorp,1,,名称与所列层级相符,d6f1ccd9-fbfb-4086-9608-8466ef2c1c93,Wala,Moon,Stanton / ArcCorp,有静态位置,https://api.uexcorp.uk/2.0/moons
+卫星,moons,75,Yela,Stanton / Crusader,1,,名称与所列层级相符,ee63a520-43df-4e1c-8af7-8b8df06b3dd2,Yela,Moon,Stanton / Crusader,有静态位置,https://api.uexcorp.uk/2.0/moons
+城市,cities,1,Area 18,Stanton / ArcCorp,1,,名称与所列层级相符,c6535844-c615-494e-9dc1-c2d0c6e7190a,Area18,LandingZone,Stanton / ArcCorp,有静态位置,https://api.uexcorp.uk/2.0/cities
+城市,cities,2,Levski,Nyx,1,,名称与所列层级相符,468d4102-a210-47b5-8bc3-084f791a173c,Levski,Manmade,Nyx,有静态位置,https://api.uexcorp.uk/2.0/cities
+城市,cities,3,Lorville,Stanton / Hurston,1,,名称与所列层级相符,f1759f46-e3c0-4dc1-94bc-c94488b58913,Lorville,LandingZone,Stanton / Hurston,有静态位置,https://api.uexcorp.uk/2.0/cities
+城市,cities,4,New Babbage,Stanton / MicroTech,1,,名称与所列层级相符,122e8057-831d-4517-a23b-0eb8382b90a2,New Babbage,LandingZone,Stanton / microTech,有静态位置,https://api.uexcorp.uk/2.0/cities
+城市,cities,5,Orison,Stanton / Crusader,1,,名称与所列层级相符,567f92d7-d34c-42fa-b57b-f1939d4c5f5b,Orison,LandingZone,Stanton / Crusader,有静态位置,https://api.uexcorp.uk/2.0/cities
+空间站,space_stations,1,ARC-L1 Wide Forest Station,Stanton / ArcCorp,1,,上级差异,59485d8c-7947-4e00-871c-d35f6451aab8,ARC-L1 Wide Forest Station,Manmade_VisibleOnInteraction,Stanton,有静态位置,https://api.uexcorp.uk/2.0/space_stations
+空间站,space_stations,2,ARC-L2 Lively Pathway Station,Stanton / ArcCorp,1,,上级差异,45b909df-7b0c-40c9-ab83-a7cd7d3a980f,ARC-L2 Lively Pathway Station,Manmade_VisibleOnInteraction,Stanton,有静态位置,https://api.uexcorp.uk/2.0/space_stations
+空间站,space_stations,3,ARC-L3 Modern Express Station,Stanton / ArcCorp,1,,上级差异,3a43118d-b1b7-4822-8fb2-13f7abe6ac8b,ARC-L3 Modern Express Station,Manmade_VisibleOnInteraction,Stanton,有静态位置,https://api.uexcorp.uk/2.0/space_stations
+空间站,space_stations,4,ARC-L4 Faint Glen Station,Stanton / ArcCorp,1,,上级差异,2dbccd4e-81de-45fa-a24c-cd32d29a8ec4,ARC-L4 Faint Glen Station,Manmade_VisibleOnInteraction,Stanton,有静态位置,https://api.uexcorp.uk/2.0/space_stations
+空间站,space_stations,5,ARC-L5 Yellow Core Station,Stanton / ArcCorp,1,,上级差异,137c093d-a3fd-47ce-bd78-94772ce8f46e,ARC-L5 Yellow Core Station,Manmade_VisibleOnInteraction,Stanton,有静态位置,https://api.uexcorp.uk/2.0/space_stations
+空间站,space_stations,6,Baijini Point,Stanton / ArcCorp / Area 18,1,,上级差异,164ca676-83eb-448d-ab0b-1ddde8a9c0bd,Baijini Point,Manmade,Stanton / ArcCorp,有静态位置,https://api.uexcorp.uk/2.0/space_stations
+空间站,space_stations,7,CRU-L1 Ambitious Dream Station,Stanton / Crusader,1,,上级差异,75e777cf-a055-4bc3-8ca7-602eb38be4f3,CRU-L1 Ambitious Dream Station,Manmade_VisibleOnInteraction,Stanton,有静态位置,https://api.uexcorp.uk/2.0/space_stations
+空间站,space_stations,8,CRU-L4 Shallow Fields Station,Stanton / Crusader,1,,上级差异,8f23301d-0711-47ec-9efb-76a6d8d1c9e6,CRU-L4 Shallow Fields Station,Manmade_VisibleOnInteraction,Stanton,有静态位置,https://api.uexcorp.uk/2.0/space_stations
+空间站,space_stations,9,CRU-L5 Beautiful Glen Station,Stanton / Crusader,1,,上级差异,5905eecd-258a-4046-ad08-90571c41b03c,CRU-L5 Beautiful Glen Station,Manmade_VisibleOnInteraction,Stanton,有静态位置,https://api.uexcorp.uk/2.0/space_stations
+空间站,space_stations,10,Everus Harbor,Stanton / Hurston / Lorville,1,,上级差异,ab29f65e-c792-4b1f-b23d-5810cb0ef416,Everus Harbor,Manmade,Stanton / Hurston,有静态位置,https://api.uexcorp.uk/2.0/space_stations
+空间站,space_stations,11,Green Imperial Housing Exchange,Stanton / Crusader / Yela,1,,名称与所列层级相符,8cda0b9b-22a8-43fe-ac33-df7a1ba9434d,Grim HEX,Manmade,Stanton / Crusader / Yela,有静态位置,https://api.uexcorp.uk/2.0/space_stations
+空间站,space_stations,12,HUR-L1 Green Glade Station,Stanton / Hurston,1,,上级差异,689ff011-e2e9-4f6e-b5a3-7cea4bbc86c7,HUR-L1 Green Glade Station,Manmade_VisibleOnInteraction,Stanton,有静态位置,https://api.uexcorp.uk/2.0/space_stations
+空间站,space_stations,13,HUR-L2 Faithful Dream Station,Stanton / Hurston,1,,上级差异,81e3150a-9c12-4715-85d4-afd6da69b8f0,HUR-L2 Faithful Dream Station,Manmade_VisibleOnInteraction,Stanton,有静态位置,https://api.uexcorp.uk/2.0/space_stations
+空间站,space_stations,14,HUR-L3 Thundering Express Station,Stanton / Hurston,1,,上级差异,de5f2d1d-78e5-4273-8028-c06690c03685,HUR-L3 Thundering Express Station,Manmade_VisibleOnInteraction,Stanton,有静态位置,https://api.uexcorp.uk/2.0/space_stations
+空间站,space_stations,15,HUR-L4 Melodic Fields Station,Stanton / Hurston,1,,上级差异,6e99473c-8446-4c5a-81cb-039a53c1960d,HUR-L4 Melodic Fields Station,Manmade_VisibleOnInteraction,Stanton,有静态位置,https://api.uexcorp.uk/2.0/space_stations
+空间站,space_stations,16,HUR-L5 High Course Station,Stanton / Hurston,1,,上级差异,8e83f4da-c85d-4f00-b98d-bc734a07c5d4,HUR-L5 High Course Station,Manmade_VisibleOnInteraction,Stanton,有静态位置,https://api.uexcorp.uk/2.0/space_stations
+空间站,space_stations,17,MIC-L1 Shallow Frontier Station,Stanton / MicroTech,1,,上级差异,f4b118f8-3102-4a5c-b8ca-ff013c2f674a,MIC-L1 Shallow Frontier Station,Manmade_VisibleOnInteraction,Stanton,有静态位置,https://api.uexcorp.uk/2.0/space_stations
+空间站,space_stations,18,MIC-L2 Long Forest Station,Stanton / MicroTech,1,,上级差异,f602528f-acf3-4564-960c-fc344269a7a9,MIC-L2 Long Forest Station,Manmade_VisibleOnInteraction,Stanton,有静态位置,https://api.uexcorp.uk/2.0/space_stations
+空间站,space_stations,19,MIC-L3 Endless Odyssey Station,Stanton / MicroTech,1,,上级差异,2800c56f-0123-4c31-95d6-bfcf73ba8485,MIC-L3 Endless Odyssey Station,Manmade_VisibleOnInteraction,Stanton,有静态位置,https://api.uexcorp.uk/2.0/space_stations
+空间站,space_stations,20,MIC-L4 Red Crossroads Station,Stanton / MicroTech,1,,上级差异,317b7505-e562-4caf-9691-1516ab639bbf,MIC-L4 Red Crossroads Station,Manmade_VisibleOnInteraction,Stanton,有静态位置,https://api.uexcorp.uk/2.0/space_stations
+空间站,space_stations,21,MIC-L5 Modern Icarus Station,Stanton / MicroTech,1,,上级差异,54ab7b59-e808-43c4-9e5b-fbfaa03eb3d5,MIC-L5 Modern Icarus Station,Manmade_VisibleOnInteraction,Stanton,有静态位置,https://api.uexcorp.uk/2.0/space_stations
+空间站,space_stations,23,Port Tressler,Stanton / MicroTech / New Babbage,1,,上级差异,233238ee-adeb-4405-8045-49fa07370f37,Port Tressler,Manmade,Stanton / microTech,有静态位置,https://api.uexcorp.uk/2.0/space_stations
+空间站,space_stations,24,Pyro Gateway (Stanton),Stanton,1,,名称与所列层级相符,59b22155-405f-4785-9f73-d2028b46f5c3,Pyro Gateway,Manmade,Stanton,有静态位置,https://api.uexcorp.uk/2.0/space_stations
+空间站,space_stations,25,Nyx Gateway (Stanton),Stanton,1,,名称与所列层级相符,e1501a68-09e5-472e-93a4-01efcde8c8f8,Nyx Gateway,Manmade,Stanton,有静态位置,https://api.uexcorp.uk/2.0/space_stations
+空间站,space_stations,26,Terra Gateway (Stanton),Stanton,1,,名称与所列层级相符,a3a7fa73-42bd-40ff-958c-e5c0d300ddc8,Terra Gateway,Manmade,Stanton,有静态位置,https://api.uexcorp.uk/2.0/space_stations
+空间站,space_stations,27,Seraphim Station,Stanton / Crusader / Orison,1,,上级差异,45d2d370-9fab-4e6b-b84b-e9c913bc316a,Seraphim Station,Manmade,Stanton / Crusader,有静态位置,https://api.uexcorp.uk/2.0/space_stations
+空间站,space_stations,28,PYAM-FARSTAT-1-2,Pyro / Pyro I,1,,上级差异,aaded153-2394-43b9-9f23-b2cb1b4ab58a,PYAM-FARSTAT-1-2,Manmade_VisibleOnInteraction,Pyro,无可靠坐标,https://api.uexcorp.uk/2.0/space_stations
+空间站,space_stations,29,PYAM-FARSTAT-1-3,Pyro / Pyro I,1,,上级差异,a6142415-2bb1-4490-ae72-e240cbbf4a50,PYAM-FARSTAT-1-3,Manmade_VisibleOnInteraction,Pyro,无可靠坐标,https://api.uexcorp.uk/2.0/space_stations
+空间站,space_stations,30,PYAM-FARSTAT-1-5,Pyro / Pyro I,1,,上级差异,8404d828-a239-45ff-a0cd-26e2aeb888b1,PYAM-FARSTAT-1-5,Manmade_VisibleOnInteraction,Pyro,无可靠坐标,https://api.uexcorp.uk/2.0/space_stations
+空间站,space_stations,31,Checkmate Station,Pyro / Monox,1,,上级差异,07463f54-4ecd-4323-8a28-fb65b8a4ebca,Checkmate,Manmade_VisibleOnInteraction,Pyro,有静态位置,https://api.uexcorp.uk/2.0/space_stations
+空间站,space_stations,32,Orbituary,Pyro / Bloom,1,,名称与所列层级相符,28e220ba-ba74-42eb-bae5-382475eba65d,Orbituary,Manmade,Pyro / Bloom,有静态位置,https://api.uexcorp.uk/2.0/space_stations
+空间站,space_stations,33,Starlight Service Station,Pyro / Bloom,1,,上级差异,a8b1ec44-6287-4687-9a56-476663db591a,Starlight Service Station,Manmade_VisibleOnInteraction,Pyro,有静态位置,https://api.uexcorp.uk/2.0/space_stations
+空间站,space_stations,34,Patch City,Pyro / Bloom,1,,上级差异,430316d5-f330-4e6c-93b8-823a062689db,Patch City,Manmade_VisibleOnInteraction,Pyro,有静态位置,https://api.uexcorp.uk/2.0/space_stations
+空间站,space_stations,35,PYAM-FARSTAT-3-5,Pyro / Bloom,1,,上级差异,3f3c7267-bc8d-4722-8c0c-54e89c7d03f5,PYAM-FARSTAT-3-5,Manmade_VisibleOnInteraction,Pyro,无可靠坐标,https://api.uexcorp.uk/2.0/space_stations
+空间站,space_stations,36,PYAM-FARSTAT-5-1,Pyro / Pyro V,1,,上级差异,1a2603ce-cf53-4176-a74a-918e6e94dcc7,PYAM-FARSTAT-5-1,Manmade_VisibleOnInteraction,Pyro,无可靠坐标,https://api.uexcorp.uk/2.0/space_stations
+空间站,space_stations,37,PYAM-FARSTAT-5-3,Pyro / Pyro V,1,,上级差异,5f6e91f1-f6c3-4dee-a6ba-723c9f02808e,PYAM-FARSTAT-5-3,Manmade_VisibleOnInteraction,Pyro,无可靠坐标,https://api.uexcorp.uk/2.0/space_stations
+空间站,space_stations,38,Rod's Fuel 'N Supplies,Pyro / Pyro V,1,,上级差异,1711f3cc-59ef-4b08-a762-19d8691ae268,Rod's Fuel 'N Supplies,Manmade_VisibleOnInteraction,Pyro,有静态位置,https://api.uexcorp.uk/2.0/space_stations
+空间站,space_stations,39,Rat's Nest,Pyro / Pyro V,1,,上级差异,5e241629-e58f-4c15-b938-acc2cc287cd4,Rat's Nest,Manmade_VisibleOnInteraction,Pyro,有静态位置,https://api.uexcorp.uk/2.0/space_stations
+空间站,space_stations,40,PYAM-FARSTAT-6-2,Pyro / Pyro IV,1,,上级差异,67297c48-fed1-43a8-ad1e-8e671f996653,PYAM-FARSTAT-6-2,Manmade_VisibleOnInteraction,Pyro,无可靠坐标,https://api.uexcorp.uk/2.0/space_stations
+空间站,space_stations,41,Endgame,Pyro / Pyro IV,1,,上级差异,b6771617-3965-4663-bb53-5f595ab1c761,Endgame,Manmade_VisibleOnInteraction,Pyro,有静态位置,https://api.uexcorp.uk/2.0/space_stations
+空间站,space_stations,42,Dudley & Daughters,Pyro / Terminus,1,,上级差异,a88ae72e-15e9-43da-8a20-c14cc851d2da,Dudley & Daughters,Manmade_VisibleOnInteraction,Pyro,有静态位置,https://api.uexcorp.uk/2.0/space_stations
+空间站,space_stations,43,Megumi Refueling,Pyro / Terminus,1,,上级差异,82a8afd8-cd0a-4f5b-b448-35fa1214684e,Megumi Refueling,Manmade_VisibleOnInteraction,Pyro,有静态位置,https://api.uexcorp.uk/2.0/space_stations
+空间站,space_stations,44,INS Jericho,Stanton / MicroTech,1,,上级差异,503581e8-9c37-48cb-9ef1-6c9ebf0e52b9,INS Jericho,Manmade,Stanton / MIC L1,无可靠坐标,https://api.uexcorp.uk/2.0/space_stations
+空间站,space_stations,45,Ruin Station,Pyro / Terminus,1,,名称与所列层级相符,1c585a2e-73c4-4bc5-8922-e0b434b8c8ea,Ruin Station,Manmade,Pyro / Terminus,有静态位置,https://api.uexcorp.uk/2.0/space_stations
+空间站,space_stations,46,Gaslight,Pyro / Pyro V,1,,上级差异,beaadc7f-9f3c-4a2d-8dd6-f56d57de1c60,Gaslight,Manmade_VisibleOnInteraction,Pyro,有静态位置,https://api.uexcorp.uk/2.0/space_stations
+空间站,space_stations,47,PYAM-FARSTAT-2-3,Pyro / Monox,1,,上级差异,adbb1bb0-0734-42da-99ae-d907452193cd,PYAM-FARSTAT-2-3,Manmade_VisibleOnInteraction,Pyro,无可靠坐标,https://api.uexcorp.uk/2.0/space_stations
+空间站,space_stations,48,PYAM-SUPVISR-3-4,Pyro / Bloom,1,,类型差异,72c33c95-4420-4f8a-9811-f42c47f5b152,PYAM-SUPVISR-3-4,Asteroid_ValidQT,Pyro,有静态位置,https://api.uexcorp.uk/2.0/space_stations
+空间站,space_stations,49,PYAM-SUPVISR-3-5,Pyro / Bloom,1,,类型差异,21207af3-64a7-4abc-b51b-b6d3fb8dbf11,PYAM-SUPVISR-3-5,Asteroid_ValidQT,Pyro,有静态位置,https://api.uexcorp.uk/2.0/space_stations
+空间站,space_stations,50,Stanton Gateway (Pyro),Pyro,1,,名称与所列层级相符,a1b8a311-6465-45dc-873d-e8d06d4372df,Stanton Gateway,Manmade,Pyro,有静态位置,https://api.uexcorp.uk/2.0/space_stations
+空间站,space_stations,51,Wikelo Emporium Kinga Station,Stanton,1,,名称与所列层级相符,67ae7907-1fd9-4e84-a83f-2b7e96b2bf60,Wikelo Emporium Kinga Station,Manmade_VisibleOnInteraction,Stanton,有静态位置,https://api.uexcorp.uk/2.0/space_stations
+空间站,space_stations,52,Wikelo Emporium Dasi Station,Stanton,1,,名称与所列层级相符,02069d4a-e37a-474c-9229-691ce013bdc1,Wikelo Emporium Dasi Station,Manmade_VisibleOnInteraction,Stanton,有静态位置,https://api.uexcorp.uk/2.0/space_stations
+空间站,space_stations,53,Wikelo Emporium Selo Station,Stanton,1,,名称与所列层级相符,920f7536-09dc-483e-9d87-2557a3425559,Wikelo Emporium Selo Station,Manmade_VisibleOnInteraction,Stanton,有静态位置,https://api.uexcorp.uk/2.0/space_stations
+空间站,space_stations,55,Nyx Gateway (Pyro),Pyro,1,,名称与所列层级相符,2cc61d92-b7bc-4533-9b97-6a32482a28f1,Nyx Gateway,Manmade,Pyro,有静态位置,https://api.uexcorp.uk/2.0/space_stations
+空间站,space_stations,56,Stanton Gateway (Nyx),Nyx,1,,名称与所列层级相符,6396623a-61bd-4ced-9c8b-77c47753ef8f,Stanton Gateway,Manmade,Nyx,有静态位置,https://api.uexcorp.uk/2.0/space_stations
+空间站,space_stations,57,Pyro Gateway (Nyx),Nyx,1,,名称与所列层级相符,a66119fa-6d93-4e56-bcd1-c9bd2c50beb7,Pyro Gateway,Manmade,Nyx,有静态位置,https://api.uexcorp.uk/2.0/space_stations
+空间站,space_stations,58,People's Service Station Delta,Nyx,1,,名称与所列层级相符,4939d2da-c098-4d4c-9272-ead91cbb5fa4,People's Service Station Delta,Manmade,Nyx,有静态位置,https://api.uexcorp.uk/2.0/space_stations
+空间站,space_stations,59,People's Service Station Alpha,Nyx,1,,名称与所列层级相符,8ef8417d-2d3c-4172-8030-63f63b95eed4,People's Service Station Alpha,Manmade,Nyx,有静态位置,https://api.uexcorp.uk/2.0/space_stations
+空间站,space_stations,60,People's Service Station Theta,Nyx,1,,名称与所列层级相符,1af3f93e-3ef9-442d-9cb6-a633463a24e5,People's Service Station Theta,Manmade,Nyx,有静态位置,https://api.uexcorp.uk/2.0/space_stations
+空间站,space_stations,61,People's Service Station Lambda,Nyx,1,,名称与所列层级相符,6eb6d82c-637d-4dd6-bf74-d2282983f676,People's Service Station Lambda,Manmade,Nyx,有静态位置,https://api.uexcorp.uk/2.0/space_stations
+前哨,outposts,1,ArcCorp Mining Area 045,Stanton / ArcCorp / Wala,1,,名称与所列层级相符,42cb64bc-0f83-48ce-8ada-f63ad61e1d2c,ArcCorp Mining Area 045,Outpost,Stanton / ArcCorp / Wala,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,2,ArcCorp Mining Area 048,Stanton / ArcCorp / Wala,1,,名称与所列层级相符,dd89bae8-d170-45f4-8d2d-f4677254e4f7,ArcCorp Mining Area 048,Outpost,Stanton / ArcCorp / Wala,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,3,ArcCorp Mining Area 056,Stanton / ArcCorp / Wala,1,,名称与所列层级相符,63a3482b-59a3-4c95-923f-77ac16b39d91,ArcCorp Mining Area 056,Outpost,Stanton / ArcCorp / Wala,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,4,ArcCorp Mining Area 061,Stanton / ArcCorp / Wala,1,,名称与所列层级相符,6ba5e25d-4096-433e-91bd-28d46cdf42e0,ArcCorp Mining Area 061,Outpost,Stanton / ArcCorp / Wala,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,5,ArcCorp Mining Area 141,Stanton / Crusader / Daymar,1,,名称与所列层级相符,22a991e5-af7a-4eeb-826f-2f625cb58586,ArcCorp Mining Area 141,Outpost,Stanton / Crusader / Daymar,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,6,ArcCorp Mining Area 157,Stanton / Crusader / Yela,1,,名称与所列层级相符,458d5f25-d74f-461f-ae8f-ea7358f9fc78,ArcCorp Mining Area 157,Outpost,Stanton / Crusader / Yela,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,7,Benson Mining Outpost,Stanton / Crusader / Yela,1,,多个 UEX 记录指向同一 UUID,7c4c08ad-64ea-4b3e-919f-6e307e4b5d0a,Benson Mining Outpost,Outpost,Stanton / Crusader / Yela,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,8,Bountiful Harvest Hydroponics,Stanton / Crusader / Daymar,1,,名称与所列层级相符,ca3d7cbd-30d4-40b3-bc4f-ff13ea9b8a9b,Bountiful Harvest Hydroponics,Outpost,Stanton / Crusader / Daymar,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,9,Brio's Breaker Yard,Stanton / Crusader / Daymar,1,,名称与所列层级相符,9cbe6717-5f67-4774-bed6-0150e7c1b97d,Brio's Breaker Yard,Outpost,Stanton / Crusader / Daymar,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,10,Bud's Growery,Stanton / MicroTech / Euterpe,1,,名称与所列层级相符,a6836361-52d0-42c6-a284-3a60dc2bbc07,Bud's Growery,Outpost,Stanton / microTech / Euterpe,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,11,Deakins Research,Stanton / Crusader / Yela,1,,未找到同名或登记别名,,,,,未定位,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,12,Devlin Scrap & Salvage,Stanton / MicroTech / Euterpe,1,,名称与所列层级相符,ac4eff81-cea3-4dc8-9a2f-a7a4ed665fb2,Devlin Scrap & Salvage,Outpost,Stanton / microTech / Euterpe,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,13,Gallete Family Farms,Stanton / Crusader / Cellin,1,,名称与所列层级相符,d0997029-bcf2-4f28-919a-68a9ff637281,Gallete Family Farms,Outpost,Stanton / Crusader / Cellin,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,14,HDMS-Anderson,Stanton / Hurston / Aberdeen,1,,名称与所列层级相符,bc3d9414-ec93-410a-b1b0-b5ddc6157e5f,HDMS-Anderson,Outpost,Stanton / Hurston / Aberdeen,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,15,HDMS-Bezdek,Stanton / Hurston / Arial,1,,名称与所列层级相符,a5a2981e-66a3-40f3-b353-4caa2a27150c,HDMS-Bezdek,Outpost,Stanton / Hurston / Arial,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,16,HDMS-Edmond,Stanton / Hurston,1,,名称与所列层级相符,37ed01a3-91b4-4cf7-a153-5fda09e63fb5,HDMS-Edmond,Outpost,Stanton / Hurston,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,17,HDMS-Hadley,Stanton / Hurston,1,,名称与所列层级相符,ba706a5d-2bc2-4ff9-9dfe-1f6b814bac84,HDMS-Hadley,Outpost,Stanton / Hurston,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,18,HDMS-Hahn,Stanton / Hurston / Magda,1,,名称与所列层级相符,b14ae69d-1d6d-4147-abdd-df66a4e7034a,HDMS-Hahn,Outpost,Stanton / Hurston / Magda,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,19,HDMS-Lathan,Stanton / Hurston / Arial,1,,名称与所列层级相符,6c29dbcd-3acb-465d-ae29-400b9b2e3325,HDMS-Lathan,Outpost,Stanton / Hurston / Arial,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,20,HDMS-Norgaard,Stanton / Hurston / Aberdeen,1,,名称与所列层级相符,0f33f4d6-b7b9-4771-a91c-0e1821c813d1,HDMS-Norgaard,Outpost,Stanton / Hurston / Aberdeen,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,21,HDMS-Oparei,Stanton / Hurston,1,,名称与所列层级相符,67eae7c0-2c7c-4d9c-bd0b-3e5166adceec,HDMS-Oparei,Outpost,Stanton / Hurston,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,22,HDMS-Perlman,Stanton / Hurston / Magda,1,,名称与所列层级相符,fa86dec6-c535-4325-86be-3272754d32b8,HDMS-Perlman,Outpost,Stanton / Hurston / Magda,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,23,HDMS-Pinewood,Stanton / Hurston,1,,名称与所列层级相符,4600ee47-219a-46d3-82fb-5bdf93b0df56,HDMS-Pinewood,Outpost,Stanton / Hurston,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,24,HDMS-Ryder,Stanton / Hurston / Ita,1,,名称与所列层级相符,40b7719a-569b-4263-8ed6-fa32d1d2a504,HDMS-Ryder,Outpost,Stanton / Hurston / Ita,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,25,HDMS-Stanhope,Stanton / Hurston,1,,名称与所列层级相符,904c526a-8d09-407b-a215-c880170252d7,HDMS-Stanhope,Outpost,Stanton / Hurston,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,26,HDMS-Thedus,Stanton / Hurston,1,,名称与所列层级相符,3be2aacc-8c63-4179-a1b5-a056eda90625,HDMS-Thedus,Outpost,Stanton / Hurston,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,27,HDMS-Woodruff,Stanton / Hurston / Ita,1,,名称与所列层级相符,9689acd1-464f-4a02-95fc-10b42be3c190,HDMS-Woodruff,Outpost,Stanton / Hurston / Ita,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,28,Hickes Research,Stanton / Crusader / Cellin,1,,未找到同名或登记别名,,,,,未定位,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,29,Humboldt Mines,Stanton / ArcCorp / Lyria,1,,名称与所列层级相符,ce406a9d-5363-4ee7-99fd-d8a6fef4e250,Humboldt Mines,Outpost,Stanton / ArcCorp / Lyria,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,30,Jumptown,Stanton / Crusader / Yela,1,,多个 UEX 记录指向同一 UUID,c1405795-f6f7-4c5a-bec5-8cba4595712c,Jumptown,Outpost,Stanton / Crusader / Daymar,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,31,Kudre Ore,Stanton / Crusader / Daymar,1,,多个 UEX 记录指向同一 UUID,255ed755-f835-4522-8679-9a8b0501ba03,Kudre Ore,Outpost,Stanton / Crusader / Daymar,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,32,Loveridge Mineral Reserve,Stanton / ArcCorp / Lyria,1,,名称与所列层级相符,d5b6d2ac-d6dc-464c-a5da-7404e982dd03,Loveridge Mineral Reserve,Outpost,Stanton / ArcCorp / Lyria,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,33,NT-999-XX,Stanton / Crusader / Yela,1,,多个 UEX 记录指向同一 UUID,d7c5c0cc-f037-4fcc-9021-c70dc72dcb09,NT-999-XX,Outpost,Stanton / Crusader / Yela,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,34,Nuen Waste Management,Stanton / Crusader / Daymar,1,,名称与所列层级相符,c7e21380-93e0-4ada-ac91-9684bd94d313,Nuen Waste Management,Outpost,Stanton / Crusader / Daymar,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,35,Outpost 54,Stanton / MicroTech,1,,名称与所列层级相符,af133812-bbf1-4d3f-adfa-90d5aec5ea50,Outpost 54,Outpost,Stanton / microTech,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,36,Paradise Cove,Stanton / ArcCorp / Wala,0,,多个 UEX 记录指向同一 UUID,32c39b0d-2fc3-48a4-8aac-7109c6e491bd,Paradise Cove,Outpost,Stanton / ArcCorp / Wala,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,37,Private Property,Stanton / Crusader / Cellin,1,,多个 UEX 记录指向同一 UUID,c6987a08-91bf-4fda-93be-62d03b344a8d,PRIVATE PROPERTY,Outpost,Stanton / Crusader / Cellin,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,38,Raven's Roost,Stanton / MicroTech,0,,名称与所列层级相符,f37cc82a-47de-48a7-82d2-b99a407382fb,Raven's Roost,Outpost,Stanton / microTech,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,39,Rayari Anvik Research Outpost,Stanton / MicroTech / Calliope,1,,名称与所列层级相符,fb2e7153-9ca4-4318-923d-9899f68aaf73,Rayari Anvik Research Outpost,Outpost,Stanton / microTech / Calliope,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,40,Rayari Cantwell Research Outpost,Stanton / MicroTech / Clio,1,,名称与所列层级相符,6a115f9c-6160-4b2c-97cf-542af3052364,Rayari Cantwell Research Outpost,Outpost,Stanton / microTech / Clio,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,41,Rayari Deltana Research Outpost,Stanton / MicroTech,1,,名称与所列层级相符,5a4e54f1-4f15-4a71-987b-e2c0baf4282f,Rayari Deltana Research Outpost,Outpost,Stanton / microTech,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,42,Rayari Kaltag Research Outpost,Stanton / MicroTech / Calliope,1,,名称与所列层级相符,b4f2fdb2-3614-4402-bea2-f2a112819684,Rayari Kaltag Research Outpost,Outpost,Stanton / microTech / Calliope,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,43,Rayari McGrath Research Outpost,Stanton / MicroTech / Clio,1,,名称与所列层级相符,9d750a06-8d64-41d4-8265-c2d8591c62a4,Rayari McGrath Research Outpost,Outpost,Stanton / microTech / Clio,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,44,Reclamation & Disposal Orinth,Stanton / Hurston,1,,名称与所列层级相符,a0e7c619-4120-409a-9b54-5cc7310457d1,Reclamation & Disposal Orinth,Outpost,Stanton / Hurston,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,45,Samson & Son's Salvage Center,Stanton / ArcCorp / Wala,1,,名称与所列层级相符,de9ef24d-c292-4ed7-89e5-ee8c3cbed68e,Samson & Son's Salvage Center,Outpost,Stanton / ArcCorp / Wala,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,46,Shubin Mining Facility SAL-2,Stanton / ArcCorp / Lyria,1,,名称与所列层级相符,9f0f215c-2352-4819-9c28-29446b499bd2,Shubin Mining Facility SAL-2,Outpost,Stanton / ArcCorp / Lyria,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,47,Shubin Mining Facility SAL-5,Stanton / ArcCorp / Lyria,1,,名称与所列层级相符,df3c3dc7-1d2d-4ff1-ac27-ed47a3fc808e,Shubin Mining Facility SAL-5,Outpost,Stanton / ArcCorp / Lyria,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,48,Shubin Mining Facility SCD-1,Stanton / Crusader / Daymar,1,,名称与所列层级相符,dc34b5af-e417-48d2-b47b-98b56eedf0a7,Shubin Mining Facility SCD-1,Outpost,Stanton / Crusader / Daymar,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,49,Shubin Mining Facility SM0-10,Stanton / MicroTech,1,,名称与所列层级相符,203f7169-b964-418e-ba8f-d4360eef5a1c,Shubin Mining Facility SM0-10,Outpost,Stanton / microTech,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,50,Shubin Mining Facility SM0-13,Stanton / MicroTech,1,,名称与所列层级相符,7e14f027-f4a2-4d21-8f31-736552d2e318,Shubin Mining Facility SM0-13,Outpost,Stanton / microTech,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,51,Shubin Mining Facility SM0-18,Stanton / MicroTech,1,,名称与所列层级相符,851985f0-06fb-4136-8636-6e35996360ca,Shubin Mining Facility SM0-18,Outpost,Stanton / microTech,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,52,Shubin Mining Facility SM0-22,Stanton / MicroTech,1,,名称与所列层级相符,2c99093d-a429-41df-800e-476b14f34235,Shubin Mining Facility SM0-22,Outpost,Stanton / microTech,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,53,Shubin Mining Facility SMCa-6,Stanton / MicroTech / Calliope,1,,多个 UEX 记录指向同一 UUID,65636d7f-5580-4efe-92a8-737eceee61fa,Shubin Mining Facility SMCa-6,Outpost,Stanton / microTech / Calliope,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,54,Shubin Mining Facility SMCa-8,Stanton / MicroTech / Calliope,1,,多个 UEX 记录指向同一 UUID,5d6e76c2-6ea7-48c9-b7a3-109f15016836,Shubin Mining Facility SMCa-8,Outpost,Stanton / microTech / Calliope,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,55,Terra Mills HydroFarm,Stanton / Crusader / Cellin,1,,名称与所列层级相符,5b1f9ab0-296c-4000-916a-89d1fd431a14,Terra Mills HydroFarm,Outpost,Stanton / Crusader / Cellin,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,56,The Necropolis,Stanton / MicroTech,1,,名称与所列层级相符,d8232da4-a5ed-4fe6-9a76-d786fab72cef,The Necropolis,Outpost,Stanton / microTech,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,57,The Orphanage,Stanton / ArcCorp / Lyria,1,,名称与所列层级相符,e8ab01d7-97eb-4728-8bdf-454816586fdc,The Orphanage,Outpost,Stanton / ArcCorp / Lyria,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,58,Tram & Myers Mining,Stanton / Crusader / Cellin,1,,名称与所列层级相符,2d9af4bc-a67b-423f-b22c-a0e7602e9c0f,Tram & Myers Mining,Outpost,Stanton / Crusader / Cellin,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,59,Shady Glen,Stanton / ArcCorp / Wala,1,,未找到同名或登记别名,,,,,未定位,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,60,Astor's Clearing,Stanton / MicroTech,1,,名称与所列层级相符,36b54755-ecdf-45bc-9970-d976064dc5a8,Astor's Clearing,Outpost,Stanton / microTech,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,61,Harper's Point,Stanton / MicroTech,1,,名称与所列层级相符,d574c910-d79e-4096-9495-92a9c8b11322,Harper's Point,Outpost,Stanton / microTech,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,62,Dunboro,Stanton / MicroTech,1,,名称与所列层级相符,43b2fb8b-1713-481f-8a90-db577cdd8d82,Dunboro,Outpost,Stanton / microTech,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,63,Weeping Cove,Stanton / Hurston,1,,名称与所列层级相符,aeb58e9f-3460-40e3-b755-1d97f0f70f30,Weeping Cove,Outpost,Stanton / Hurston,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,64,Maker's Point,Stanton / Hurston,1,,名称与所列层级相符,0c026684-1360-48d4-8cac-00e2f2a3fc1b,Maker's Point,Outpost,Stanton / Hurston,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,65,Rappel,Stanton / Hurston,1,,名称与所列层级相符,dc44d171-0090-4d5b-87ed-637b4a43fce1,Rappel,Outpost,Stanton / Hurston,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,66,Picker's Field,Stanton / Hurston,1,,名称与所列层级相符,b15c830d-2be3-4df7-a721-0b28a86f64bf,Picker's Field,Outpost,Stanton / Hurston,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,67,NT-999-XXII,Stanton / Crusader / Yela,1,,多个 UEX 记录指向同一 UUID,b53701f2-daf7-4c84-a485-be558d55cf98,NT-999-XXII,Outpost,Stanton / Crusader / Yela,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,68,Rustville,Pyro / Pyro I,1,,名称与所列层级相符,b7732f5f-8ad0-416e-bc4b-8e8329a73ba8,Rustville,Outpost,Pyro / Pyro I,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,69,Jackson's Swap,Pyro / Monox,1,,名称与所列层级相符,57a9e4e4-477a-40c8-971c-5b4129f6b73b,Jackson's Swap,Outpost,Pyro / Monox,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,70,Last Ditch,Pyro / Monox,1,,名称与所列层级相符,bba0b5ec-d057-4cfe-b136-11ac408c22e1,Last Ditch,Outpost,Pyro / Monox,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,71,Sunset Mesa,Pyro / Monox,1,,名称与所列层级相符,15f00205-1b3a-49ec-9b21-d74b60cf2b86,Sunset Mesa,Outpost,Pyro / Monox,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,72,Yang's Place,Pyro / Monox,1,,名称与所列层级相符,fa9d6e08-6827-4b32-816a-28bb8629d47f,Yang's Place,Outpost,Pyro / Monox,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,73,Bueno Ravine,Pyro / Bloom,1,,名称与所列层级相符,399b5e2a-603b-4c4e-a1f8-c86f8e00713a,Bueno Ravine,Outpost,Pyro / Bloom,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,74,Shadowfall,Pyro / Bloom,1,,名称与所列层级相符,407847a6-4aae-4c3c-9a36-b80108d776f0,Shadowfall,Outpost,Pyro / Bloom,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,75,Shepherd's Rest,Pyro / Bloom,1,,名称与所列层级相符,d4086e66-2a16-4b58-be48-2bde84620f2e,Shepherd's Rest,Outpost,Pyro / Bloom,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,76,The Golden Riviera,Pyro / Bloom,1,,名称与所列层级相符,0d636f4c-c113-4622-9848-b824f5270eb7,The Golden Riviera,Outpost,Pyro / Bloom,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,77,The Yard,Pyro / Bloom,1,,名称与所列层级相符,72533bf5-9ceb-4317-8dc9-5577496fe997,The Yard,Outpost,Pyro / Bloom,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,78,Zephyr,Stanton / Hurston,1,,名称与所列层级相符,2f26aee5-8a5f-48cd-8226-3fbdea6df3b6,Zephyr,Outpost,Stanton / Hurston,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,79,Cutter's Rig,Stanton / Hurston,1,,名称与所列层级相符,50a868c0-07dc-480b-9282-46067bf015e1,Cutter's Rig,Outpost,Stanton / Hurston,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,80,Finn's Folly,Stanton / Hurston,1,,名称与所列层级相符,8f8f7b55-bca3-425d-b004-d123c2fc95f8,Finn's Folly,Outpost,Stanton / Hurston,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,81,Ludlow,Stanton / Hurston,1,,名称与所列层级相符,3fbe0a2a-c042-4f96-a941-286268504576,Ludlow,Outpost,Stanton / Hurston,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,82,Bloodshot Ridge,Stanton / MicroTech,1,,未找到同名或登记别名,,,,,未定位,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,83,Frostbite,Stanton / MicroTech,1,,名称与所列层级相符,1b236025-3b0d-489b-a3c1-52bec07693c6,Frostbite,Outpost,Stanton / microTech,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,84,Ghost Hollow,Stanton / MicroTech,1,,名称与所列层级相符,a5cf4121-2134-4ca4-bef3-3aa34d621c21,Ghost Hollow,Outpost,Stanton / microTech,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,85,Moreland Hills,Stanton / MicroTech,1,,未找到同名或登记别名,,,,,未定位,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,86,Razor's Edge,Stanton / MicroTech,1,,未找到同名或登记别名,,,,,未定位,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,87,Jumptown,Stanton / Crusader / Daymar,1,,多个 UEX 记录指向同一 UUID,c1405795-f6f7-4c5a-bec5-8cba4595712c,Jumptown,Outpost,Stanton / Crusader / Daymar,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,88,Sakura Sun Magnolia Workcenter,Stanton / Hurston,1,,多个 UEX 记录指向同一 UUID,f4b081d7-1c8d-44ec-bd5e-98b19d377c4e,Sakura Sun Magnolia Workcenter,Outpost,Stanton / Hurston,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,89,Stag's Rut,Pyro / Pyro I,1,,名称与所列层级相符,7c76625d-956c-4028-9649-bc29f037ac72,Stag's Rut,Outpost,Pyro / Pyro I,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,90,Arid Reach,Pyro / Monox,1,,名称与所列层级相符,0e9953a5-1106-4032-b27c-da83ff91b511,Arid Reach,Outpost,Pyro / Monox,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,92,Ostler's Claim,Pyro / Monox,1,,名称与所列层级相符,bcc76508-8eb4-4813-8368-4d7abfb89ec7,Ostler's Claim,Outpost,Pyro / Monox,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,93,Carver's Ridge,Pyro / Bloom,1,,名称与所列层级相符,8c92229b-cd0c-44ed-9820-fb9b5f7a740b,Carver's Ridge,Outpost,Pyro / Bloom,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,94,Frigid Knot,Pyro / Bloom,1,,名称与所列层级相符,7bdef226-f0c2-4877-81cb-d97731cd6fc7,Frigid Knot,Outpost,Pyro / Bloom,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,95,Narena's Rest,Pyro / Bloom,1,,名称与所列层级相符,e386e0b4-58a0-4141-b112-f99bf801a430,Narena's Rest,Outpost,Pyro / Bloom,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,96,Windfall,Pyro / Bloom,1,,名称与所列层级相符,e4653c71-cc4a-495a-b115-886bc84e79cc,Windfall,Outpost,Pyro / Bloom,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,98,Ashland,Pyro / Pyro V / Ignis,1,,名称与所列层级相符,8d7e2b47-d27b-4e0d-9760-7bb502ae02e1,Ashland,Outpost,Pyro / Pyro V / Ignis,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,99,Chawla's Beach,Pyro / Pyro IV,1,,名称与所列层级相符,6654a246-09af-4e6a-bbab-764dce07d635,Chawla's Beach,Outpost,Pyro / Pyro V / Pyro IV,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,100,Fallow Field,Pyro / Pyro IV,1,,名称与所列层级相符,ffab0e7d-7874-412b-8894-7b310880af1b,Fallow Field,Outpost,Pyro / Pyro V / Pyro IV,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,101,Goner's Deal,Pyro / Pyro IV,1,,名称与所列层级相符,89fd83cb-1216-4177-97d0-cff7ed403363,Goner's Deal,Outpost,Pyro / Pyro V / Pyro IV,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,102,Sacren's Plot,Pyro / Pyro IV,1,,名称与所列层级相符,310f1f19-11f7-45b1-b897-0685b01ab570,Sacren's Plot,Outpost,Pyro / Pyro V / Pyro IV,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,103,Kabir's Post,Pyro / Pyro V / Ignis,1,,名称与所列层级相符,887e6fe8-34f2-40f4-b59b-c1863c1621fd,Kabir's Post,Outpost,Pyro / Pyro V / Ignis,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,104,Blackrock Exchange,Pyro / Terminus,1,,名称与所列层级相符,a62a39e5-a7a6-4e2d-972e-0a3f802798f4,Blackrock Exchange,Outpost,Pyro / Terminus,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,105,Bullock's Reach,Pyro / Terminus,1,,名称与所列层级相符,ffa208d7-3e96-4c18-8796-044fddeaaeea,Bullock's Reach,Outpost,Pyro / Terminus,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,106,Canard View,Pyro / Terminus,1,,名称与所列层级相符,d2cccd21-41a2-43fc-bebb-9bce14f6c59b,Canard View,Outpost,Pyro / Terminus,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,107,Kinder Plots,Pyro / Terminus,1,,名称与所列层级相符,7a6a0f08-83bf-4e2b-be93-a0fd5fd705f1,Kinder Plots,Outpost,Pyro / Terminus,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,108,Last Landings,Pyro / Terminus,1,,名称与所列层级相符,256e7587-7c08-41de-8786-2338e51be039,Last Landings,Outpost,Pyro / Terminus,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,109,Rough Landing,Pyro / Terminus,1,,名称与所列层级相符,aa347865-7054-4578-b96b-7e0108259909,Rough Landing,Outpost,Pyro / Terminus,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,110,Scarper's Turn,Pyro / Terminus,1,,名称与所列层级相符,d8c6513e-dcab-4a96-8a80-6ca4098acd71,Scarper's Turn,Outpost,Pyro / Terminus,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,111,Stonetree,Pyro / Terminus,1,,名称与所列层级相符,a02e0cb7-4a76-4481-b74a-0c3a0972bca9,Stonetree,Outpost,Pyro / Terminus,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,112,Prophet's Peak,Pyro / Pyro V / Adir,1,,名称与所列层级相符,8233ce04-4baa-424a-a1c5-9a4ee2898a7e,Prophet's Peak,Outpost,Pyro / Pyro V / Adir,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,113,Seer's Canyon,Pyro / Pyro V / Vatra,0,,名称与所列层级相符,4a971e19-7390-4075-bd16-3ef71ad9394e,Seer's Canyon,Outpost,Pyro / Pyro V / Vatra,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,114,Prospect Depot,Pyro / Bloom,1,,名称与所列层级相符,c5d50aca-fea4-41f5-a094-9785bc55e39c,Prospect Depot,Outpost,Pyro / Bloom,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,116,Slowburn Depot,Pyro / Monox,1,,同名歧义,51d4fdfb-421d-49d9-b75a-2f1d531b7720 | a0bd0531-d9ff-4828-acfc-416b7f57fbe6,,,,未定位,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,117,Feo Canyon Depot,Pyro / Pyro V / Fairo,1,,名称与所列层级相符,858b3afc-eb98-488f-a70f-7e2fc9152f10,Feo Canyon Depot,Outpost,Pyro / Pyro V / Fairo,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,118,Gray Gardens Depot,Pyro / Pyro I,1,,名称与所列层级相符,443bdcfa-ecb3-4eb1-9f56-088cf7a82c62,Gray Gardens Depot,Outpost,Pyro / Pyro I,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,120,Sakura Sun Goldenrod Workcenter,Stanton / MicroTech,1,,多个 UEX 记录指向同一 UUID,fa4360b9-23e1-4138-816f-9462f795b05f,Sakura Sun Goldenrod Workcenter,Outpost,Stanton / microTech,有静态位置,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,122,Shubin Complex FOE-759,Nyx / Nyx I,1,,未找到同名或登记别名,,,,,未定位,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,123,Nam's Hub,Nyx / Nyx I,1,,未找到同名或登记别名,,,,,未定位,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,124,Dohm's Complex,Nyx / Nyx I,1,,未找到同名或登记别名,,,,,未定位,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,125,Burchard's Main Site,Nyx / Nyx I,1,,未找到同名或登记别名,,,,,未定位,https://api.uexcorp.uk/2.0/outposts
+前哨,outposts,126,Covalex Complex U3QN17,Nyx / Nyx I,1,,未找到同名或登记别名,,,,,未定位,https://api.uexcorp.uk/2.0/outposts
+具体地点,poi,1,Area 04,Stanton / ArcCorp,1,Outpost,名称与所列层级相符,c5b38575-a40a-49f6-a04c-701c4093ec5b,Area04,Outpost,Stanton / ArcCorp,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,2,Area 06,Stanton / ArcCorp,1,Outpost,名称与所列层级相符,6bf52a58-f396-48f7-8e66-c4c92ca6bdfb,Area06,Outpost,Stanton / ArcCorp,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,3,Area 11,Stanton / ArcCorp,1,Outpost,名称与所列层级相符,6ee3934b-0825-4496-94a9-cc1dd0c194dd,Area11,Outpost,Stanton / ArcCorp,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,4,Area 17,Stanton / ArcCorp,1,Outpost,名称与所列层级相符,3425cfc9-15c2-4b35-8618-f6d982dff521,Area17,Outpost,Stanton / ArcCorp,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,5,Area 20,Stanton / ArcCorp,1,Outpost,名称与所列层级相符,8c154143-04eb-4ef6-b159-e3f702bf0606,Area20,Outpost,Stanton / ArcCorp,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,6,Comm Array ST4-31,Stanton / Calliope,1,Manmade,名称与所列层级相符,6228e342-9172-4012-be26-5e5f4c220c92,Comm Array ST4-31,Manmade,Stanton / microTech / Calliope,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,7,Comm Array ST4-59,Stanton / Clio,1,Manmade,名称与所列层级相符,04a4c07f-dce3-4c7d-96fc-7d655ca674db,Comm Array ST4-59,Manmade,Stanton / microTech / Clio,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,8,Comm Array ST4-64,Stanton / Euterpe,1,Manmade,名称与所列层级相符,521aa728-cf13-4ce1-85f1-ab9f2a26a924,Comm Array ST4-64,Manmade,Stanton / microTech / Euterpe,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,9,Comm Array ST4-22,Stanton / MicroTech,1,Manmade,名称与所列层级相符,58a0d924-9786-4dab-b6f8-328c0eb6f456,Comm Array ST4-22,Manmade,Stanton / microTech,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,10,MT DataCenter 4HJ-LVE-A,Stanton / MicroTech,1,Outpost,名称与所列层级相符,d63a6fbb-bbd6-4cb5-80b0-93c9b881111f,MT DataCenter 4HJ-LVE-A,Outpost,Stanton / microTech,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,11,MT Datacenter 5WQ-R2V-C,Stanton / MicroTech,1,Outpost,名称与所列层级相符,07141a55-2d6a-4a44-af30-149143e9872d,MT DataCenter 5WQ-R2V-C,Outpost,Stanton / microTech,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,12,MT DataCenter 8FK-Q2X-K,Stanton / MicroTech,1,Outpost,名称与所列层级相符,6dabb89c-fb65-4e74-83de-c3b1a6081e99,MT DataCenter 8FK-Q2X-K,Outpost,Stanton / microTech,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,13,MT DataCenter D79-ECG-R,Stanton / MicroTech,1,Outpost,多个 UEX 记录指向同一 UUID,a242fe2a-aada-415d-b199-7dc60dfbd68f,MT DataCenter D79-ECG-R,Outpost,Stanton / microTech,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,14,MT DataCenter KH3-AAE-L,Stanton / MicroTech,1,Outpost,名称与所列层级相符,de02452d-94cb-441b-b8d7-5c97f37e12c4,MT DataCenter KH3-AAE-L,Outpost,Stanton / microTech,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,15,MT DataCenter L8P-JUC-8 (Offline),Stanton / MicroTech,1,Outpost,名称与所列层级相符,e780daf2-fb61-4d18-8814-e8a75ac031a1,MT DataCenter L8P-JUC-8 (Offline),Outpost,Stanton / microTech,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,16,MT DataCenter QVX-J88-J,Stanton / MicroTech,1,Outpost,名称与所列层级相符,e756edd6-4b0e-48c6-816f-a7329af031f8,MT DataCenter QVX-J88-J,Outpost,Stanton / microTech,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,17,MT DataCenter TMG-XEV-2,Stanton / MicroTech,1,Outpost,名称与所列层级相符,a1e753bb-d9f2-4d68-a649-4d3d000d95cd,MT DataCenter TMG-XEV-2,Outpost,Stanton / microTech,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,18,MT OpCenter TLI-4,Stanton / MicroTech,1,Outpost,同名歧义,0751fdb9-c6da-40c8-b924-f217c2c0c68f | 1a18fc98-56c2-480b-bcf3-5fa0bb2f130a | 25a4c763-e75c-4167-89b1-5b653e872cb7 | 430b44df-7510-4ed7-a444-7d23a46840c7 | 53b8d22c-62bb-4c4e-98dc-4bb99706b45d | 8349be8c-6d99-4739-9be1-983625f9b4a3 | 86a655fa-85c7-49e5-85ff-ed51fe4c06f5 | 8db480d0-7b21-4865-80ea-8537588a3976 | 9f914432-1ade-4200-a0a0-21f6e42a5f80 | a3caead2-e304-43a1-90aa-4f28c2f95391 | aaba55af-fde6-4b29-9708-235652524d44 | bea9756e-0232-4a48-a8c3-d87b717b03e6,,,,未定位,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,19,MT DataCenter 2QB-RB9-5,Stanton / MicroTech,1,Outpost,未找到同名或登记别名,,,,,未定位,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,20,MT DataCenter E2Q-NSG-Y,Stanton / MicroTech,1,Outpost,名称与所列层级相符,85be3f25-e66c-428d-b406-d6edac3b06d6,MT DataCenter E2Q-NSG-Y,Outpost,Stanton / microTech,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,21,Comm Array ST1-92,Stanton / Aberdeen,1,Manmade,名称与所列层级相符,245d683e-45eb-49b2-9de4-576bab3ce03e,Comm Array ST1-92,Manmade,Stanton / Hurston / Aberdeen,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,22,Comm Array ST1-13,Stanton / Arial,1,Manmade,名称与所列层级相符,8161aada-e08d-464a-95ac-974d13e1fb59,Comm Array ST1-13,Manmade,Stanton / Hurston / Arial,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,23,Comm Array ST1-61,Stanton / Hurston,1,Manmade,名称与所列层级相符,7db4570e-3ea3-4352-982f-d3d34df92632,Comm Array ST1-61,Manmade,Stanton / Hurston,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,24,Comm Array ST1-02,Stanton / Ita,1,Manmade,名称与所列层级相符,bd938343-c1bf-4397-9f6d-2a1b15f34db0,Comm Array ST1-02,Manmade,Stanton / Hurston / Ita,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,25,Comm Array ST1-48,Stanton / Magda,1,Manmade,名称与所列层级相符,d7acf24e-0466-4ed1-8357-cdac58c7399b,Comm Array ST1-48,Manmade,Stanton / Hurston / Magda,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,26,Barton Flats Aid Shelter,Stanton / Aberdeen,1,Outpost,名称与所列层级相符,1c200c1c-61ee-42bc-8f64-7f839001789f,Barton Flats Aid Shelter,Outpost,Stanton / Hurston / Aberdeen,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,27,HDSF Ishmael,Stanton / Hurston,1,Outpost,名称与所列层级相符,e8b60cbd-7510-48e8-ac01-6e87d0c38740,HDSF-Ishmael,Outpost,Stanton / Hurston,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,28,HDSF-Adlai,Stanton / Hurston,1,Outpost,名称与所列层级相符,fbf92766-c1bd-459f-924f-5c0a09ce54d8,HDSF-Adlai,Outpost,Stanton / Hurston,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,29,HDSF-Barnabas,Stanton / Hurston,1,Outpost,名称与所列层级相符,cde1a437-d781-4875-ae7c-51b144cff6e4,HDSF-Barnabas,Outpost,Stanton / Hurston,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,30,HDSF-Breckinridge,Stanton / Hurston,1,Outpost,名称与所列层级相符,44da89c1-91fb-4e7e-aa1e-88bd66fd7752,HDSF-Breckinridge,Outpost,Stanton / Hurston,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,31,HDSF-Colfax,Stanton / Hurston,1,Outpost,名称与所列层级相符,b7c63d48-3596-4378-8a65-13686c71d84c,HDSF-Colfax,Outpost,Stanton / Hurston,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,32,HDSF-Damaris,Stanton / Hurston,1,Outpost,名称与所列层级相符,db55791b-9270-4f0f-a8a1-40bd283a16b7,HDSF-Damaris,Outpost,Stanton / Hurston,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,33,HDSF-Elbridge,Stanton / Hurston,1,Outpost,名称与所列层级相符,177f4eb1-b899-44d6-8743-4b526f56b203,HDSF-Elbridge,Outpost,Stanton / Hurston,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,34,HDSF-Hendricks,Stanton / Hurston,1,Outpost,名称与所列层级相符,51d2581f-443c-4c68-9a52-1bbf8eedf0f1,HDSF-Hendricks,Outpost,Stanton / Hurston,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,35,HDSF-Hiram,Stanton / Hurston,1,Outpost,名称与所列层级相符,2cc9cf86-d39b-474d-b3eb-6d0c6d30b261,HDSF-Hiram,Outpost,Stanton / Hurston,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,36,HDSF-Hobart,Stanton / Hurston,1,Outpost,名称与所列层级相符,8fff58dd-5111-43ca-8c75-9f3d591c75e0,HDSF-Hobart,Outpost,Stanton / Hurston,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,37,HDSF-Tompkins,Stanton / Hurston,1,Outpost,名称与所列层级相符,f92ed1a6-d451-4706-9da3-5e6449b941a5,HDSF-Tompkins,Outpost,Stanton / Hurston,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,38,HDSF-Millerand,Stanton / Hurston,1,Outpost,名称与所列层级相符,07d5295d-aa44-453b-87e6-261aedbe8466,HDSF-Millerand,Outpost,Stanton / Hurston,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,39,HDSF-Rufus,Stanton / Hurston,1,Outpost,名称与所列层级相符,28b61839-2a27-4ab5-9633-430149a6a116,HDSF-Rufus,Outpost,Stanton / Hurston,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,40,HDSF-Sherman,Stanton / Hurston,1,Outpost,名称与所列层级相符,ed85a167-c2da-4b7e-a71a-e0aa7a6a7aa0,HDSF-Sherman,Outpost,Stanton / Hurston,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,41,HDSF-Tamar,Stanton / Hurston,1,Outpost,名称与所列层级相符,39f4e5b1-657b-4d91-aa09-46dedc54f536,HDSF-Tamar,Outpost,Stanton / Hurston,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,42,HDSF-Zacharias,Stanton / Hurston,1,Outpost,名称与所列层级相符,a3d894f3-1660-463c-8244-571dd5daf8d6,HDSF-Zacharias,Outpost,Stanton / Hurston,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,81,HDES-Dobbs (NA),Stanton / Aberdeen,1,Outpost,未找到同名或登记别名,,,,,未定位,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,82,Klescher Rehabilitation Facility,Stanton / Aberdeen,1,Outpost,名称与所列层级相符,b9b1a547-c415-44cb-826b-6c28cbd0c0bb,Klescher Rehabilitation Facility,Outpost,Stanton / Hurston / Aberdeen,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,84,Sakura Sun Goldenrod Workcenter,Stanton / MicroTech,1,Outpost,多个 UEX 记录指向同一 UUID,fa4360b9-23e1-4138-816f-9462f795b05f,Sakura Sun Goldenrod Workcenter,Outpost,Stanton / microTech,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,85,Sakura Sun Magnolia Workcenter,Stanton / Hurston,1,Outpost,多个 UEX 记录指向同一 UUID,f4b081d7-1c8d-44ec-bd5e-98b19d377c4e,Sakura Sun Magnolia Workcenter,Outpost,Stanton / Hurston,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,86,Greycat Stanton IV Production Complex-A,Stanton / MicroTech,1,Outpost,名称与所列层级相符,f67ba0d5-c50a-4230-abf3-10db52a32b21,Greycat Stanton IV Production Complex-A,Outpost,Stanton / microTech,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,87,Microtech Logistics Depot S4LD01,Stanton / MicroTech,1,Outpost,名称与所列层级相符,98b37bbf-63c2-4b6f-9e5e-bfd6635598da,microTech Logistics Depot S4LD01,Outpost,Stanton / microTech,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,88,Microtech Logistics Depot S4LD13,Stanton / MicroTech,0,Outpost,名称与所列层级相符,faef6f7f-3e19-4e22-8089-e4a26b8f832e,microTech Logistics Depot S4LD13,Outpost,Stanton / microTech,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,89,Covalex Distribution Center S4DC05,Stanton / MicroTech,0,Outpost,未找到同名或登记别名,,,,,未定位,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,90,New Babbage Interstellar Spaceport,Stanton / MicroTech,1,Manmade,未找到同名或登记别名,,,,,未定位,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,91,Riker Memorial Spaceport,Stanton / ArcCorp,1,Manmade,未找到同名或登记别名,,,,,未定位,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,92,Teasa Spaceport,Stanton / Hurston,1,Manmade,未找到同名或登记别名,,,,,未定位,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,93,August Dunlow Spaceport,Stanton / Crusader,1,Manmade,未找到同名或登记别名,,,,,未定位,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,94,The Sky Scraper,Stanton / ArcCorp,1,Racetrack,名称与所列层级相符,d08d892a-6e6f-4b14-9f1f-f05c76551ea7,The Sky Scraper,NavPoint,Stanton / ArcCorp,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,95,The Pit,Stanton / Lyria,1,Outpost,名称与所列层级相符,72898c6c-5489-4ec4-afc4-560d7ddafc49,"""The Pit""",Outpost,Stanton / ArcCorp / Lyria,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,96,Teddy's Playhouse,Stanton / Lyria,1,Outpost,名称与所列层级相符,19302f93-3cd6-43a8-947b-c2d7af6de80b,Teddy's Playhouse,Outpost,Stanton / ArcCorp / Lyria,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,97,Wheelers,Stanton / Lyria,1,Outpost,名称与所列层级相符,6fa506b1-43f8-479c-b103-519bc5a41fde,"""Wheeler's""",Outpost,Stanton / ArcCorp / Lyria,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,98,Paradise Cove,Stanton / Wala,1,Outpost,多个 UEX 记录指向同一 UUID,32c39b0d-2fc3-48a4-8aac-7109c6e491bd,Paradise Cove,Outpost,Stanton / ArcCorp / Wala,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,99,Elsewhere,Stanton / Lyria,1,Outpost,名称与所列层级相符,5b6794fd-cb3b-453f-9ad3-f331e957d337,Elsewhere,Outpost,Stanton / ArcCorp / Lyria,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,100,Launchpad,Stanton / Lyria,1,Outpost,名称与所列层级相符,7ce6da52-9d81-4d4b-bc5e-9f60a37fb660,Launch Pad,Outpost,Stanton / ArcCorp / Lyria,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,101,Security Depot Lyria,Stanton / ArcCorp / Lyria,1,Outpost,未找到同名或登记别名,,,,,未定位,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,102,Shubin Processing Facility SPAL-12,Stanton / ArcCorp / Lyria,1,Outpost,名称与所列层级相符,f560789f-0de6-42fe-87a3-649f7b718a7d,Shubin Processing Facility SPAL-12,Outpost,Stanton / ArcCorp / Lyria,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,103,Shubin Processing Facility SPAL-16,Stanton / ArcCorp / Lyria,1,Outpost,名称与所列层级相符,c452b538-cc39-45fb-a0d8-a65d6d8ad7b1,Shubin Processing Facility SPAL-16,Outpost,Stanton / ArcCorp / Lyria,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,104,Shubin Processing Facility SPAL-21,Stanton / ArcCorp / Lyria,1,Outpost,名称与所列层级相符,bf6f34eb-3509-4f09-82cb-07ee5b2f48fd,Shubin Processing Facility SPAL-21,Outpost,Stanton / ArcCorp / Lyria,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,105,Shubin Processing Facility SPAL-3,Stanton / ArcCorp / Lyria,1,Outpost,名称与所列层级相符,20314166-d4e3-4a0d-8fef-ac1c0e2e9e97,Shubin Processing Facility SPAL-3,Outpost,Stanton / ArcCorp / Lyria,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,106,Shubin Processing Facility SPAL-7,Stanton / ArcCorp / Lyria,1,Outpost,名称与所列层级相符,2ef6101d-aa7e-46eb-beef-c7a8b85b27d6,Shubin Processing Facility SPAL-7,Outpost,Stanton / ArcCorp / Lyria,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,107,Shubin Processing Facility SPAL-9,Stanton / ArcCorp / Lyria,1,Outpost,名称与所列层级相符,960aa900-6f22-4af2-83c2-c018374cdb14,Shubin Processing Facility SPAL-9,Outpost,Stanton / ArcCorp / Lyria,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,108,Shubin Processing Facility SPMC-11,Stanton / Calliope,1,Outpost,名称与所列层级相符,d732397e-7444-431b-bbea-adb6efb80965,Shubin Processing Facility SPMC-11,Outpost,Stanton / microTech / Calliope,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,109,Shubin Processing Facility SPMC-14,Stanton / Calliope,1,Outpost,名称与所列层级相符,12719cdd-ca07-427a-955d-d5c2b6a60589,Shubin Processing Facility SPMC-14,Outpost,Stanton / microTech / Calliope,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,110,Shubin Processing Facility SPMC-3,Stanton / Calliope,1,Outpost,名称与所列层级相符,ef16965b-48c1-4043-8576-cc0bdc36f7df,Shubin Processing Facility SPMC-3,Outpost,Stanton / microTech / Calliope,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,111,Shubin Mining Facility SMCA-8,Stanton / Calliope,1,Outpost,多个 UEX 记录指向同一 UUID,5d6e76c2-6ea7-48c9-b7a3-109f15016836,Shubin Mining Facility SMCa-8,Outpost,Stanton / microTech / Calliope,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,112,Shubin Mining Facility SMCA-6,Stanton / Calliope,1,Outpost,多个 UEX 记录指向同一 UUID,65636d7f-5580-4efe-92a8-737eceee61fa,Shubin Mining Facility SMCa-6,Outpost,Stanton / microTech / Calliope,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,113,Shubin Processing Facility SPMC-5,Stanton / Calliope,1,Outpost,名称与所列层级相符,7c2ff2ec-626d-47b4-bde2-062bfdbf51ad,Shubin Processing Facility SPMC-5,Outpost,Stanton / microTech / Calliope,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,114,Shubin Processing Facility SPMC-10,Stanton / Calliope,1,Outpost,名称与所列层级相符,0aac290a-5be3-459c-91cf-343b9d8e2903,Shubin Processing Facility SPMC-10,Outpost,Stanton / microTech / Calliope,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,115,The Icebreaker,Stanton / Euterpe,1,Racetrack,名称与所列层级相符,f1d0e8d9-1e3a-47a2-98e7-02a220ba8f14,The Icebreaker,NavPoint,Stanton / microTech / Euterpe,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,116,NT-999-XV,Stanton / Cellin,1,Outpost,同名歧义,283c2048-b815-4222-976f-c7ca5f4c7643 | 2e992d23-b942-41db-9c6f-b6dd2a996a67,,,,未定位,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,117,Private Property,Stanton / Cellin,1,Outpost,多个 UEX 记录指向同一 UUID,c6987a08-91bf-4fda-93be-62d03b344a8d,PRIVATE PROPERTY,Outpost,Stanton / Crusader / Cellin,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,118,Security Post Dipur,Stanton / Cellin,1,Outpost,名称与所列层级相符,c3f16253-2044-434d-94dc-00fa66fc86ac,Security Post Dipur,Outpost,Stanton / Crusader / Cellin,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,119,Flanagan's Ravine Aid Shelter,Stanton / Cellin,1,Outpost,名称与所列层级相符,cfc3f6d6-5667-4ef0-a761-a495bc0dece5,Flanagan's Ravine Aid Shelter,Outpost,Stanton / Crusader / Cellin,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,120,Mogote Aid Shelter,Stanton / Cellin,1,Outpost,名称与所列层级相符,97fd7ec3-9f8a-42f0-b5ed-78001465c81e,Mogote Aid Shelter,Outpost,Stanton / Crusader / Cellin,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,121,Security Post Lespin,Stanton / Cellin,1,Outpost,名称与所列层级相符,2826c893-db78-4a7c-a8f6-afe638fb9e7a,Security Post Lespin,Outpost,Stanton / Crusader / Cellin,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,122,Ashburn Channel Aid Shelter,Stanton / Cellin,1,Outpost,名称与所列层级相符,665c50b2-8aaa-431a-a6ef-efbd1362b0bf,Ashburn Channel Aid Shelter,Outpost,Stanton / Crusader / Cellin,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,123,Julep Aid Shelter,Stanton / Cellin,1,Outpost,未找到同名或登记别名,,,,,未定位,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,124,Security Post Criska,Stanton / Cellin,1,Outpost,名称与所列层级相符,072633aa-8f5b-4f3a-a102-706cf8b69569,Security Post Criska,Outpost,Stanton / Crusader / Cellin,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,125,Comm Array ST2-28,Stanton / Cellin,1,Manmade,名称与所列层级相符,279c6997-be8b-4a98-8921-cf4ac5f9095d,Comm Array ST2-28,Manmade,Stanton / Crusader / Cellin,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,126,Comm Array ST2-55,Stanton / Crusader,1,Manmade,名称与所列层级相符,20e6f57a-5446-47c5-a23e-9df6bd7239d5,Comm Array ST2-55,Manmade,Stanton / Crusader,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,127,Comm Array ST2-47,Stanton / Daymar,1,Manmade,名称与所列层级相符,3e24e35f-2ac1-4c3a-85bc-c448222552ed,Comm Array ST2-47,Manmade,Stanton / Crusader / Daymar,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,128,Comm Array ST2-76,Stanton / Yela,1,Manmade,名称与所列层级相符,3797fd7c-5121-4cd1-9685-2a9c36a95060,Comm Array ST2-76,Manmade,Stanton / Crusader / Yela,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,129,Eager Flats Aid Shelter,Stanton / Daymar,1,Outpost,名称与所列层级相符,52593d44-f3c5-4f38-a46a-ab509627efd4,Eager Flats Aid Shelter,Outpost,Stanton / Crusader / Daymar,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,130,Security Post Thaquray,Stanton / Daymar,1,Outpost,名称与所列层级相符,eeeca6fc-5eb4-4d41-8d5c-bcdfae0be0b7,Security Post Thaquray,Outpost,Stanton / Crusader / Daymar,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,131,Kudre Ore Mine (Closed),Stanton / Daymar,1,Outpost,未找到同名或登记别名,,,,,未定位,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,132,Kudre Ore,Stanton / Daymar,1,Outpost,多个 UEX 记录指向同一 UUID,255ed755-f835-4522-8679-9a8b0501ba03,Kudre Ore,Outpost,Stanton / Crusader / Daymar,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,133,NT-999-XVI,Stanton / Daymar,1,Outpost,名称与所列层级相符,56cd5c8b-ea2a-408d-8eb6-796106619466,NT-999-XVI,Outpost,Stanton / Crusader / Daymar,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,134,Security Post Moluto,Stanton / Daymar,1,Outpost,名称与所列层级相符,1e31fa99-33de-43f3-b5e6-3911e9bb269f,Security Post Moluto,Outpost,Stanton / Crusader / Daymar,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,135,TPF,Stanton / Daymar,1,Outpost,名称与所列层级相符,b21063ac-5fb9-4c94-a12b-c0eaf06c0ee8,TPF,Outpost,Stanton / Crusader / Daymar,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,136,Wolf Point Aid Shelter,Stanton / Daymar,1,Outpost,名称与所列层级相符,0283478b-0ad7-4881-8b8d-05c96daaff82,Wolf Point Aid Shelter,Outpost,Stanton / Crusader / Daymar,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,137,Dunlow Ridge Aid Shelter,Stanton / Daymar,1,Outpost,名称与所列层级相符,71bc11e5-1302-4f88-b7f9-e6d980331a8f,Dunlow Ridge Aid Shelter,Outpost,Stanton / Crusader / Daymar,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,138,The Garden,Stanton / Daymar,1,Outpost,名称与所列层级相符,a0892e18-7c6b-448b-bef5-e14ee2451c83,The Garden,Outpost,Stanton / Crusader / Daymar,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,139,Security Post Prashad,Stanton / Daymar,1,Outpost,名称与所列层级相符,0a45921e-eab4-4659-b2d7-0ecc652a2556,Security Post Prashad,Outpost,Stanton / Crusader / Daymar,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,140,Tamdon Plains Aid Shelter,Stanton / Daymar,1,Outpost,名称与所列层级相符,3a718df9-ed75-475d-829f-0e7d903cf8c1,Tamdon Plains Aid Shelter,Outpost,Stanton / Crusader / Daymar,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,141,NT-999-XXII,Stanton / Yela,1,Outpost,多个 UEX 记录指向同一 UUID,b53701f2-daf7-4c84-a485-be558d55cf98,NT-999-XXII,Outpost,Stanton / Crusader / Yela,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,142,Talarine Divide Aid Shelter,Stanton / Yela,1,Outpost,名称与所列层级相符,de442ff0-a10d-4117-8a0b-b67ceeaf1a7e,Talarine Divide Aid Shelter,Outpost,Stanton / Crusader / Yela,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,143,Connor's,Stanton / Yela,1,Outpost,名称与所列层级相符,a43d3876-87bb-4590-917a-009e08b12deb,Connor's,Outpost,Stanton / Crusader / Yela,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,144,Benson Mining Outpost,Stanton / Yela,1,Outpost,多个 UEX 记录指向同一 UUID,7c4c08ad-64ea-4b3e-919f-6e307e4b5d0a,Benson Mining Outpost,Outpost,Stanton / Crusader / Yela,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,145,Aston Ridge Aid Shelter,Stanton / Yela,1,Outpost,名称与所列层级相符,9534cf5f-16fc-44de-a48a-13619a8a2734,Aston Ridge Aid Shelter,Outpost,Stanton / Crusader / Yela,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,146,Security Post Opal,Stanton / Yela,1,Outpost,名称与所列层级相符,09c63067-830f-419b-b2ff-60d40bf6c841,Security Post Opal,Outpost,Stanton / Crusader / Yela,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,147,Utopia,Stanton / Yela,1,Outpost,名称与所列层级相符,d1242fa6-0d09-4bed-a780-76d8942223c9,Utopia,Outpost,Stanton / Crusader / Yela,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,148,NT-999-XX,Stanton / Yela,1,Outpost,多个 UEX 记录指向同一 UUID,d7c5c0cc-f037-4fcc-9021-c70dc72dcb09,NT-999-XX,Outpost,Stanton / Crusader / Yela,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,149,Kosso Basin Aid Shelter,Stanton / Yela,1,Outpost,名称与所列层级相符,1daeb233-1878-4ad4-880c-f31285962454,Kosso Basin Aid Shelter,Outpost,Stanton / Crusader / Yela,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,150,Nakamura Valley Aid Shelter,Stanton / Yela,1,Outpost,名称与所列层级相符,1f404a21-8daf-44c0-befa-26c71113c7a6,Nakamura Valley Aid Shelter,Outpost,Stanton / Crusader / Yela,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,151,Security Post Wan,Stanton / Yela,1,Outpost,名称与所列层级相符,48b376bb-1ba6-4266-8def-bcc7c1582ef3,Security Post Wan,Outpost,Stanton / Crusader / Yela,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,152,Miner's Lament,Stanton / Yela,1,Racetrack,类型差异,7df76d40-6f7d-4b30-a605-7191ee231032,Miner's Lament,Asteroid,Stanton / Crusader / Yela,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,153,Buckets,Stanton / Lyria,1,Outpost,名称与所列层级相符,28d2fa5a-5a0d-4f67-8195-f0372a698328,Buckets,Outpost,Stanton / ArcCorp / Lyria,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,154,Arccorp Processing Center 115,Stanton / Wala,1,Outpost,名称与所列层级相符,3f61f287-7733-4e8e-85a7-37dbad6aac9f,ArcCorp Processing Center 115,Outpost,Stanton / ArcCorp / Wala,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,155,Lost And Found,Stanton / Wala,1,Outpost,名称与所列层级相符,38dc12d7-304d-49e8-9d87-9bf60212cfaa,Lost and Found,Outpost,Stanton / ArcCorp / Wala,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,156,Good Times Temple,Stanton / Wala,1,Outpost,名称与所列层级相符,266c318b-0303-43b8-a6e8-e6256b419ce2,Good Times Temple,Outpost,Stanton / ArcCorp / Wala,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,157,Arccorp Processing Center 123,Stanton / Wala,1,Outpost,名称与所列层级相符,22e765be-346f-4c1a-b1b7-8174c2f858bf,ArcCorp Processing Center 123,Outpost,Stanton / ArcCorp / Wala,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,158,Comm Array ST3-35,Stanton / Wala,1,Manmade,名称与所列层级相符,6e2b3287-01dd-4ee7-a5cc-48405d90f45a,Comm Array ST3-35,Manmade,Stanton / ArcCorp / Wala,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,159,Comm Array ST3-18,Stanton / Lyria,1,Manmade,名称与所列层级相符,855e8dd2-23b1-4997-9de2-c0b17b542679,Comm Array ST3-18,Manmade,Stanton / ArcCorp / Lyria,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,160,Comm Array ST3-90,Stanton / ArcCorp,1,Manmade,名称与所列层级相符,04eb557f-f248-47c9-be23-49ddb262beee,Comm Array ST3-90,Manmade,Stanton / ArcCorp,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,161,Prospect Point,Stanton / Crusader,1,Outpost,同名歧义,8a55463e-e472-4871-833b-dc0747af7b7d | f903ba70-e567-4b71-9062-26c8f58dcd99,,,,未定位,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,162,Empyrean Park,Stanton / Crusader,1,Outpost,名称与所列层级相符,171b08de-64ab-4345-b8d3-1af0a8ade6be,Empyrean Park,Outpost,Stanton / Crusader,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,163,Cloudrest Retreat,Stanton / Crusader,1,Outpost,名称与所列层级相符,b128be65-aaca-438c-ab34-0ea4a383fefb,Cloudrest Retreat,Outpost,Stanton / Crusader,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,164,Washout,Stanton / Wala,1,Outpost,名称与所列层级相符,77ea2d54-6a6e-4168-a6db-12ccda26043a,Washout,Outpost,Stanton / ArcCorp / Wala,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,165,Wiley Flats,Stanton / Wala,1,Outpost,名称与所列层级相符,30df2855-805c-4f88-8ccd-4f11ade83502,Wiley Flats,Outpost,Stanton / ArcCorp / Wala,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,166,Trilo,Stanton / Hurston,1,Outpost,名称与所列层级相符,e9b0722d-56b8-465a-b6e7-a653c54d1644,Trilo,Outpost,Stanton / Hurston,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,167,Tremonte,Stanton / Clio,1,Outpost,名称与所列层级相符,2d04b28f-33e1-4f64-93e3-3a2a2d677330,Tremonte,Outpost,Stanton / microTech / Clio,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,168,Kant's Peak,Stanton / Clio,1,Outpost,名称与所列层级相符,af056a9f-0357-4240-a285-f943de173b3a,Kant's Peak,Outpost,Stanton / microTech / Clio,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,169,MT Datacenter D79-ECG-R,Stanton / MicroTech,1,Outpost,多个 UEX 记录指向同一 UUID,a242fe2a-aada-415d-b199-7dc60dfbd68f,MT DataCenter D79-ECG-R,Outpost,Stanton / microTech,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,170,Mining Base #4RO-NVX,Stanton,1,Asteroid Field,未找到同名或登记别名,,,,,未定位,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,171,Mining Base #OYV-JKE,Stanton,1,Asteroid Field,名称与所列层级相符,a0e51eb6-4b19-4302-994d-68b4f6209bd0,Mining Base #OYV-JKE,Asteroid,Stanton,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,172,Mining Base #RSV-8HL,Stanton,1,Asteroid Field,名称与所列层级相符,dfaa2695-9769-4cd8-bc56-7f80430325c5,Mining Base #RSV-8HL,Asteroid,Stanton,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,173,Mining Base #8CG-OSA,Stanton,1,Asteroid Field,名称与所列层级相符,be313093-1d4a-4ca7-9fd2-855b045423fe,Mining Base #8CG-OSA,Asteroid,Stanton,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,174,Mining Base #7YH-JX7,Stanton,1,Asteroid Field,名称与所列层级相符,786bd06a-cdd1-41c6-9a70-b2dd79c18618,Mining Base #7YH-JX7,Asteroid,Stanton,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,175,Mining Base #8PV-WNE,Stanton,1,Asteroid Field,名称与所列层级相符,f9ca9d2e-63a4-46d5-a79d-cfc440e93ad1,Mining Base #8PV-WNE,Asteroid,Stanton,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,176,Mining Base #XJZ-JR2,Stanton,1,Asteroid Field,同名歧义,076add9c-feea-4261-876c-e05de2e21a1c | 26d6c0e3-165d-43b8-a686-568c27c3336e,,,,未定位,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,177,Mining Base #OYX-O7Z,Stanton,1,Asteroid Field,未找到同名或登记别名,,,,,未定位,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,178,Mining Base #BRE-582,Stanton,1,Asteroid Field,名称与所列层级相符,eb5af0fe-54ac-437f-9dcd-2c80477ca3f6,Mining Base #BRE-582,Asteroid,Stanton,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,179,Mining Base #74H-2DO,Stanton,1,Asteroid Field,名称与所列层级相符,e8306b2c-9a10-41e6-abb2-2033f40deff1,Mining Base #74H-2DO,Asteroid,Stanton,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,180,Mining Base #A73-HTJ,Stanton,1,Asteroid Field,名称与所列层级相符,b761b610-f9a9-4439-ae1b-eb3cb5e58ba1,Mining Base #A73-HTJ,Asteroid,Stanton,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,181,Mining Base #BSK-IJ5,Stanton,1,Asteroid Field,名称与所列层级相符,411da23b-ac58-4a83-b546-08971bd40b9e,Mining Base #BSK-IJ5,Asteroid,Stanton,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,182,Mining Base #7IQ-29Q,Stanton,1,Asteroid Field,名称与所列层级相符,2ce5281e-ae41-474d-ade8-c804cce21c9b,Mining Base #7IQ-29Q,Asteroid,Stanton,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,183,Mining Base #N6J-XKH,Stanton,1,Asteroid Field,名称与所列层级相符,8670ad9c-e5e4-422f-a005-228e3793e066,Mining Base #N6J-XKH,Asteroid,Stanton,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,184,Mining Base #CZW-RRY,Stanton,1,Asteroid Field,名称与所列层级相符,d838c2c4-b88d-42df-8c61-4549cce2690e,Mining Base #CZW-RRY,Asteroid,Stanton,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,185,Mining Base #YTO-GLQ,Stanton,1,Asteroid Field,名称与所列层级相符,7798b8d7-cb14-4741-be99-13dd0693c74b,Mining Base #YTO-GLQ,Asteroid,Stanton,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,186,Mining Base #IGB-FXW,Stanton,1,Asteroid Field,名称与所列层级相符,04e690e8-aca8-421d-97f6-e7e766995ac9,Mining Base #IGB-FXW,Asteroid,Stanton,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,188,Mining Base #7LI-ODA,Stanton,1,Asteroid Field,未找到同名或登记别名,,,,,未定位,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,189,Mining Base #WUO-ZRU,Stanton,1,Asteroid Field,名称与所列层级相符,44ef9c98-adf2-46e8-8dd2-2799c78cee2b,Mining Base #WUO-ZRU,Asteroid,Stanton,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,190,Mining Base #RO8-Y3K,Stanton,1,Asteroid Field,未找到同名或登记别名,,,,,未定位,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,191,Mining Base #6IN-PO2,Stanton,1,Asteroid Field,未找到同名或登记别名,,,,,未定位,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,192,Mining Base #LBP-UN5,Stanton,1,Asteroid Field,名称与所列层级相符,f87e8930-2fcc-4a4b-9a07-8fa4018fdfb9,Mining Base #LBP-UN5,Asteroid,Stanton,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,193,Mining Base #O1K-I43,Stanton,1,Asteroid Field,未找到同名或登记别名,,,,,未定位,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,194,Mining Base #BBR-4JQ,Stanton,1,Asteroid Field,名称与所列层级相符,7e7ba348-c8ed-47da-8e5f-f0114beae392,Mining Base #BBR-4JQ,Asteroid,Stanton,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,195,Mining Base #ODD-E9B,Stanton,1,Asteroid Field,名称与所列层级相符,c0bc4aa9-4e45-4281-a513-3248d0b8a03f,Mining Base #ODD-E9B,Asteroid,Stanton,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,196,Mining Base #SAG-2UN,Stanton,1,Asteroid Field,名称与所列层级相符,2850373c-0f1c-41f5-a1b4-da58670e2ea6,Mining Base #SAG-2UN,Asteroid,Stanton,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,197,Mining Base #5U5-TLC,Stanton,1,Asteroid Field,名称与所列层级相符,15dc0d54-fc71-4ce3-94e7-e2767125141e,Mining Base #5U5-TLC,Asteroid,Stanton,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,198,Mining Base #RCD-OB3,Stanton,1,Asteroid Field,名称与所列层级相符,372fdcaf-6a55-42bc-8321-758424e87ceb,Mining Base #RCD-OB3,Asteroid,Stanton,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,199,Mining Base #Q9Q-O9O,Stanton,1,Asteroid Field,未找到同名或登记别名,,,,,未定位,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,200,Mining Base #CVF-T6H,Stanton,1,Asteroid Field,名称与所列层级相符,d3705180-7019-44ca-959a-e21c4b086d30,Mining Base #CVF-T6H,Asteroid,Stanton,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,201,Mining Base #GO4-CHO,Stanton,1,Asteroid Field,未找到同名或登记别名,,,,,未定位,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,202,Mining Base #AL5-XPD,Stanton,1,Asteroid Field,名称与所列层级相符,09a558dd-d040-48ed-bfd4-070083fcb84c,Mining Base #AL5-XPD,Asteroid,Stanton,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,203,Mining Base #1XA-3GI,Stanton,1,Asteroid Field,名称与所列层级相符,7f939e56-47c9-4d76-8bce-7ebfa64880ce,Mining Base #1XA-3GI,Asteroid,Stanton,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,204,Mining Base #R7J-WJ7,Stanton,1,Asteroid Field,名称与所列层级相符,eaa1600c-144d-49d1-a364-ae74670ef652,Mining Base #R7J-WJ7,Asteroid,Stanton,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,205,Mining Base #JUG-OKZ,Stanton,1,Asteroid Field,未找到同名或登记别名,,,,,未定位,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,206,Mining Base #XJZ-JR2,Stanton,1,Asteroid Field,同名歧义,076add9c-feea-4261-876c-e05de2e21a1c | 26d6c0e3-165d-43b8-a686-568c27c3336e,,,,未定位,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,207,Mining Base #X92-IVA,Stanton,1,Asteroid Field,名称与所列层级相符,c06a92a1-e350-4b73-bce4-636b98476ae5,Mining Base #X92-IVA,Asteroid,Stanton,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,208,Mining Base #UDK-IJX,Stanton,1,Asteroid Field,名称与所列层级相符,c953aee5-b192-4496-886c-c8e30f0d5f05,Mining Base #UDK-IJX,Asteroid,Stanton,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,209,Mining Base #U5X-NGQ,Stanton,1,Asteroid Field,名称与所列层级相符,71847f14-2295-4318-bc48-80ba3e444b3a,Mining Base #U5X-NGQ,Asteroid,Stanton,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,210,Mining Base #IO3-H1F,Stanton,1,Asteroid Field,名称与所列层级相符,ea489dfa-fdba-4408-ba42-0dfd5d21f918,Mining Base #IO3-H1F,Asteroid,Stanton,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,211,Mining Base #4PI-3YY,Stanton,1,Asteroid Field,名称与所列层级相符,f74ea008-4932-4eb0-93ed-419d983e8c52,Mining Base #4PI-3YY,Asteroid,Stanton,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,212,Mining Base #URB-H3V,Stanton,1,Asteroid Field,名称与所列层级相符,c422d8b9-dbfc-4e9e-9d66-da57c4da25a0,Mining Base #URB-H3V,Asteroid,Stanton,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,213,Mining Base #QXS-NBS,Stanton,1,Asteroid Field,名称与所列层级相符,c29799ed-fe83-4f8b-b564-7729f251fbc8,Mining Base #QXS-NBS,Asteroid,Stanton,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,214,Mining Base #51F-OGH,Stanton,1,Asteroid Field,名称与所列层级相符,79396580-c492-4909-bcd1-8ecaa4358967,Mining Base #51F-OGH,Asteroid,Stanton,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,215,Mining Base #R75-5PZ,Stanton,1,Asteroid Field,名称与所列层级相符,600c66af-2cb4-475d-b938-861a408c348f,Mining Base #R75-5PZ,Asteroid,Stanton,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,216,Mining Base #Z48-O13,Stanton,1,Asteroid Field,未找到同名或登记别名,,,,,未定位,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,217,Mining Base #UU6-1EI,Stanton,1,Asteroid Field,名称与所列层级相符,456abfb7-4fa0-4251-a6a9-1ccc44170b57,Mining Base #UU6-1EI,Asteroid,Stanton,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,218,Mining Base #Q4U-I2O,Stanton,1,Asteroid Field,未找到同名或登记别名,,,,,未定位,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,219,Mining Base #W79-2H7,Stanton,1,Asteroid Field,名称与所列层级相符,cd95c910-36ab-4d2b-9e8f-64c9edc44fa4,Mining Base #W79-2H7,Asteroid,Stanton,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,220,Mining Base #E38-S5G,Stanton,1,Asteroid Field,名称与所列层级相符,29e69c79-5526-406f-a492-5049c5bcc9aa,Mining Base #E38-S5G,Asteroid,Stanton,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,221,Aaron Halo,Stanton,1,Asteroid Belt,未找到同名或登记别名,,,,,未定位,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,222,Cluster BGR-560,Pyro,1,Asteroid Field,名称与所列层级相符,93964959-8546-4cfb-a9d2-91a04d21fbcf,Cluster BGR-560,Asteroid_ValidQT,Pyro,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,223,RAB-KILO,Pyro,1,Asteroid Field,名称与所列层级相符,2bf56608-62ea-4d1a-9e9b-38377004dc1b,RAB-KILO,Asteroid_ValidQT,Pyro,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,224,RAB-FOXTROT,Pyro,1,Asteroid Field,名称与所列层级相符,85000a66-815c-486f-a7fa-b0c6f13ef96f,RAB-FOXTROT,Asteroid_ValidQT,Pyro,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,225,Keeger Belt,Nyx,1,Asteroid Belt,名称与所列层级相符,db2883b7-5d6e-4eb2-9e00-4f86e8e49447,Keeger Belt,Asteroid,Nyx,无可靠坐标,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,226,Glaciem Ring,Nyx,1,Asteroid Belt,名称与所列层级相符,15be8bc1-cb5b-4a94-ba1c-742baf7c1f0b,Glaciem Ring,Asteroid,Nyx,无可靠坐标,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,227,RAB-ALPHA,Pyro,1,Asteroid Field,名称与所列层级相符,61d66cca-8043-4ba1-9ec1-cc2657bd3757,RAB-ALPHA,Asteroid_ValidQT,Pyro,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,228,RAB-BRAVO,Pyro,1,Asteroid Field,名称与所列层级相符,1d8e4b27-4be5-404e-9b1b-44682a8c1d78,RAB-BRAVO,Asteroid_ValidQT,Pyro,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,229,RAB-CHARLIE,Pyro,1,Asteroid Field,名称与所列层级相符,4d472bd0-23ae-4479-b1e3-4200e9f2e450,RAB-CHARLIE,Asteroid_ValidQT,Pyro,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,230,RAB-COOK,Pyro,1,Asteroid Field,名称与所列层级相符,36dd282c-499f-4f52-b441-359427975625,RAB-COOK,Asteroid_ValidQT,Pyro,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,231,RAB-DELTA,Pyro,1,Asteroid Field,名称与所列层级相符,74330cd4-a7f8-456b-aa20-a31e778f2bce,RAB-DELTA,Asteroid_ValidQT,Pyro,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,232,RAB-ECHO,Pyro,1,Asteroid Field,名称与所列层级相符,2fc7e6d4-6ab4-40f9-821e-acdb041b3abd,RAB-ECHO,Asteroid_ValidQT,Pyro,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,233,RAB-GULF,Pyro,1,Asteroid Field,名称与所列层级相符,b3c81bff-6aaa-41ca-b8d9-546a8eca0b7a,RAB-GULF,Asteroid_ValidQT,Pyro,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,234,RAB-HELIO,Pyro,1,Asteroid Field,名称与所列层级相符,6d4d9e01-cd70-4007-ae2a-4604a6a114f3,RAB-HELIO,Asteroid_ValidQT,Pyro,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,235,RAB-IGNITION,Pyro,1,Asteroid Field,名称与所列层级相符,86fa3e37-22a5-4ff2-b2ea-de49f6ca639f,RAB-IGNITION,Asteroid_ValidQT,Pyro,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,236,RAB-ION,Pyro,1,Asteroid Field,名称与所列层级相符,d575a8d1-8102-44ef-ae33-10a2f1c8dae9,RAB-ION,Asteroid_ValidQT,Pyro,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,237,RAB-JAK,Pyro,1,Asteroid Field,名称与所列层级相符,c83efdfe-eeb9-4a13-bcb9-1f3537c9c1bd,RAB-JAK,Asteroid_ValidQT,Pyro,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,238,RAB-LAMDA,Pyro,1,Asteroid Field,名称与所列层级相符,bdf961e3-348f-4ea7-8cd0-4f3b55938438,RAB-LAMDA,Asteroid_ValidQT,Pyro,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,239,RAB-LYNX,Pyro,1,Asteroid Field,名称与所列层级相符,0dcd6b37-74e5-4c8d-b5fc-a8a8ee925825,RAB-LYNX,Asteroid_ValidQT,Pyro,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,240,RAB-MAT,Pyro,1,Asteroid Field,名称与所列层级相符,b0ab852e-b723-4c02-8405-61c85487d320,RAB-MAT,Asteroid_ValidQT,Pyro,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,241,RAB-NOVEMBER,Pyro,1,Asteroid Field,名称与所列层级相符,0686cb11-f099-46f1-a7e1-68780bb4ce97,RAB-NOVEMBER,Asteroid_ValidQT,Pyro,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,242,RAB-OVER,Pyro,1,Asteroid Field,名称与所列层级相符,f6d07e98-a3c5-44bd-b77b-3080ce6ac5e3,RAB-OVER,Asteroid_ValidQT,Pyro,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,243,RAB-POINT,Pyro,1,Asteroid Field,名称与所列层级相符,fc553cd1-9b13-4ceb-a9a7-40d74a0a8c62,RAB-POINT,Asteroid_ValidQT,Pyro,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,244,RAB-QUAGMIRE,Pyro,1,Asteroid Field,名称与所列层级相符,82534ebc-3a3b-4308-a574-d5e0476951e6,RAB-QUAGMIRE,Asteroid_ValidQT,Pyro,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,245,RAB-ROTH,Pyro,1,Asteroid Field,名称与所列层级相符,4b837add-89b3-4932-85c1-eebc2749d480,RAB-ROTH,Asteroid_ValidQT,Pyro,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,246,RAB-SIERRA,Pyro,1,Asteroid Field,名称与所列层级相符,60803028-8aa5-48d9-b64f-29a826ad8d82,RAB-SIERRA,Asteroid_ValidQT,Pyro,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,247,RAB-TUNG,Pyro,1,Asteroid Field,名称与所列层级相符,80d543be-8480-48cf-89c8-5b33b6b455b1,RAB-TUNG,Asteroid_ValidQT,Pyro,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,248,RAB-ULTRA,Pyro,1,Asteroid Field,名称与所列层级相符,98cfe715-15c7-48f0-b522-f9bee9707b7d,RAB-ULTRA,Asteroid_ValidQT,Pyro,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,249,RAB-VICTORY,Pyro,1,Asteroid Field,名称与所列层级相符,73364092-6b92-4cc6-ad1a-0d241838d2cf,RAB-VICTORY,Asteroid_ValidQT,Pyro,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,250,RAB-WHISKEY,Pyro,1,Asteroid Field,名称与所列层级相符,bb25427a-b97d-47fd-9c9d-24b3ebfe4e63,RAB-WHISKEY,Asteroid_ValidQT,Pyro,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,251,RAB-XENO,Pyro,1,Asteroid Field,名称与所列层级相符,3499e1c7-7f37-4b61-b267-6de228dbd2e2,RAB-XENO,Asteroid_ValidQT,Pyro,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,252,RAB-YORK,Pyro,1,Asteroid Field,名称与所列层级相符,87f74eca-9f56-453d-bdc1-31ae558b7aa5,RAB-YORK,Asteroid_ValidQT,Pyro,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,253,RAB-ZETA,Pyro,1,Asteroid Field,名称与所列层级相符,bf106da2-f2d4-4eb3-aedd-dd8eb195f8c9,RAB-ZETA,Asteroid_ValidQT,Pyro,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,254,Cluster CAJ-445,Pyro,1,Asteroid Field,名称与所列层级相符,4d02b242-bdf2-4a23-b180-749b0901aa07,Cluster CAJ-445,Asteroid_ValidQT,Pyro,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,255,Cluster DLO-486,Pyro,1,Asteroid Field,名称与所列层级相符,0fbfb15a-44cc-48eb-9043-edc68930fec0,Cluster DLO-486,Asteroid_ValidQT,Pyro,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,256,Cluster EMM-567,Pyro,1,Asteroid Field,名称与所列层级相符,163b1f81-2147-4e8b-b3f8-30193418b1f3,Cluster EMM-567,Asteroid_ValidQT,Pyro,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,257,Cluster FSN-704,Pyro,1,Asteroid Field,名称与所列层级相符,3454b2c5-786a-4dbb-9d90-87a4e1e4cfdc,Cluster FSN-704,Asteroid_ValidQT,Pyro / Pyro V,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,258,Cluster GRP-839,Pyro,1,Asteroid Field,名称与所列层级相符,e48d6157-f89f-4c6f-9600-27bf9fd65fa2,Cluster GRP-839,Asteroid_ValidQT,Pyro / Pyro V,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,259,Cluster HJS-232,Pyro,1,Asteroid Field,名称与所列层级相符,b6628ada-d636-46a7-a01c-eba5bc8ce746,Cluster HJS-232,Asteroid_ValidQT,Pyro,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,260,Cluster JWY-925,Pyro,1,Asteroid Field,名称与所列层级相符,0fce1b55-8fe7-44a9-b806-7e0d40b789fa,Cluster JWY-925,Asteroid_ValidQT,Pyro,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,261,Cluster KKE-717,Pyro,1,Asteroid Field,名称与所列层级相符,59bbebf0-f68c-4c9f-a8b2-815b6fa770c5,Cluster KKE-717,Asteroid_ValidQT,Pyro / Pyro V,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,262,Cluster LHB-976,Pyro,1,Asteroid Field,名称与所列层级相符,b8bee188-f8da-4bc8-8b2a-e25fb6ca6a57,Cluster LHB-976,Asteroid_ValidQT,Pyro,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,263,Cluster MNK-833,Pyro,1,Asteroid Field,名称与所列层级相符,f0f2f24f-65af-466c-9f81-eef7b085322f,Cluster MNK-833,Asteroid_ValidQT,Pyro,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,264,Cluster NBD-102,Pyro,1,Asteroid Field,名称与所列层级相符,80236691-0376-442a-8d18-7e2499b86bea,Cluster NBD-102,Asteroid_ValidQT,Pyro,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,265,Cluster RSC-340,Pyro,1,Asteroid Field,名称与所列层级相符,ce6e4620-0c47-4d27-b433-6cdcaf6fb1ac,Cluster RSC-340,Asteroid_ValidQT,Pyro / Pyro V,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,266,Cluster WDH-387,Pyro,1,Asteroid Field,名称与所列层级相符,1f4e3282-5f06-436c-930a-6f5b0311ee5b,Cluster WDH-387,Asteroid_ValidQT,Pyro / Pyro V,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,267,Cluster YKA-011,Pyro,1,Asteroid Field,名称与所列层级相符,a8a209f7-8dce-4c15-af84-fadfa4352306,Cluster YKA-011,Asteroid_ValidQT,Pyro / Pyro V,有静态位置,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,268,Sketto Rock,Stanton / Hurston / Magda,1,Landmark,未找到同名或登记别名,,,,,未定位,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,270,Pyro Asteroid Clusters,Pyro,1,Asteroid Belt,未找到同名或登记别名,,,,,未定位,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,271,OV Breaker Stations,Nyx,1,Multiple,未找到同名或登记别名,,,,,未定位,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,272,Akiro Cluster Alpha,Pyro,1,Asteroid Belt,未找到同名或登记别名,,,,,未定位,https://api.uexcorp.uk/2.0/poi
+具体地点,poi,273,Yela Ring,Stanton / Crusader / Yela,1,Asteroid Belt,未找到同名或登记别名,,,,,未定位,https://api.uexcorp.uk/2.0/poi

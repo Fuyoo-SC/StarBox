@@ -1,0 +1,336 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>星盒 · 自绘色盘组件测试 / StarBox Theme Picker Demo</title>
+<link rel="stylesheet" href="../app/public/theme-picker.css">
+<style>
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    background: #04121c; color: #e8f8ff; overflow: hidden;
+    font-family: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei", "PingFang SC", "Noto Sans SC", "HarmonyOS Sans SC", system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  #demoCanvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; z-index: 0; touch-action: none; }
+  .demo-top {
+    position: fixed; left: 0; right: 0; top: 0; z-index: 2;
+    display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    height: 58px; padding: 0 22px; box-sizing: border-box;
+    background: linear-gradient(180deg, rgba(5, 20, 33, .97) 0%, rgba(5, 20, 33, .78) 100%);
+    border-bottom: 1px solid rgba(127, 216, 255, .22);
+    -webkit-user-select: none; user-select: none;
+  }
+  .demo-brand { display: flex; align-items: center; gap: 10px; min-width: 0; white-space: nowrap; }
+  .demo-mark {
+    width: 14px; height: 14px; flex: 0 0 auto; transform: rotate(45deg);
+    background: linear-gradient(135deg, #b9ecff, #7fd8ff 55%, #2d8eb8);
+    box-shadow: 0 0 12px rgba(127, 216, 255, .75);
+    border-radius: 2px;
+  }
+  .demo-name { font-size: 14px; font-weight: 700; letter-spacing: .08em; color: #e8f8ff; }
+  .demo-name b { font-family: "Bahnschrift", "DIN Alternate", "Segoe UI", sans-serif; letter-spacing: .16em; font-weight: 600; }
+  .demo-sub { font-family: "Bahnschrift", "DIN Alternate", "Segoe UI", sans-serif; font-size: 9.5px; letter-spacing: .16em; color: rgba(127, 178, 200, .82); padding-left: 10px; border-left: 1px solid rgba(127, 216, 255, .25); overflow: hidden; text-overflow: ellipsis; }
+  .demo-actions { display: flex; align-items: center; gap: 9px; flex: 0 0 auto; }
+  .demo-btn {
+    display: inline-flex; align-items: center; gap: 7px; height: 36px; padding: 0 12px;
+    border: 1px solid rgba(127, 216, 255, .32); border-radius: 10px;
+    background: linear-gradient(180deg, rgba(17, 50, 73, .86), rgba(9, 30, 46, .92));
+    color: #e8f8ff; font-family: inherit; font-size: 12.5px; font-weight: 600; letter-spacing: .03em;
+    cursor: pointer; white-space: nowrap; touch-action: manipulation;
+    transition: border-color .14s ease, background-color .14s ease, transform .1s ease;
+  }
+  .demo-btn:hover { border-color: rgba(127, 216, 255, .75); background: linear-gradient(180deg, rgba(23, 65, 92, .92), rgba(12, 40, 59, .94)); }
+  .demo-btn:active { transform: translateY(1px); }
+  .demo-btn:focus-visible { outline: 2px solid #7fd8ff; outline-offset: 2px; }
+  .demo-btn i { width: 14px; height: 14px; border-radius: 5px; background: #7fd8ff; box-shadow: inset 0 0 0 1px rgba(232, 248, 255, .45), 0 0 9px rgba(127, 216, 255, .45); flex: 0 0 auto; }
+  .demo-btn em { font-style: normal; font-family: "Bahnschrift", "DIN Alternate", "Segoe UI", sans-serif; font-size: 8.5px; font-weight: 600; letter-spacing: .12em; color: rgba(127, 178, 200, .75); }
+  .demo-hud {
+    position: fixed; left: 18px; bottom: 16px; z-index: 2;
+    display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px;
+    padding: 9px 13px; border: 1px solid rgba(127, 216, 255, .2); border-radius: 11px;
+    background: rgba(5, 20, 33, .82);
+    -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px);
+    font-size: 11px; color: #7fb2c8; max-width: calc(100vw - 36px);
+    -webkit-user-select: none; user-select: none;
+  }
+  .demo-hud-item { display: inline-flex; align-items: baseline; gap: 7px; white-space: nowrap; }
+  .demo-hud-item .k { font-family: "Bahnschrift", "DIN Alternate", "Segoe UI", sans-serif; font-size: 8.5px; letter-spacing: .15em; color: rgba(127, 216, 255, .62); }
+  .demo-hud-item b { font-family: "Bahnschrift", "DIN Alternate", "Consolas", monospace; font-size: 12px; font-weight: 600; letter-spacing: .05em; color: #e8f8ff; font-variant-numeric: tabular-nums; }
+  @media (max-width: 760px) {
+    .demo-top { padding: 0 12px; gap: 8px; }
+    .demo-sub { display: none; }
+    .demo-btn em { display: none; }
+    .demo-btn { padding: 0 9px; height: 34px; font-size: 12px; }
+    .demo-hud { left: 10px; bottom: 10px; padding: 7px 10px; gap: 4px 12px; }
+  }
+</style>
+</head>
+<body>
+<canvas id="demoCanvas" aria-hidden="true"></canvas>
+
+<header class="demo-top">
+  <div class="demo-brand">
+    <i class="demo-mark" aria-hidden="true"></i>
+    <span class="demo-name">星盒 <b>STARBOX</b></span>
+    <span class="demo-sub">自绘色盘 · THEME PICKER DEMO</span>
+  </div>
+  <div class="demo-actions">
+    <button type="button" class="demo-btn" id="btnPrimary" title="打开背景色色盘">
+      <i id="dotPrimary" aria-hidden="true"></i><span>背景色</span><em>BACKGROUND</em>
+    </button>
+    <button type="button" class="demo-btn" id="btnSecondary" title="打开强调色色盘">
+      <i id="dotSecondary" aria-hidden="true"></i><span>强调色</span><em>ACCENT</em>
+    </button>
+  </div>
+</header>
+
+<div class="demo-hud" aria-live="polite">
+  <span class="demo-hud-item"><span class="k">EVENT</span><b id="hudEvent">idle</b></span>
+  <span class="demo-hud-item"><span class="k">PREVIEW</span><b id="hudPreview">—</b></span>
+  <span class="demo-hud-item"><span class="k">COMMITTED</span><b id="hudCommitted">#0B1A2B · #7FD8FF</b></span>
+</div>
+
+<script src="../app/public/theme-picker.js"></script>
+<script>
+(function () {
+  'use strict';
+
+  var SLOT_CN = { primary: '背景色', secondary: '强调色' };
+  var SLOT_EN = { primary: 'BACKGROUND COLOUR', secondary: 'ACCENT COLOUR' };
+  var BRAND_TILES = [
+    ['RSI', '#7FD8FF'], ['AEGS', '#7AA7FF'], ['ANVL', '#E9B44C'], ['DRAK', '#FF7B6B'],
+    ['ORIG', '#9FE6A8'], ['CRUS', '#B79BFF'], ['MISC', '#35E0D0'],
+    ['CNOU', '#FF8E45'], ['ARGO', '#F2D16B'], ['BANU', '#C9A26B'], ['VNCL', '#B05CFF'],
+    ['GAMA', '#55C7D9'], ['ESPR', '#FF8FC7'], ['TMBL', '#8FA8C8']
+  ];
+
+  // 演示页持有的状态：真实业务里由 cockpit.js 持有 背景色 / 强调色 / 点缀色 并负责落盘（17.0.6-Alpha1261231_3 新分工）
+  var demo = {
+    committed: { primary: '#0B1A2B', secondary: '#7FD8FF' },
+    preview: { primary: null, secondary: null },
+    currentSlot: null,
+    lastPreview: null,
+    lastCommit: null,
+    lastCancel: null,
+    events: [],
+    opens: 0
+  };
+  window.__demo = demo;
+
+  var canvas = document.getElementById('demoCanvas');
+  var ctx = canvas.getContext('2d');
+  var hudEvent = document.getElementById('hudEvent');
+  var hudPreview = document.getElementById('hudPreview');
+  var hudCommitted = document.getElementById('hudCommitted');
+  var dotPrimary = document.getElementById('dotPrimary');
+  var dotSecondary = document.getElementById('dotSecondary');
+
+  function hexToRgb(hex) {
+    var n = parseInt(hex.slice(1), 16);
+    return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255 };
+  }
+  function rgba(hex, a) {
+    var c = hexToRgb(hex);
+    return 'rgba(' + c.r + ',' + c.g + ',' + c.b + ',' + a + ')';
+  }
+  function ink(hex) {
+    var c = hexToRgb(hex);
+    return (0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b) > 150 ? '#04141f' : '#e8f8ff';
+  }
+  function demoPick(slot) {
+    return demo.preview[slot] || demo.committed[slot];
+  }
+
+  function bevel(x, y, w, h, cut, fill, stroke, lw) {
+    ctx.beginPath();
+    ctx.moveTo(x + cut, y);
+    ctx.lineTo(x + w, y);
+    ctx.lineTo(x + w, y + h - cut);
+    ctx.lineTo(x + w - cut, y + h);
+    ctx.lineTo(x, y + h);
+    ctx.lineTo(x, y + cut);
+    ctx.closePath();
+    if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+    if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = lw || 1.2; ctx.stroke(); }
+  }
+  function label(str, x, y, size, color, weight, align, family, spacing) {
+    ctx.font = (weight || 600) + ' ' + size + 'px ' + (family || '"Microsoft YaHei", "PingFang SC", "Noto Sans SC", "Segoe UI", sans-serif');
+    ctx.textAlign = align || 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = color;
+    if ('letterSpacing' in ctx) ctx.letterSpacing = (spacing || 0) + 'px';
+    ctx.fillText(str, x, y);
+    if ('letterSpacing' in ctx) ctx.letterSpacing = '0px';
+  }
+
+  function draw() {
+    var W = window.innerWidth, H = window.innerHeight;
+    if (!W || !H) return;
+    var dpr = Math.min(window.devicePixelRatio || 1, 2);
+    if (canvas.width !== Math.round(W * dpr) || canvas.height !== Math.round(H * dpr)) {
+      canvas.width = Math.round(W * dpr);
+      canvas.height = Math.round(H * dpr);
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, W, H);
+
+    // 深蓝底 + 细网格
+    var bg = ctx.createLinearGradient(0, 0, W, H);
+    bg.addColorStop(0, '#0a2238');
+    bg.addColorStop(0.55, '#061728');
+    bg.addColorStop(1, '#030d17');
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, W, H);
+    ctx.save();
+    ctx.strokeStyle = 'rgba(127,216,255,0.045)';
+    ctx.lineWidth = 1;
+    for (var gx = 0; gx < W; gx += 46) { ctx.beginPath(); ctx.moveTo(gx + 0.5, 0); ctx.lineTo(gx + 0.5, H); ctx.stroke(); }
+    for (var gy = 0; gy < H; gy += 46) { ctx.beginPath(); ctx.moveTo(0, gy + 0.5); ctx.lineTo(W, gy + 0.5); ctx.stroke(); }
+    ctx.restore();
+
+    var wide = W >= 900;
+    var M = wide ? 44 : 18;
+    var top = wide ? 86 : 74;
+
+    // 页面标题
+    label('设置', M, top + 10, wide ? 34 : 25, '#e8f8ff', 700);
+    label('SETTINGS', M + (wide ? 96 : 72), top + 13, wide ? 12 : 10, 'rgba(127,216,255,.72)', 600, 'left', '"Bahnschrift", "DIN Alternate", "Segoe UI", sans-serif', wide ? 4 : 2);
+
+    // 类别页签
+    var tabs = ['语言', '配色', '声音与反馈', '关于星盒'];
+    var tabY = top + 40, tabH = wide ? 44 : 34;
+    var tabW = wide ? Math.min(180, (W - 2 * M - 30) / 4) : (W - 2 * M - 18) / 4;
+    for (var ti = 0; ti < tabs.length; ti++) {
+      var tx = M + ti * (tabW + 10);
+      var on = ti === 1;
+      bevel(tx, tabY, tabW, tabH, 10,
+        on ? 'rgba(127,216,255,.16)' : 'rgba(11,38,58,.72)',
+        on ? 'rgba(127,216,255,.92)' : 'rgba(74,128,160,.62)', on ? 1.8 : 1.1);
+      label(tabs[ti], tx + tabW / 2, tabY + tabH / 2 + 1, wide ? 15 : 11.5, on ? '#e8f8ff' : 'rgba(127,178,200,.92)', on ? 700 : 500, 'center');
+    }
+
+    // 内容面板
+    var px = M, py = tabY + tabH + 16, pw = W - 2 * M, ph = H - py - (wide ? 28 : 16);
+    bevel(px, py, pw, ph, 20, 'rgba(8,28,46,.74)', 'rgba(127,216,255,.24)', 1.3);
+
+    label('配色', px + 22, py + 36, wide ? 26 : 20, '#e8f8ff', 700);
+    label('点按为载具模式配色', px + (wide ? 92 : 74), py + 39, wide ? 12.5 : 10.5, 'rgba(127,178,200,.9)', 500);
+
+    // 载具配色块
+    var cols = 7;
+    var pad = wide ? 22 : 10;
+    var gap = wide ? 12 : 6;
+    var tw = (pw - 2 * pad - (cols - 1) * gap) / cols;
+    var th = wide ? 72 : 52;
+    var gy0 = py + 62;
+    for (var bi = 0; bi < BRAND_TILES.length; bi++) {
+      var col = bi % cols, row = Math.floor(bi / cols);
+      var bx = px + pad + col * (tw + gap);
+      var by = gy0 + row * (th + gap);
+      var bc = BRAND_TILES[bi][1];
+      bevel(bx, by, tw, th, 10, rgba(bc, 0.16), rgba(bc, 0.68), 1.2);
+      label(BRAND_TILES[bi][0], bx + tw / 2, by + th / 2, wide ? 17 : 11.5, bc, 700, 'center', '"Bahnschrift", "DIN Alternate", "Segoe UI", sans-serif', 0.4);
+    }
+
+    // 两个可自定义主题色块（实时显示 preview / committed）
+    var twoY = gy0 + 2 * (th + gap) + 6;
+    var twoW = Math.min((pw - 2 * pad - 14) / 2, 560);
+    var twoH = wide ? 76 : 56;
+    var twoX0 = px + Math.max(pad, (pw - (twoW * 2 + 14)) / 2);
+    var slots = ['primary', 'secondary'];
+    for (var si = 0; si < 2; si++) {
+      var sl = slots[si];
+      var sc = demoPick(sl);
+      var sx = twoX0 + si * (twoW + 14);
+      bevel(sx, twoY, twoW, twoH, 13, rgba(sc, 0.22), sl === demo.currentSlot ? sc : rgba(sc, 0.78), sl === demo.currentSlot ? 2.2 : 1.4);
+      ctx.fillStyle = sc;
+      ctx.fillRect(sx + 10, twoY + 14, 4, twoH - 28);
+      label(SLOT_CN[sl], sx + 24, twoY + twoH * 0.40, wide ? 19 : 13, '#e8f8ff', 700);
+      label(SLOT_EN[sl], sx + 24, twoY + twoH * 0.72, wide ? 10 : 8, rgba(sc, 0.95), 600, 'left', '"Bahnschrift", "DIN Alternate", "Segoe UI", sans-serif', 1.6);
+      label(sc, sx + twoW - 16, twoY + twoH / 2 + 1, wide ? 18 : 12.5, '#e8f8ff', 600, 'right', '"Bahnschrift", "DIN Alternate", "Consolas", monospace', 0.8);
+    }
+
+    // 底部说明
+    var hintY = Math.min(twoY + twoH + (wide ? 30 : 20), py + ph - 16);
+    if (hintY > twoY + twoH + 6) {
+      label('点击右上角「背景色 / 强调色」打开自绘色盘 · 实时预览 / 确定 / 取消 / 恢复默认', px + pad, hintY, wide ? 11.5 : 9.5, 'rgba(127,178,200,.78)', 500);
+    }
+  }
+
+  function syncDots() {
+    dotPrimary.style.background = demo.committed.primary;
+    dotPrimary.style.boxShadow = 'inset 0 0 0 1px rgba(232,248,255,.45), 0 0 9px ' + rgba(demo.committed.primary, 0.55);
+    dotSecondary.style.background = demo.committed.secondary;
+    dotSecondary.style.boxShadow = 'inset 0 0 0 1px rgba(232,248,255,.45), 0 0 9px ' + rgba(demo.committed.secondary, 0.55);
+    hudCommitted.textContent = demo.committed.primary + ' · ' + demo.committed.secondary;
+  }
+
+  function syncHud(kind, hex) {
+    if (kind) hudEvent.textContent = kind + (hex ? ' ' + hex : '');
+    var live = null;
+    if (demo.currentSlot) live = demo.preview[demo.currentSlot];
+    hudPreview.textContent = live || '—';
+  }
+
+  function openPicker(slot) {
+    slot = slot === 'secondary' ? 'secondary' : 'primary';
+    demo.currentSlot = slot;
+    demo.opens++;
+    window.SBThemePicker.open({
+      slot: slot,
+      title: SLOT_CN[slot],
+      value: demo.committed[slot],
+      // 可选：把另一槽位当前色交给预览用（cockpit.js 不传时组件会读取已保存的自定义色 / 默认色）
+      colors: { primary: demoPick('primary'), secondary: demoPick('secondary') },
+      onPreview: function (hex) {
+        demo.lastPreview = hex;
+        demo.preview[slot] = hex;
+        demo.events.push({ type: 'preview', slot: slot, hex: hex });
+        syncHud('preview', hex);
+        draw();
+      },
+      onCommit: function (hex) {
+        demo.lastCommit = hex;
+        demo.committed[slot] = hex;
+        demo.preview[slot] = null;
+        demo.currentSlot = null;
+        demo.events.push({ type: 'commit', slot: slot, hex: hex });
+        syncDots();
+        syncHud('commit', hex);
+        draw();
+      },
+      onCancel: function (initialHex) {
+        demo.lastCancel = initialHex;
+        demo.preview[slot] = null;
+        demo.currentSlot = null;
+        demo.events.push({ type: 'cancel', slot: slot, hex: initialHex });
+        syncHud('cancel → ' + initialHex);
+        draw();
+      }
+    });
+  }
+
+  document.getElementById('btnPrimary').addEventListener('click', function () { openPicker('primary'); });
+  document.getElementById('btnSecondary').addEventListener('click', function () { openPicker('secondary'); });
+  window.addEventListener('resize', draw);
+
+  // 方便手工 / 无头截图直接打开：?auto=1&slot=secondary
+  try {
+    var q = new URLSearchParams(location.search);
+    if (q.get('auto')) setTimeout(function () { openPicker(q.get('slot') === 'secondary' ? 'secondary' : 'primary'); }, 260);
+  } catch (err) {}
+
+  // 供 E2E 断言：点击是否穿透到底层画布
+  demo.canvasClicks = 0;
+  canvas.addEventListener('pointerdown', function () { demo.canvasClicks++; });
+
+  window.__demoOpen = openPicker;
+  window.__demoDraw = draw;
+  syncDots();
+  syncHud('idle');
+  draw();
+})();
+</script>
+</body>
+</html>

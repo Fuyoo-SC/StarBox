@@ -1,0 +1,706 @@
+{
+  "version": "17.0.6-Alpha1261228_1",
+  "build": 71,
+  "node": {
+    "runtime": "24.16.0-x64",
+    "node": "b3094d0b49f9ad602262a9921551737bb97637c05dd357a06ae98188d7290aa3",
+    "installer": "43749d78a28ff11a36cb279407bc13e79bcfb8670e7926e469018d31c2ec6453"
+  },
+  "npm": {
+    "app": {
+      "lock": "ac25cca3b74165a59d498c6853244071a82880202fb25bb3cfac3d12ce5a0c9d",
+      "packages": [
+        {
+          "path": "node_modules/@grpc/grpc-js",
+          "name": "@grpc/grpc-js",
+          "version": "1.14.7",
+          "resolved": "https://registry.npmmirror.com/@grpc/grpc-js/-/grpc-js-1.14.7.tgz",
+          "integrity": "sha512-W4W/fcBMGRVtG6dW2c7cw2mnpS3hvbBd+oQXjh2iYFTZDk1JJmcNqkM5KSaPubQpamlUUurrlb7G1s9NJeERmQ==",
+          "license": "Apache-2.0"
+        },
+        {
+          "path": "node_modules/@grpc/grpc-js/node_modules/@grpc/proto-loader",
+          "name": "@grpc/proto-loader",
+          "version": "0.8.1",
+          "resolved": "https://registry.npmmirror.com/@grpc/proto-loader/-/proto-loader-0.8.1.tgz",
+          "integrity": "sha512-wtF6h+DY6M3YaDBPAmvuuA6jV8Sif9MjtOI5euKFWRgCDl5PeDpPsHR9u2l6St5ceY8AZgoNDww5+HvEsXFsGg==",
+          "license": "Apache-2.0"
+        },
+        {
+          "path": "node_modules/@grpc/proto-loader",
+          "name": "@grpc/proto-loader",
+          "version": "0.7.15",
+          "resolved": "https://registry.npmmirror.com/@grpc/proto-loader/-/proto-loader-0.7.15.tgz",
+          "integrity": "sha512-tMXdRCfYVixjuFK+Hk0Q1s38gV9zDiDJfWL3h1rv4Qc39oILCu1TRTDt7+fGUI8K4G1Fj125Hx/ru3azECWTyQ==",
+          "license": "Apache-2.0"
+        },
+        {
+          "path": "node_modules/@js-sdsl/ordered-map",
+          "name": "@js-sdsl/ordered-map",
+          "version": "4.4.2",
+          "resolved": "https://registry.npmmirror.com/@js-sdsl/ordered-map/-/ordered-map-4.4.2.tgz",
+          "integrity": "sha512-iUKgm52T8HOE/makSxjqoWhe95ZJA1/G1sYsGev2JDKUSS14KAgg1LHb+Ba+IPow0xflbnSkOsZcO08C7w1gYw==",
+          "license": "MIT"
+        },
+        {
+          "path": "node_modules/@protobufjs/aspromise",
+          "name": "@protobufjs/aspromise",
+          "version": "1.1.2",
+          "resolved": "https://registry.npmmirror.com/@protobufjs/aspromise/-/aspromise-1.1.2.tgz",
+          "integrity": "sha512-j+gKExEuLmKwvz3OgROXtrJ2UG2x8Ch2YZUxahh+s1F2HZ+wAceUNLkvy6zKCPVRkU++ZWQrdxsUeQXmcg4uoQ==",
+          "license": "BSD-3-Clause"
+        },
+        {
+          "path": "node_modules/@protobufjs/base64",
+          "name": "@protobufjs/base64",
+          "version": "1.1.2",
+          "resolved": "https://registry.npmmirror.com/@protobufjs/base64/-/base64-1.1.2.tgz",
+          "integrity": "sha512-AZkcAA5vnN/v4PDqKyMR5lx7hZttPDgClv83E//FMNhR2TMcLUhfRUBHCmSl0oi9zMgDDqRUJkSxO3wm85+XLg==",
+          "license": "BSD-3-Clause"
+        },
+        {
+          "path": "node_modules/@protobufjs/codegen",
+          "name": "@protobufjs/codegen",
+          "version": "2.0.5",
+          "resolved": "https://registry.npmmirror.com/@protobufjs/codegen/-/codegen-2.0.5.tgz",
+          "integrity": "sha512-zgXFLzW3Ap33e6d0Wlj4MGIm6Ce8O89n/apUaGNB/jx+hw+ruWEp7EwGUshdLKVRCxZW12fp9r40E1mQrf/34g==",
+          "license": "BSD-3-Clause"
+        },
+        {
+          "path": "node_modules/@protobufjs/eventemitter",
+          "name": "@protobufjs/eventemitter",
+          "version": "1.1.1",
+          "resolved": "https://registry.npmmirror.com/@protobufjs/eventemitter/-/eventemitter-1.1.1.tgz",
+          "integrity": "sha512-vW1GmwMZNnL+gMRaovlh9yZX74kc+TTU3FObkkurpMaRtBfLP3ldjS9KQWlwZgraRE0+dheEEoAxdzcJQ8eXZg==",
+          "license": "BSD-3-Clause"
+        },
+        {
+          "path": "node_modules/@protobufjs/fetch",
+          "name": "@protobufjs/fetch",
+          "version": "1.1.1",
+          "resolved": "https://registry.npmmirror.com/@protobufjs/fetch/-/fetch-1.1.1.tgz",
+          "integrity": "sha512-GpptLrs57adMSuHi3VNj0mAF8dwh36LMaYF6XyJ6JMWlVsc+t42tm1HSEDmOs3A8fC9yyeisgLhsTVQokOZ0zw==",
+          "license": "BSD-3-Clause"
+        },
+        {
+          "path": "node_modules/@protobufjs/float",
+          "name": "@protobufjs/float",
+          "version": "1.0.2",
+          "resolved": "https://registry.npmmirror.com/@protobufjs/float/-/float-1.0.2.tgz",
+          "integrity": "sha512-Ddb+kVXlXst9d+R9PfTIxh1EdNkgoRe5tOX6t01f1lYWOvJnSPDBlG241QLzcyPdoNTsblLUdujGSE4RzrTZGQ==",
+          "license": "BSD-3-Clause"
+        },
+        {
+          "path": "node_modules/@protobufjs/path",
+          "name": "@protobufjs/path",
+          "version": "1.1.2",
+          "resolved": "https://registry.npmmirror.com/@protobufjs/path/-/path-1.1.2.tgz",
+          "integrity": "sha512-6JOcJ5Tm08dOHAbdR3GrvP+yUUfkjG5ePsHYczMFLq3ZmMkAD98cDgcT2iA1lJ9NVwFd4tH/iSSoe44YWkltEA==",
+          "license": "BSD-3-Clause"
+        },
+        {
+          "path": "node_modules/@protobufjs/pool",
+          "name": "@protobufjs/pool",
+          "version": "1.1.0",
+          "resolved": "https://registry.npmmirror.com/@protobufjs/pool/-/pool-1.1.0.tgz",
+          "integrity": "sha512-0kELaGSIDBKvcgS4zkjz1PeddatrjYcmMWOlAuAPwAeccUrPHdUqo/J6LiymHHEiJT5NrF1UVwxY14f+fy4WQw==",
+          "license": "BSD-3-Clause"
+        },
+        {
+          "path": "node_modules/@protobufjs/utf8",
+          "name": "@protobufjs/utf8",
+          "version": "1.1.2",
+          "resolved": "https://registry.npmmirror.com/@protobufjs/utf8/-/utf8-1.1.2.tgz",
+          "integrity": "sha512-b1UQwcEZ4yCnMCD8DAL1VlbvBJE9/IX4FTIp7BG1xYpf29SLazLSrqUkj4w7Y5y7cCVP6E5tcqqcI0xemPkHug==",
+          "license": "BSD-3-Clause"
+        },
+        {
+          "path": "node_modules/@types/node",
+          "name": "@types/node",
+          "version": "26.6.12",
+          "resolved": "https://registry.npmmirror.com/@types/node/-/node-26.6.12.tgz",
+          "integrity": "sha512-h66s0eBOU3ft10iH445vz5xkINr7pxStqYUwrKDsTPlSFX8cpr95NvPL7//EXRZSWHAS5lhQMp+sRWO5a3teXg==",
+          "license": "MIT"
+        },
+        {
+          "path": "node_modules/ansi-regex",
+          "name": "ansi-regex",
+          "version": "5.0.1",
+          "resolved": "https://registry.npmmirror.com/ansi-regex/-/ansi-regex-5.0.1.tgz",
+          "integrity": "sha512-quJQXlTSUGL2LH9SUXo8VwsY4soanhgo6LNSm84E1LBcE8s3O0wpdiRzyR9z/ZZJMlMWv37qOOb9pdJlMUEKFQ==",
+          "license": "MIT"
+        },
+        {
+          "path": "node_modules/ansi-styles",
+          "name": "ansi-styles",
+          "version": "4.3.0",
+          "resolved": "https://registry.npmmirror.com/ansi-styles/-/ansi-styles-4.3.0.tgz",
+          "integrity": "sha512-zbB9rCJAT1rbjiVDb2hqKFHNYLxgtk8NURxZ3IZwD3F6NtxbXZQCnnSi1Lkx+IDohdPlFp222wVALIheZJQSEg==",
+          "license": "MIT"
+        },
+        {
+          "path": "node_modules/cliui",
+          "name": "cliui",
+          "version": "8.0.1",
+          "resolved": "https://registry.npmmirror.com/cliui/-/cliui-8.0.1.tgz",
+          "integrity": "sha512-BSeNnyus75C4//NQ9gQt1/csTXyo/8Sb+afLAkzAptFuMsod9HFokGNudZpi/oQV73hnVK+sR+5PVRMd+Dr7YQ==",
+          "license": "ISC"
+        },
+        {
+          "path": "node_modules/color-convert",
+          "name": "color-convert",
+          "version": "2.0.1",
+          "resolved": "https://registry.npmmirror.com/color-convert/-/color-convert-2.0.1.tgz",
+          "integrity": "sha512-RRECPsj7iu/xb5oKYcsFHSppFNnsj/52OVTRKb4zP5onXwVF3zVmmToNcOfGC+CRDpfK/U584fMg38ZHCaElKQ==",
+          "license": "MIT"
+        },
+        {
+          "path": "node_modules/color-name",
+          "name": "color-name",
+          "version": "1.1.4",
+          "resolved": "https://registry.npmmirror.com/color-name/-/color-name-1.1.4.tgz",
+          "integrity": "sha512-dOy+3AuW3a2wNbZHIuMZpTcgjGuLU/uBL/ubcZF9OXbDo8ff4O8yVp5Bf0efS8uEoYo5q4Fx7dY9OgQGXgAsQA==",
+          "license": "MIT"
+        },
+        {
+          "path": "node_modules/emoji-regex",
+          "name": "emoji-regex",
+          "version": "8.0.0",
+          "resolved": "https://registry.npmmirror.com/emoji-regex/-/emoji-regex-8.0.0.tgz",
+          "integrity": "sha512-MSjYzcWNOA0ewAHpz0MxpYFvwg6yjy1NG3xteoqz644VCo/RPgnr1/GGt+ic3iJTzQ8Eu3TdM14SawnVUmGE6A==",
+          "license": "MIT"
+        },
+        {
+          "path": "node_modules/escalade",
+          "name": "escalade",
+          "version": "3.2.0",
+          "resolved": "https://registry.npmmirror.com/escalade/-/escalade-3.2.0.tgz",
+          "integrity": "sha512-WUj2qlxaQtO4g6Pq5c29GTcWGDyd8itL8zTlipgECz3JesAiiOKotd8JU6otB3PACgG6xkJUyVhboMS+bje/jA==",
+          "license": "MIT"
+        },
+        {
+          "path": "node_modules/get-caller-file",
+          "name": "get-caller-file",
+          "version": "2.0.5",
+          "resolved": "https://registry.npmmirror.com/get-caller-file/-/get-caller-file-2.0.5.tgz",
+          "integrity": "sha512-DyFP3BM/3YHTQOCUL/w0OZHR0lpKeGrxotcHWcqNEdnltqFwXVfhEBQ94eIo34AfQpo0rGki4cyIiftY06h2Fg==",
+          "license": "ISC"
+        },
+        {
+          "path": "node_modules/is-fullwidth-code-point",
+          "name": "is-fullwidth-code-point",
+          "version": "3.0.0",
+          "resolved": "https://registry.npmmirror.com/is-fullwidth-code-point/-/is-fullwidth-code-point-3.0.0.tgz",
+          "integrity": "sha512-zymm5+u+sCsSWyD9qNaejV3DFvhCKclKdizYaJUuHA83RLjb7nSuGnddCHGv0hk+KY7BMAlsWeK4Ueg6EV6XQg==",
+          "license": "MIT"
+        },
+        {
+          "path": "node_modules/lodash.camelcase",
+          "name": "lodash.camelcase",
+          "version": "4.3.0",
+          "resolved": "https://registry.npmmirror.com/lodash.camelcase/-/lodash.camelcase-4.3.0.tgz",
+          "integrity": "sha512-TwuEnCnxbc3rAvhf/LbG7tJUDzhqXyFnv3dtzLOPgCG/hODL7WFnsbwktkD7yUV0RrreP/l1PALq/YSg6VvjlA==",
+          "license": "MIT"
+        },
+        {
+          "path": "node_modules/long",
+          "name": "long",
+          "version": "5.3.2",
+          "resolved": "https://registry.npmmirror.com/long/-/long-5.3.2.tgz",
+          "integrity": "sha512-mNAgZ1GmyNhD7AuqnTG3/VQ26o760+ZYBPKjPvugO8+nLbYfX6TVpJPseBvopbdY+qpZ/lKUnmEc1LeZYS3QAA==",
+          "license": "Apache-2.0"
+        },
+        {
+          "path": "node_modules/protobufjs",
+          "name": "protobufjs",
+          "version": "7.6.6",
+          "resolved": "https://registry.npmmirror.com/protobufjs/-/protobufjs-7.6.6.tgz",
+          "integrity": "sha512-dYDWdjSl5RNb7SgPxGQcRU+GtvP7s2fpkrY0r432PcOIaZ0/rBcxEZnQN67iJhFuQiVw754JDoPruPCNdGsbjg==",
+          "license": "BSD-3-Clause"
+        },
+        {
+          "path": "node_modules/require-directory",
+          "name": "require-directory",
+          "version": "2.1.1",
+          "resolved": "https://registry.npmmirror.com/require-directory/-/require-directory-2.1.1.tgz",
+          "integrity": "sha512-fGxEI7+wsG9xrvdjsrlmL22OMTTiHRwAMroiEeMgq8gzoLC/PQr7RsRDSTLUg/bZAZtF+TVIkHc6/4RIKrui+Q==",
+          "license": "MIT"
+        },
+        {
+          "path": "node_modules/semver",
+          "name": "semver",
+          "version": "7.8.6",
+          "resolved": "https://registry.npmmirror.com/semver/-/semver-7.8.6.tgz",
+          "integrity": "sha512-9lpSSU4Mly3mrtruwLs1eLK6+gzbzqeBFwRNjIjE+9LuDpWdYctrQlQ3ej1Ilgi7gknpsTRnPoLP8DpCHqHIJw==",
+          "license": "ISC"
+        },
+        {
+          "path": "node_modules/string-width",
+          "name": "string-width",
+          "version": "4.2.3",
+          "resolved": "https://registry.npmmirror.com/string-width/-/string-width-4.2.3.tgz",
+          "integrity": "sha512-wKyQRQpjJ0sIp62ErSZdGsjMJWsap5oRNihHhu6G7JVO/9jIB6UyevL+tXuOqrng8j/cxKTWyWUwvSTriiZz/g==",
+          "license": "MIT"
+        },
+        {
+          "path": "node_modules/strip-ansi",
+          "name": "strip-ansi",
+          "version": "6.0.1",
+          "resolved": "https://registry.npmmirror.com/strip-ansi/-/strip-ansi-6.0.1.tgz",
+          "integrity": "sha512-Y38VPSHcqkFrCpFnQ9vuSXmquuv5oXOKpGeT6aGrr3o3Gc9AlVa6JBfUSOCnbxGGZF+/0ooI7KrPuUSztUdU5A==",
+          "license": "MIT"
+        },
+        {
+          "path": "node_modules/undici-types",
+          "name": "undici-types",
+          "version": "8.9.0",
+          "resolved": "https://registry.npmmirror.com/undici-types/-/undici-types-8.9.0.tgz",
+          "integrity": "sha512-KTDyRTYX8sWmKXAikPHHSyc63CRPETMctyjKFupcC6OBLXT3xsN0e9aF7m+mIXutFWpUXuedtowG7iLOzp0kQg==",
+          "license": "MIT"
+        },
+        {
+          "path": "node_modules/wrap-ansi",
+          "name": "wrap-ansi",
+          "version": "7.0.0",
+          "resolved": "https://registry.npmmirror.com/wrap-ansi/-/wrap-ansi-7.0.0.tgz",
+          "integrity": "sha512-YVGIj2kamLSTxw6NsZjoBxfSwsn0ycdesmc4p+Q21c5zPuZ1pl+NfxVdxPtdHvmNVOQ6XSYG4AUtyt/Fi7D16Q==",
+          "license": "MIT"
+        },
+        {
+          "path": "node_modules/y18n",
+          "name": "y18n",
+          "version": "5.0.8",
+          "resolved": "https://registry.npmmirror.com/y18n/-/y18n-5.0.8.tgz",
+          "integrity": "sha512-0pfFzegeDWJHJIAmTLRP2DwHjdF5s7jo9tuztdQxAhINCdvS+3nGINqPd00AphqJR/0LhANUS6/+7SCb98YOfA==",
+          "license": "ISC"
+        },
+        {
+          "path": "node_modules/yargs",
+          "name": "yargs",
+          "version": "17.7.3",
+          "resolved": "https://registry.npmmirror.com/yargs/-/yargs-17.7.3.tgz",
+          "integrity": "sha512-GZtjxm/J/4TSxuL3FNYjCmLktBTnIw/rVmKSIyKeYAZpmJB2ig9VauCC5xsa82GNKVKDAqpOn3KVzNt0zmrU0g==",
+          "license": "MIT"
+        },
+        {
+          "path": "node_modules/yargs-parser",
+          "name": "yargs-parser",
+          "version": "21.1.1",
+          "resolved": "https://registry.npmmirror.com/yargs-parser/-/yargs-parser-21.1.1.tgz",
+          "integrity": "sha512-tVpsJW7DdjecAiFpbIB1e3qxIQsE6NoPc5/eTdrbbIC4h0LVsWhnoa3g+m2HclBIujHzsxZ4VJVA+GUuc2/LBw==",
+          "license": "ISC"
+        }
+      ]
+    },
+    "web-host": {
+      "lock": "8c7a5cca1a3de2bf3a3a45cb434e0e8a2c9dfd54d744bd1c1766bae99a22ab4a",
+      "packages": [
+        {
+          "path": "node_modules/pend",
+          "name": "pend",
+          "version": "1.2.0",
+          "resolved": "https://registry.npmmirror.com/pend/-/pend-1.2.0.tgz",
+          "integrity": "sha512-F3asv42UuXchdzt+xXqfW1OGlVBe+mxa2mqI0pg5yAHZPvFmY3Y6drSf/GQ1A86WgWEN9Kzh/WrgKa6iGcHXLg==",
+          "license": "MIT"
+        },
+        {
+          "path": "node_modules/semver",
+          "name": "semver",
+          "version": "7.8.6",
+          "resolved": "https://registry.npmmirror.com/semver/-/semver-7.8.6.tgz",
+          "integrity": "sha512-9lpSSU4Mly3mrtruwLs1eLK6+gzbzqeBFwRNjIjE+9LuDpWdYctrQlQ3ej1Ilgi7gknpsTRnPoLP8DpCHqHIJw==",
+          "license": "ISC"
+        },
+        {
+          "path": "node_modules/yauzl",
+          "name": "yauzl",
+          "version": "3.4.0",
+          "resolved": "https://registry.npmmirror.com/yauzl/-/yauzl-3.4.0.tgz",
+          "integrity": "sha512-jIH9yLR9wqr0wOS0TpBvo/g/2UgZH5qePVbjgRliiF0BYvOZyaBknKsF+x9Iht0O6sqgnB93rCICdOZFecJuDw==",
+          "license": "MIT"
+        }
+      ]
+    }
+  },
+  "python": {
+    "version": "3.13.12-amd64",
+    "url": "https://www.python.org/ftp/python/3.13.12/python-3.13.12-embed-amd64.zip",
+    "sha256": "76f238f606250c87c6beac75dccd35ee99070a13490555936abb6cb64ecce3d0",
+    "exeSha256": "a2a4eff8d0b0c845284c607d50a3b5b966ac5a3121736a2e38e165bd6644d9fe",
+    "libSha256": "25f77d8dbf345b10d486e7aece8bcee19bfe99d6708430d7bd13e5d4baddbbe1",
+    "includedFiles": 2539,
+    "packages": [
+      {
+        "name": "grpcio",
+        "version": "1.86.1",
+        "url": "https://files.pythonhosted.org/packages/28/76/4babe5bcce6d7bdd9d9e3d6a2f97ccae8de7cb58aef4d3d761855c2706a2/grpcio-1.86.1-cp313-cp313-win_amd64.whl",
+        "sha256": "f554a0d4bb58d0b297bf65806ee628338c319c4cb5a9c10001ed8ab6ef5d7be3",
+        "license": "Apache-2.0",
+        "licenseFiles": [
+          "grpcio-1.86.1.dist-info/licenses/LICENSE"
+        ],
+        "metadata": "grpcio-1.86.1.dist-info/METADATA"
+      },
+      {
+        "name": "protobuf",
+        "version": "7.37.1",
+        "url": "https://files.pythonhosted.org/packages/42/58/ad17a11e101083565f338e9d21aa31bff4a10a81cbfec25f3dc6153bee11/protobuf-7.37.1-cp310-abi3-win_amd64.whl",
+        "sha256": "95e9203bdda228df098d4edee78602d00d31939189cddebd488e2c3990834cc8",
+        "license": "BSD-3-Clause",
+        "licenseFiles": [
+          "protobuf-7.37.1.dist-info/LICENSE"
+        ],
+        "metadata": "protobuf-7.37.1.dist-info/METADATA"
+      },
+      {
+        "name": "typing_extensions",
+        "version": "4.16.0",
+        "url": "https://files.pythonhosted.org/packages/49/d3/b8441a820a491ddfc024b0b0cf0393375b75ea13866d9c66727e54c2fc80/typing_extensions-4.16.0-py3-none-any.whl",
+        "sha256": "481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8",
+        "license": "PSF-2.0",
+        "licenseFiles": [
+          "typing_extensions-4.16.0.dist-info/licenses/LICENSE"
+        ],
+        "metadata": "typing_extensions-4.16.0.dist-info/METADATA"
+      },
+      {
+        "name": "numpy",
+        "version": "2.5.5",
+        "url": "https://files.pythonhosted.org/packages/45/74/bb9161943fb65caf24e4bb04c788f5c7815e6cb78ac595e7f46781033c82/numpy-2.5.5-cp313-cp313-win_amd64.whl",
+        "sha256": "e0608d1585557b68dcb6a70a41654f7536567960afad79d91752d2863b242b68",
+        "license": "BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0",
+        "licenseFiles": [
+          "numpy-2.5.5.dist-info/licenses/LICENSE.txt",
+          "numpy-2.5.5.dist-info/licenses/numpy/_core/include/numpy/libdivide/LICENSE.txt",
+          "numpy-2.5.5.dist-info/licenses/numpy/_core/src/common/pythoncapi-compat/COPYING",
+          "numpy-2.5.5.dist-info/licenses/numpy/_core/src/highway/LICENSE",
+          "numpy-2.5.5.dist-info/licenses/numpy/_core/src/multiarray/dragon4_LICENSE.txt",
+          "numpy-2.5.5.dist-info/licenses/numpy/_core/src/npysort/x86-simd-sort/LICENSE.md",
+          "numpy-2.5.5.dist-info/licenses/numpy/_core/src/umath/svml/LICENSE",
+          "numpy-2.5.5.dist-info/licenses/numpy/fft/pocketfft/LICENSE.md",
+          "numpy-2.5.5.dist-info/licenses/numpy/linalg/lapack_lite/LICENSE.txt",
+          "numpy-2.5.5.dist-info/licenses/numpy/ma/LICENSE",
+          "numpy-2.5.5.dist-info/licenses/numpy/random/LICENSE.md",
+          "numpy-2.5.5.dist-info/licenses/numpy/random/src/distributions/LICENSE.md",
+          "numpy-2.5.5.dist-info/licenses/numpy/random/src/mt19937/LICENSE.md",
+          "numpy-2.5.5.dist-info/licenses/numpy/random/src/pcg64/LICENSE.md",
+          "numpy-2.5.5.dist-info/licenses/numpy/random/src/philox/LICENSE.md",
+          "numpy-2.5.5.dist-info/licenses/numpy/random/src/sfc64/LICENSE.md",
+          "numpy-2.5.5.dist-info/licenses/numpy/random/src/splitmix64/LICENSE.md"
+        ],
+        "metadata": "numpy-2.5.5.dist-info/METADATA"
+      },
+      {
+        "name": "sounddevice",
+        "version": "0.5.6",
+        "url": "https://files.pythonhosted.org/packages/8d/3e/cbc593c31a5f0d817b3fe97e64aa8461bd0f55cb07b67ce1b776296ae336/sounddevice-0.5.6-py3-none-win_amd64.whl",
+        "sha256": "7f4162f514f007b0bf25a3ccfed3f1705bc2ec311888a90232729eec4f57a4f4",
+        "license": "MIT",
+        "licenseFiles": [
+          "sounddevice-0.5.6.dist-info/licenses/LICENSE"
+        ],
+        "metadata": "sounddevice-0.5.6.dist-info/METADATA"
+      },
+      {
+        "name": "edge-tts",
+        "version": "7.4.3",
+        "url": "https://files.pythonhosted.org/packages/74/a5/e4e7f98fd81c969caaaddd5630fd527536f70801ab7d7d03dacd833f14df/edge_tts-7.4.3-py3-none-any.whl",
+        "sha256": "b31a32a3b88234c4dd0330309d268300c48e8fe84333a4b4aa976e7402783e3f",
+        "license": "LGPL-3.0-only AND MIT",
+        "licenseFiles": [
+          "edge_tts-7.4.3.dist-info/licenses/LICENSE"
+        ],
+        "metadata": "edge_tts-7.4.3.dist-info/METADATA"
+      },
+      {
+        "name": "aiohttp",
+        "version": "3.14.5",
+        "url": "https://files.pythonhosted.org/packages/8d/d0/8eca2c65aa467320990d78fb2005f38ed3588944280c39ff9deb6423fef1/aiohttp-3.14.5-cp313-cp313-win_amd64.whl",
+        "sha256": "d05e94cdfe0d15d0206f970722d2554780ce562787b21b218b275447f8751319",
+        "license": "Apache-2.0 AND MIT",
+        "licenseFiles": [
+          "aiohttp-3.14.5.dist-info/licenses/LICENSE.txt",
+          "aiohttp-3.14.5.dist-info/licenses/vendor/llhttp/LICENSE"
+        ],
+        "metadata": "aiohttp-3.14.5.dist-info/METADATA"
+      },
+      {
+        "name": "multidict",
+        "version": "7.3.0",
+        "url": "https://files.pythonhosted.org/packages/73/02/50969a9be85d5ff331eb1d7c1e33722dcce68a397659c1bc0355785f1143/multidict-7.3.0-cp313-cp313-win_amd64.whl",
+        "sha256": "92a709f25e90ae4e9e90345a508d65a71f3201b6fb31b3fd0ed0b055d9826e08",
+        "license": "Apache-2.0",
+        "licenseFiles": [
+          "multidict-7.3.0.dist-info/licenses/LICENSE"
+        ],
+        "metadata": "multidict-7.3.0.dist-info/METADATA"
+      },
+      {
+        "name": "tabulate",
+        "version": "0.10.0",
+        "url": "https://files.pythonhosted.org/packages/99/55/db07de81b5c630da5cbf5c7df646580ca26dfaefa593667fc6f2fe016d2e/tabulate-0.10.0-py3-none-any.whl",
+        "sha256": "f0b0622e567335c8fabaaa659f1b33bcb6ddfe2e496071b743aa113f8774f2d3",
+        "license": "MIT",
+        "licenseFiles": [
+          "tabulate-0.10.0.dist-info/licenses/LICENSE"
+        ],
+        "metadata": "tabulate-0.10.0.dist-info/METADATA"
+      },
+      {
+        "name": "yarl",
+        "version": "1.25.1",
+        "url": "https://files.pythonhosted.org/packages/3a/8f/4db01cef62caff0d7a4593ed694fb8a41a27a11158cab80d290221f13e57/yarl-1.25.1-cp313-cp313-win_amd64.whl",
+        "sha256": "1f51020b2eb8a003c84925638ec63c21a750a4bddd3a22ec8eac6a742dadf1b9",
+        "license": "Apache-2.0",
+        "licenseFiles": [
+          "yarl-1.25.1.dist-info/licenses/LICENSE",
+          "yarl-1.25.1.dist-info/licenses/NOTICE"
+        ],
+        "metadata": "yarl-1.25.1.dist-info/METADATA"
+      },
+      {
+        "name": "av",
+        "version": "19.1.0",
+        "url": "https://files.pythonhosted.org/packages/6b/d0/e684dc38aa450adc3734d3fd757d331728a90cb3e14812199ab874b7ed5d/av-19.1.0-cp312-abi3-win_amd64.whl",
+        "sha256": "08f65c244f6101d295d0562d7fccec842322c6835559054408d5a07a47b85bd7",
+        "license": "BSD-3-Clause",
+        "licenseFiles": [
+          "av-19.1.0.dist-info/licenses/LICENSE.txt"
+        ],
+        "metadata": "av-19.1.0.dist-info/METADATA"
+      },
+      {
+        "name": "comtypes",
+        "version": "1.5.1",
+        "url": "https://files.pythonhosted.org/packages/2b/ea/5f07655b0001329174cb335eb57b6dc6b408c4a82c394f41539bdb618bb6/comtypes-1.5.1-py3-none-any.whl",
+        "sha256": "364728c248bab2e5306739b008cebd203fc4d8293c5e3fc70d418e72a6c51be7",
+        "license": "MIT",
+        "licenseFiles": [
+          "comtypes-1.5.1.dist-info/licenses/LICENSE.txt"
+        ],
+        "metadata": "comtypes-1.5.1.dist-info/METADATA"
+      },
+      {
+        "name": "pyttsx3",
+        "version": "2.99",
+        "url": "https://files.pythonhosted.org/packages/84/14/9fb5842581f0419b5eb85f8c26c1c0c0f4cf6b4d5be638ae3157316a2650/pyttsx3-2.99-py3-none-any.whl",
+        "sha256": "ff3e4ff756c24d72b9f3f2f304e0edaafd0f58adb0e6f4b90d930440cda8b207",
+        "license": "MPL-2.0",
+        "licenseFiles": [
+          "pyttsx3-2.99.dist-info/licenses/LICENSE"
+        ],
+        "metadata": "pyttsx3-2.99.dist-info/METADATA"
+      },
+      {
+        "name": "requests",
+        "version": "2.34.2",
+        "url": "https://files.pythonhosted.org/packages/a0/f4/c67b0b3f1b9245e8d266f0f112c500d50e5b4e83cb6f3b71b6528104182a/requests-2.34.2-py3-none-any.whl",
+        "sha256": "2a0d60c172f83ac6ab31e4554906c0f3b3588d37b5cb939b1c061f4907e278e0",
+        "license": "Apache-2.0",
+        "licenseFiles": [
+          "requests-2.34.2.dist-info/licenses/LICENSE",
+          "requests-2.34.2.dist-info/licenses/NOTICE"
+        ],
+        "metadata": "requests-2.34.2.dist-info/METADATA"
+      },
+      {
+        "name": "charset-normalizer",
+        "version": "3.5.3",
+        "url": "https://files.pythonhosted.org/packages/6c/53/c56cbbee8fc51fef0a8e775488c4ef5205047a190ad850c43ad4b2ae7b35/charset_normalizer-3.5.3-cp313-cp313-win_amd64.whl",
+        "sha256": "cb18428af7399e0a6f7e3b45f110d57a1a47cf07fd4b3ce50e2366d99a38959a",
+        "license": "MIT",
+        "licenseFiles": [
+          "charset_normalizer-3.5.3.dist-info/licenses/LICENSE"
+        ],
+        "metadata": "charset_normalizer-3.5.3.dist-info/METADATA"
+      },
+      {
+        "name": "idna",
+        "version": "3.22",
+        "url": "https://files.pythonhosted.org/packages/30/a7/caf58945e4b58d65a2e1600a58874c054186ed409c4ea39de423a0862dcb/idna-3.22-py3-none-any.whl",
+        "sha256": "31a31af1332d71003834bba75d6ace36b5c68932a27e803d745d3fb0e78988e4",
+        "license": "BSD-3-Clause",
+        "licenseFiles": [
+          "idna-3.22.dist-info/licenses/LICENSE.md"
+        ],
+        "metadata": "idna-3.22.dist-info/METADATA"
+      },
+      {
+        "name": "urllib3",
+        "version": "2.8.1",
+        "url": "https://files.pythonhosted.org/packages/2a/6c/4df62db7d535c9b55abf7dfc92f86f15234eb82f7f45ce9ffc2be9f70743/urllib3-2.8.1-py3-none-any.whl",
+        "sha256": "12e17a1ecf5a4b92c85b50e43c624b039033bf0ffadb98f77cd8e53fa57b0435",
+        "license": "MIT",
+        "licenseFiles": [
+          "urllib3-2.8.1.dist-info/licenses/LICENSE.txt"
+        ],
+        "metadata": "urllib3-2.8.1.dist-info/METADATA"
+      },
+      {
+        "name": "soundfile",
+        "version": "0.14.0",
+        "url": "https://files.pythonhosted.org/packages/ed/97/b39c18ac1df45e755ca22b8b00e872929da5d107998a207a5e4ac831bfda/soundfile-0.14.0-py2.py3-none-win_amd64.whl",
+        "sha256": "299491d3499460fb1b74bb4bd78b57ffc2d243a5fafa7b6ec1b264875c78453e",
+        "license": "BSD 3-Clause License",
+        "licenseFiles": [
+          "soundfile-0.14.0.dist-info/LICENSE"
+        ],
+        "metadata": "soundfile-0.14.0.dist-info/METADATA"
+      },
+      {
+        "name": "packaging",
+        "version": "26.4",
+        "url": "https://files.pythonhosted.org/packages/ba/7b/5504f91c9c2733f693d7759e50ede5d27119d4da7e5836c46d3b5ff81d56/packaging-26.4-py3-none-any.whl",
+        "sha256": "81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2",
+        "license": "Apache-2.0 OR BSD-2-Clause",
+        "licenseFiles": [
+          "packaging-26.4.dist-info/licenses/LICENSE",
+          "packaging-26.4.dist-info/licenses/LICENSE.APACHE",
+          "packaging-26.4.dist-info/licenses/LICENSE.BSD"
+        ],
+        "metadata": "packaging-26.4.dist-info/METADATA"
+      },
+      {
+        "name": "websocket-client",
+        "version": "1.9.2",
+        "url": "https://files.pythonhosted.org/packages/d5/d2/cc4dc1271e464942db7ee278baae2daa99ee77cb2af744025c04da585a3e/websocket_client-1.9.2-py3-none-any.whl",
+        "sha256": "e1a673830a9c7bfa47b1cd3d5e4178f4c9651d80a4eab02c9c23a1c3ec6250ce",
+        "license": "Apache-2.0",
+        "licenseFiles": [
+          "websocket_client-1.9.2.dist-info/licenses/LICENSE"
+        ],
+        "metadata": "websocket_client-1.9.2.dist-info/METADATA"
+      },
+      {
+        "name": "aiohappyeyeballs",
+        "version": "2.7.1",
+        "url": "https://files.pythonhosted.org/packages/71/43/1947f06babed6b3f1d7f38b0c767f52df66bfb2bc10b468c4a7de9eceff2/aiohappyeyeballs-2.7.1-py3-none-any.whl",
+        "sha256": "9243213661e29250eb41368e5daa826fc017156c3b8a11440826b2e3ed376472",
+        "license": "PSF-2.0",
+        "licenseFiles": [
+          "aiohappyeyeballs-2.7.1.dist-info/licenses/LICENSE"
+        ],
+        "metadata": "aiohappyeyeballs-2.7.1.dist-info/METADATA"
+      },
+      {
+        "name": "aiosignal",
+        "version": "1.4.0",
+        "url": "https://files.pythonhosted.org/packages/fb/76/641ae371508676492379f16e2fa48f4e2c11741bd63c48be4b12a6b09cba/aiosignal-1.4.0-py3-none-any.whl",
+        "sha256": "053243f8b92b990551949e63930a839ff0cf0b0ebbe0597b0f3fb19e1a0fe82e",
+        "license": "Apache 2.0",
+        "licenseFiles": [
+          "aiosignal-1.4.0.dist-info/licenses/LICENSE"
+        ],
+        "metadata": "aiosignal-1.4.0.dist-info/METADATA"
+      },
+      {
+        "name": "attrs",
+        "version": "26.1.0",
+        "url": "https://files.pythonhosted.org/packages/64/b4/17d4b0b2a2dc85a6df63d1157e028ed19f90d4cd97c36717afef2bc2f395/attrs-26.1.0-py3-none-any.whl",
+        "sha256": "c647aa4a12dfbad9333ca4e71fe62ddc36f4e63b2d260a37a8b83d2f043ac309",
+        "license": "MIT",
+        "licenseFiles": [
+          "attrs-26.1.0.dist-info/licenses/LICENSE"
+        ],
+        "metadata": "attrs-26.1.0.dist-info/METADATA"
+      },
+      {
+        "name": "certifi",
+        "version": "2026.11.20",
+        "url": "https://files.pythonhosted.org/packages/6d/39/5eec3296860b94ac20bb8ed807725b88f6adfab3f343df592afd975f5f86/certifi-2026.11.20-py3-none-any.whl",
+        "sha256": "7422df25243767b9877031a2248cb14d09ddac9beee846f4cef3d5c9191d488f",
+        "license": "MPL-2.0",
+        "licenseFiles": [
+          "certifi-2026.11.20.dist-info/licenses/LICENSE"
+        ],
+        "metadata": "certifi-2026.11.20.dist-info/METADATA"
+      },
+      {
+        "name": "cffi",
+        "version": "2.1.1",
+        "url": "https://files.pythonhosted.org/packages/60/a6/8b149b2c3f2e11aaa1618ef64500b45f50f22c57a977a4dff1aff1f91042/cffi-2.1.1-cp313-cp313-win_amd64.whl",
+        "sha256": "1aa5645c30469b09530c4ebca77ebf8f17618293c58f8549cb1a543a50236e7d",
+        "license": "MIT-0",
+        "licenseFiles": [
+          "cffi-2.1.1.dist-info/licenses/LICENSE"
+        ],
+        "metadata": "cffi-2.1.1.dist-info/METADATA"
+      },
+      {
+        "name": "frozenlist",
+        "version": "1.8.0",
+        "url": "https://files.pythonhosted.org/packages/d8/cf/174c91dbc9cc49bc7b7aab74d8b734e974d1faa8f191c74af9b7e80848e6/frozenlist-1.8.0-cp313-cp313-win_amd64.whl",
+        "sha256": "878be833caa6a3821caf85eb39c5ba92d28e85df26d57afb06b35b2efd937231",
+        "license": "Apache-2.0",
+        "licenseFiles": [
+          "frozenlist-1.8.0.dist-info/licenses/LICENSE"
+        ],
+        "metadata": "frozenlist-1.8.0.dist-info/METADATA"
+      },
+      {
+        "name": "propcache",
+        "version": "0.5.4",
+        "url": "https://files.pythonhosted.org/packages/01/bc/e0a7b84af04ec02d73a48aa71f091e1e4a2107e3074b7ce12195b66901f4/propcache-0.5.4-cp313-cp313-win_amd64.whl",
+        "sha256": "0c889f6fa84957bc7e8b4eab71fd16a0455068d5045e3aa40c733071d2b2fd77",
+        "license": "Apache-2.0",
+        "licenseFiles": [
+          "propcache-0.5.4.dist-info/licenses/LICENSE",
+          "propcache-0.5.4.dist-info/licenses/NOTICE"
+        ],
+        "metadata": "propcache-0.5.4.dist-info/METADATA"
+      },
+      {
+        "name": "pycparser",
+        "version": "3.12",
+        "url": "https://files.pythonhosted.org/packages/b6/ae/315bbeee126a769cbde43cf4908acb4b40408d8bf8bbf334dd7368d8dadf/pycparser-3.12-py3-none-any.whl",
+        "sha256": "a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e",
+        "license": "BSD-3-Clause",
+        "licenseFiles": [
+          "pycparser-3.12.dist-info/licenses/LICENSE"
+        ],
+        "metadata": "pycparser-3.12.dist-info/METADATA"
+      },
+      {
+        "name": "pypiwin32",
+        "version": "223",
+        "url": "https://files.pythonhosted.org/packages/d0/1b/2f292bbd742e369a100c91faa0483172cd91a1a422a6692055ac920946c5/pypiwin32-223-py3-none-any.whl",
+        "sha256": "67adf399debc1d5d14dffc1ab5acacb800da569754fafdc576b2a039485aa775",
+        "license": "UNKNOWN",
+        "licenseFiles": [],
+        "metadata": "pypiwin32-223.dist-info/METADATA"
+      },
+      {
+        "name": "pywin32",
+        "version": "312",
+        "url": "https://files.pythonhosted.org/packages/ba/db/36a78e3403099d31d9746d13fdcde5accc43c1155f375a34d15983a479a7/pywin32-312-cp313-cp313-win_amd64.whl",
+        "sha256": "c53e878d15a1c44788082bfe712a905433473aa38f86375b7cf8b45e3acbaaf9",
+        "license": "PSF",
+        "licenseFiles": [
+          "pywin32-312.dist-info/licenses/adodbapi/license.txt",
+          "pywin32-312.dist-info/licenses/com/License.txt",
+          "pywin32-312.dist-info/licenses/com/win32comext/mapi/src/MAPIStubLibrary/LICENSE",
+          "pywin32-312.dist-info/licenses/pythonwin/License.txt",
+          "pywin32-312.dist-info/licenses/pythonwin/pywin/idle/LICENSE.txt",
+          "pywin32-312.dist-info/licenses/pythonwin/Scintilla/License.txt",
+          "pywin32-312.dist-info/licenses/win32/License.txt"
+        ],
+        "metadata": "pywin32-312.dist-info/METADATA"
+      }
+    ]
+  },
+  "dotnet": {
+    "sdk": "8.0.428",
+    "platform": "net8.0-windows/win-x64",
+    "webview2": "1.0.3351.48",
+    "source": "https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.3351.48"
+  },
+  "android": {
+    "jdk": 21,
+    "apiLevel": 34,
+    "minApiLevel": 24,
+    "platform": "android-34-ext12",
+    "buildTools": "36",
+    "source": "https://developer.android.com/tools/releases/build-tools"
+  },
+  "scope": "本地测试构建，保留随上游运行时提供的版本与许可。pypiwin32 223 只有发行元数据，未附单独许可文本。PyAV 所含 FFmpeg 库、音频驱动变体及可选离线模型须逐项复核分发条件。本记录不构成对外发布许可。"
+}

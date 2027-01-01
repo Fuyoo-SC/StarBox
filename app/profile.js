@@ -130,6 +130,8 @@ function scanned(force) {
  * fixed default layouts always; the throttled drive scan only when {@code allowScan} is true.
  */
 function attributesFiles(allowScan) {
+  // A selected file is authoritative. Do not fall through to a different user or installation.
+  if (process.env.SC_ATTRIBUTES) return isFile(process.env.SC_ATTRIBUTES) ? [process.env.SC_ATTRIBUTES] : [];
   const out = [];
   const seen = new Set();
   const add = (f) => {

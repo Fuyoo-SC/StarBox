@@ -19,6 +19,22 @@ public final class Theme {
 
     public static String current = "RSI";
 
+    // ---- 17.0.6-Alpha1261231_3：自定义主题 —— 一套独立于船厂预设的完整配色（与 17.0.5 老星盒同一套
+    // 10 色结构：bg, panel, panel2, line, line2, accent, text, dim, dim2, hot），由用户挑的三个颜色派生：
+    //   背景色（primary 槽）   → bg 及其面板 / 线条族（panel / panel2 / line / line2）
+    //   强调色（secondary 槽） → accent（中心圈 / 主要 UI / 侧键描边）及 sky / blue / violet / pink 派生
+    //   点缀色（tertiary 槽）  → hot（特殊按键：一键启动 / 组合键）及 orange / yellow 派生
+    // 开关（theme_custom_on）打开时整套界面用自定义主题；关闭时用上方的「主题预设」（船厂色块 / 跟随飞船），
+    // 三个颜色不再叠加到预设上。
+    public static final int DEFAULT_BG = 0xFF0B1A2B;
+    public static final int DEFAULT_ACCENT = 0xFF7FD8FF;
+    public static final int DEFAULT_HOT = 0xFFFFC24D;
+    public static final String SLOT_PRIMARY = "primary", SLOT_SECONDARY = "secondary", SLOT_TERTIARY = "tertiary";
+    private static Integer customPrimary = null, customSecondary = null, customTertiary = null;
+    private static Integer previewPrimary = null, previewSecondary = null, previewTertiary = null;
+    private static boolean customEnabled = false;
+    private static boolean customLight = false;
+
     /** Number of real ship manufacturers at the head of {@link #BRANDS}. */
     public static final int SHIP_COUNT = 18;
 
@@ -53,7 +69,7 @@ public final class Theme {
                 0xFF130B07, 0xFF23150D, 0xFF301D12, 0xFF4A2E1C, 0xFF7A4A2A,
                 0xFFFF9B5C, 0xFFF5E6D8, 0xFF9E8675, 0xFF5C4232, 0xFFFFC24D),
         // Origin Jumpworks — black + white + gold (Origin signature colours)
-        new Brand("ORIG", "起源跳跃", "ORIGIN JUMPWORKS",
+        new Brand("ORIG", "起源悦动", "ORIGIN JUMPWORKS",
                 0xFF0E0E10, 0xFF1A1A1D, 0xFF232327, 0xFF3A3A3E, 0xFF6B6B72,
                 0xFFEDEDED, 0xFFFAF7EF, 0xFFA2A2A8, 0xFF5C5C64, 0xFFE8C36A),
         // Crusader Industries — sky blue + white (logo #1772D5; pilot colour table: Crusader = blue)
@@ -159,10 +175,16 @@ public final class Theme {
         for (Brand b : BRANDS) if (b.key.equals(key)) return true;
         return false;
     }
-    /** True while the active theme is the light 纯白 palette (text on bright fills needs dark ink). */
-    public static boolean light() { return "WHITE".equals(current); }
+    /** True while the active theme is light (纯白 preset, or a custom theme with a light background):
+     *  text on bright fills needs dark ink. */
+    public static boolean light() { return "WHITE".equals(current) || (CUSTOM_KEY.equals(current) && customLight); }
 
     public static String detect(String manufacturer, String className) {
+        String known = knownMaker(manufacturer, className);
+        return known != null ? known : "RSI";
+    }
+
+    static String knownMaker(String manufacturer, String className) {
         String s = ((manufacturer == null ? "" : manufacturer) + " " + (className == null ? "" : className)).toLowerCase(Locale.US);
         if (s.contains("rsi") || s.contains("roberts") || s.contains("罗伯茨")) return "RSI";
         if (s.contains("aegs") || s.contains("aegis") || s.contains("圣盾")) return "AEGS";
@@ -182,7 +204,7 @@ public final class Theme {
         if (s.contains("tmbl") || s.contains("tumbril") || s.contains("坦布里尔")) return "TMBL";
         if (s.contains("grey") || s.contains("灰猫")) return "GREY";
         if (s.contains("mirai") || s.contains("未来")) return "MIRAI";
-        return "RSI";
+        return null;
     }
 
     private static Brand brand(String key) {
@@ -215,6 +237,56 @@ public final class Theme {
         set(0xFF04121C, 0xFF07202E, 0xFF0B2E40, 0xFF124359, 0xFF1F6C8C,
                 0xFF7FD8FF, 0xFFE8F8FF, 0xFF7FB2C8, 0xFF3E6C80, 0xFFFFC24D);
         return changed;
+    }
+
+    // ---- 17.0.6-Alpha1261231_3：自定义主题 ---------------------------------------------------------------
+    public static final String CUSTOM_KEY = "__custom__";
+
+    /** 使用自定义主题的开关（prefs theme_custom_on）。 */
+    public static boolean isCustomEnabled() { return customEnabled; }
+    public static void setCustomEnabled(boolean on) { customEnabled = on; reapply(); }
+
+    /** 由 背景色 / 强调色 / 点缀色 派生整套 10 色（含实时预览），结构同 17.0.5 老星盒的品牌配色。 */
+    public static boolean applyCustomTheme() {
+        boolean changed = !CUSTOM_KEY.equals(current);
+        current = CUSTOM_KEY;
+        int picked = bgColor(), accent = accentColor(), hot = hotColor();
+        customLight = luminance(picked) > 0.62f;
+        // 老配色里「品牌色」是亮色、真正的背景是它的深色阴影（如加塔克紫 #804AA6 → 底色 #120A18）：
+        // 自定义背景色同样当作品牌代表色，深色主题取其 80% 压暗，浅色主题向白提亮（同纯白预设）。
+        int bg = customLight ? mixRound(picked, 0xFFFFFFFF, 0.55f) : mixRound(picked, 0xFF000000, 0.80f);
+        int panel, panel2, line, line2, text, dim, dim2;
+        if (!customLight) {
+            // 深色底：面板 / 线条 = 底色掺强调色逐级提亮（老配色里 bg → panel → panel2 的关系）
+            panel = mixRound(bg, accent, 0.07f); panel2 = mixRound(bg, accent, 0.16f);
+            line = mixRound(bg, accent, 0.28f); line2 = mixRound(bg, accent, 0.42f);
+            text = mixRound(0xFFFFFFFF, bg, 0.10f);
+        } else {
+            // 浅色底：面板比底色更亮，线条靠强调色压深，文字用深墨
+            panel = mixRound(bg, 0xFFFFFFFF, 0.45f); panel2 = mixRound(bg, 0xFFFFFFFF, 0.80f);
+            line = mixRound(bg, accent, 0.30f); line2 = mixRound(bg, accent, 0.50f);
+            text = mixRound(0xFF0E141B, bg, 0.10f);
+        }
+        dim = mixRound(text, bg, customLight ? 0.28f : 0.30f);
+        dim2 = mixRound(text, bg, customLight ? 0.48f : 0.50f);
+        C.BG = bg; C.PANEL = panel; C.PANEL2 = panel2; C.LINE = line; C.LINE2 = line2;
+        C.MINT = accent; C.CREAM = text; C.DIM = dim; C.DIM2 = dim2;
+        C.SKY = mixRound(accent, 0xFF9FD8FF, 0.35f);
+        C.BLUE = mixRound(accent, 0xFF6C9BFF, 0.45f);
+        C.VIOLET = mixRound(accent, 0xFFB79BFF, 0.4f);
+        C.PINK = mixRound(accent, 0xFFFF8FC7, 0.4f);
+        C.AMBER = hot; C.HOT = hot;
+        C.ORANGE = mixRound(hot, 0xFFFF7A35, 0.45f);
+        C.YELLOW = mixRound(hot, 0xFFFFE066, 0.5f);
+        C.RED = customLight ? 0xFFD93636 : 0xFFFF6B6B;
+        C.LIME = customLight ? 0xFF2F8F5B : 0xFF9FE6A8;
+        C.PALETTE = new int[]{C.MINT, C.CREAM, C.SKY, hot, C.ORANGE, C.RED, C.YELLOW, C.LIME, C.VIOLET, C.PINK, 0xFFFFFFFF};
+        return changed;
+    }
+
+    /** 感知亮度（0..1）：判断自定义背景是否为浅色。 */
+    private static float luminance(int c) {
+        return (((c >> 16) & 0xFF) * 0.2126f + ((c >> 8) & 0xFF) * 0.7152f + (c & 0xFF) * 0.0722f) / 255f;
     }
 
     private static void applyBrand(Brand b) {
@@ -276,6 +348,115 @@ public final class Theme {
         C.PALETTE = new int[]{C.MINT, C.CREAM, C.SKY, hot, C.ORANGE, C.RED, C.YELLOW, C.LIME, C.VIOLET, C.PINK, 0xFFFFFFFF};
     }
 
+    // ---- 17.0.6-Alpha1261231_3 custom theme colours (settings → 配色 → 自定义主题：背景色 / 强调色 / 点缀色) ----
+    /** "#RRGGBB" (opaque, upper-case); null → "". */
+    public static String hexOf(Integer color) {
+        return color == null ? "" : String.format(Locale.US, "#%06X", color & 0xFFFFFF);
+    }
+
+    /** Parse "#RGB" / "#RRGGBB" (# optional, any case) to opaque ARGB; empty / invalid → null (= using the default). */
+    public static Integer parseHex(String value) {
+        if (value == null) return null;
+        String s = value.trim();
+        if (s.isEmpty()) return null;
+        if (s.charAt(0) != '#') s = "#" + s;
+        if (s.length() == 4) {
+            s = "#" + s.charAt(1) + s.charAt(1) + s.charAt(2) + s.charAt(2) + s.charAt(3) + s.charAt(3);
+        }
+        if (s.length() != 7) return null;
+        for (int i = 1; i < 7; i++) {
+            char ch = s.charAt(i);
+            boolean hex = (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F');
+            if (!hex) return null;
+        }
+        try {
+            return 0xFF000000 | Integer.parseInt(s.substring(1), 16);
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    private static Integer opaqueOrNull(Integer c) { return c == null ? null : (0xFF000000 | (c & 0xFFFFFF)); }
+
+    /** Save the user's 背景色 / 强调色 / 点缀色 (null = default) and refresh the current theme. */
+    public static void setCustomColors(Integer primary, Integer secondary, Integer tertiary) {
+        customPrimary = opaqueOrNull(primary);
+        customSecondary = opaqueOrNull(secondary);
+        customTertiary = opaqueOrNull(tertiary);
+        reapply();
+    }
+
+    /** Legacy two-slot entry: keeps whatever tertiary colour is already saved (never clears it). */
+    public static void setCustomColors(Integer primary, Integer secondary) {
+        setCustomColors(primary, secondary, customTertiary);
+    }
+
+    public static Integer getCustomPrimary() { return customPrimary; }
+    public static Integer getCustomSecondary() { return customSecondary; }
+    public static Integer getCustomTertiary() { return customTertiary; }
+    public static boolean hasCustomPrimary() { return customPrimary != null; }
+    public static boolean hasCustomSecondary() { return customSecondary != null; }
+    public static boolean hasCustomTertiary() { return customTertiary != null; }
+
+    /** Live preview (never saved): slot = {@link #SLOT_PRIMARY} / {@link #SLOT_SECONDARY} / {@link #SLOT_TERTIARY}; argb = null clears that slot. */
+    public static void previewCustom(String slot, Integer argb) {
+        if (SLOT_SECONDARY.equals(slot)) previewSecondary = opaqueOrNull(argb);
+        else if (SLOT_TERTIARY.equals(slot)) previewTertiary = opaqueOrNull(argb);
+        else previewPrimary = opaqueOrNull(argb);
+        reapply();
+    }
+
+    /** Drop every live preview, restoring the saved custom colours / defaults, and refresh the current theme. */
+    public static void clearPreview() {
+        previewPrimary = null;
+        previewSecondary = null;
+        previewTertiary = null;
+        reapply();
+    }
+
+    public static boolean isPreviewing(String slot) {
+        if (SLOT_SECONDARY.equals(slot)) return previewSecondary != null;
+        if (SLOT_TERTIARY.equals(slot)) return previewTertiary != null;
+        return previewPrimary != null;
+    }
+
+    /** 背景色：实时预览 > 已保存 > 默认值。 */
+    public static int bgColor() {
+        return previewPrimary != null ? previewPrimary : (customPrimary != null ? customPrimary : DEFAULT_BG);
+    }
+
+    /** 强调色（中心圈 / 主要 UI）：实时预览 > 已保存 > 默认值。 */
+    public static int accentColor() {
+        return previewSecondary != null ? previewSecondary : (customSecondary != null ? customSecondary : DEFAULT_ACCENT);
+    }
+
+    /** 点缀色（特殊按键）：实时预览 > 已保存 > 默认值。 */
+    public static int hotColor() {
+        return previewTertiary != null ? previewTertiary : (customTertiary != null ? customTertiary : DEFAULT_HOT);
+    }
+
+    /** Re-apply the palette of {@link #current} plus the saved / preview custom colours (no theme switch). */
+    public static void reapply() {
+        if (CUSTOM_KEY.equals(current)) { applyCustomTheme(); return; }
+        if ("PLAYER".equals(current)) { applyPlayer(); return; }
+        if (has(current)) applyKey(current);
+        else apply("RSI", null);
+    }
+
+    /** A brand accent as defined (kept for callers; custom colours now live in their own theme, not on top of a brand). */
+    public static int effectiveAccent(int brandAccent) { return brandAccent; }
+
+    /** A brand hot colour as defined (see {@link #effectiveAccent}). */
+    public static int effectiveHot(int brandHot) { return brandHot; }
+
+    /** Rounding mix (matches the Web mixColor). */
+    private static int mixRound(int a, int b, float t) {
+        int r = Math.min(255, Math.round(((a >> 16) & 0xFF) * (1 - t) + ((b >> 16) & 0xFF) * t));
+        int g = Math.min(255, Math.round(((a >> 8) & 0xFF) * (1 - t) + ((b >> 8) & 0xFF) * t));
+        int bl = Math.min(255, Math.round((a & 0xFF) * (1 - t) + (b & 0xFF) * t));
+        return 0xFF000000 | (r << 16) | (g << 8) | bl;
+    }
+
     /** Raise a colour so its brightest channel is at least {@code floor} — keeps the hue, kills black. */
     private static int lift(int c, int floor) {
         int r = (c >> 16) & 0xFF, g = (c >> 8) & 0xFF, b = c & 0xFF;
@@ -297,6 +478,7 @@ public final class Theme {
 
     public static String label() {
         if ("PLAYER".equals(current)) return "步行模式配色";
+        if (CUSTOM_KEY.equals(current)) return "自定义主题";
         Brand b = brand(current);
         return b.cn + " · " + b.en;
     }

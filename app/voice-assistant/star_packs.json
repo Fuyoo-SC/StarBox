@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "baseUrl": "https://github.com/Chinese-Ma/StarBox/releases/download/v17.0.6-Alpha1260101_1/",
+  "packs": {
+    "asr": {
+      "file": "star80-asr.zip",
+      "sha256": "c4d7999ad0e5a31be4d32be8d24f4cf3c088c40e46421e5567444a19dacf2a4b",
+      "size": 307732488,
+      "version": "20261231"
+    },
+    "core": {
+      "file": "star80-core.zip",
+      "sha256": "91edb0ff043d6fc38465529a3c0e8bb7fc06dd8038d2767cd9c7d91df6171a14",
+      "size": 18795261,
+      "version": "20270101"
+    }
+  }
+}

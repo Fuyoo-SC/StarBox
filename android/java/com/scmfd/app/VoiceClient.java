@@ -43,11 +43,13 @@ public class VoiceClient {
         try {
             URL u = new URL("http://" + h + "/api/voice/state");
             c = (HttpURLConnection) u.openConnection();
+            c.setInstanceFollowRedirects(false);
+            c.setUseCaches(false);
             c.setConnectTimeout(3500);
             c.setReadTimeout(9000);
             c.setRequestMethod("GET");
             c.setRequestProperty("Accept", "application/json");
-            if (token != null && !token.isEmpty()) c.setRequestProperty("X-MFD-Token", token.trim());
+            if (token != null && !token.isEmpty()) c.setRequestProperty("X-Device-Token", token.trim());
             int code = c.getResponseCode();
             InputStream in = code >= 400 ? c.getErrorStream() : c.getInputStream();
             String body = readAll(in);
@@ -65,49 +67,58 @@ public class VoiceClient {
     public static Result postSync(String host, String token, String path, JSONObject body, int readTimeoutMs) {
         Result r = new Result();
         String h = normHost(host);
-        if (h.isEmpty()) { r.error = "未设置桥接地址"; return r; }
+        if (h.isEmpty()) { r.error = "未设置星桥地址"; return r; }
         HttpURLConnection c = null;
         try {
             URL u = new URL("http://" + h + path);
             c = (HttpURLConnection) u.openConnection();
+            c.setInstanceFollowRedirects(false);
+            c.setUseCaches(false);
             c.setConnectTimeout(4000);
             c.setReadTimeout(readTimeoutMs);
             c.setRequestMethod("POST");
             c.setDoOutput(true);
             c.setRequestProperty("Content-Type", "application/json; charset=utf-8");
             c.setRequestProperty("Accept", "application/json");
-            if (token != null && !token.isEmpty()) c.setRequestProperty("X-MFD-Token", token.trim());
+            if (token != null && !token.isEmpty()) c.setRequestProperty("X-Device-Token", token.trim());
             byte[] out = (body == null ? "{}" : body.toString()).getBytes(StandardCharsets.UTF_8);
             try (OutputStream os = c.getOutputStream()) { os.write(out); os.flush(); }
             int code = c.getResponseCode();
             InputStream in = code >= 400 ? c.getErrorStream() : c.getInputStream();
             String raw = readAll(in);
-            JSONObject root = null;
-            try { root = new JSONObject(raw); } catch (Exception ignore) {}
-            if (root != null) {
-                r.ok = root.optBoolean("ok", false);
-                r.message = root.optString("message", "");
-                r.error = root.optString("error", "");
-                if (r.error.isEmpty() && !r.ok) r.error = r.message;
-                r.speakOk = root.optBoolean("speak_ok", false);
-                r.aiOk = root.optBoolean("ai_ok", root.optBoolean("test_ok", false));
-                if (root.has("settings")) r.state = parseState(root);
-            } else {
-                r.ok = code >= 200 && code < 300;
-                r.error = code >= 400 ? ("HTTP " + code) : "";
-            }
-            if (code >= 400) {
-                r.ok = false;
-                if (r.error.isEmpty()) r.error = "HTTP " + code;
-            }
-            return r;
+            return parseReply(path,code,raw);
         } catch (Exception e) {
             r.ok = false;
-            r.error = e.getClass().getSimpleName() + (e.getMessage() == null ? "" : ": " + e.getMessage());
+            r.error = "星声请求未完成，请核对电脑端连接";
             return r;
         } finally {
             if (c != null) c.disconnect();
         }
+    }
+
+    static Result parseReply(String path,int code,String raw) throws Exception {
+        Result r=new Result();
+        JSONObject root = null;
+        try { root = new JSONObject(raw); } catch (Exception ignore) {}
+        if (root != null) {
+            r.ok = root.optBoolean("ok", false) && root.optBoolean("saved",true);
+            if ("/api/voice/test".equals(path) || "/api/voice/status".equals(path))
+                r.ok = r.ok && root.optBoolean("speak_ok",false);
+            r.message = root.optString("message", "");
+            r.error = root.optString("error", "");
+            if (r.error.isEmpty() && !r.ok) r.error = r.message;
+            r.speakOk = root.optBoolean("speak_ok", false);
+            r.aiOk = root.optBoolean("test_ok",root.optBoolean("ai_ok",false));
+            if (root.has("settings")) r.state = parseState(root);
+        } else {
+            r.ok = false;
+            r.error = code >= 400 ? ("HTTP " + code) : "未收到有效的星声回执";
+        }
+        if (code < 200 || code >= 300) {
+            r.ok = false;
+            if (r.error.isEmpty()) r.error = "HTTP " + code;
+        }
+        return r;
     }
 
     private static String readAll(InputStream in) throws Exception {
@@ -151,6 +162,18 @@ public class VoiceClient {
                 if (mb != null && mb.optBoolean("running", false)) vs.single = false;
             }
         }
+        // 17.0.6-Alpha1261230_8 T09a：根字段 queue（等待播报文本 ≤3 条）/ current（正在播报文本）/ test_text（统一试听全文）。
+        // 队列只留字符串且最多三条；current 不进队列（环菜单右栏只画等待项）。
+        JSONArray vq = root.optJSONArray("queue");
+        if (vq != null) {
+            vs.queue.clear();
+            for (int i = 0; i < vq.length() && vs.queue.size() < 3; i++) {
+                String s = vq.optString(i, "");
+                if (s != null && !s.isEmpty()) vs.queue.add(s);
+            }
+        }
+        vs.current = root.optString("current", "");
+        vs.testText = root.optString("test_text", "");
         JSONObject st = root.optJSONObject("settings");
         if (st == null) return vs;
         vs.language = st.optString("language", "zh");
@@ -158,6 +181,8 @@ public class VoiceClient {
         vs.mute = st.optBoolean("mute", false);
         vs.volume = st.optInt("volume", 90);
         vs.voiceRate = st.optInt("voice_rate", 190);
+        // 17.0.6-Alpha1261230_8 T09d：全局告警频率恢复/迁移：旧 4 档值就近迁移，缺省回落默认 15。
+        vs.alertFrequency=VoiceState.alertFreqMigrate(st.optInt("alert_frequency",VoiceState.HF_DEFAULT_FREQ));
         vs.voiceFx = st.optString("voice_fx", "titan_v2");
         vs.voiceId = st.optString("voice_id", vs.voiceId);
         vs.voiceLabel = st.optString("voice_label", vs.voiceLabel);
@@ -181,7 +206,7 @@ public class VoiceClient {
             vs.aiModel = ai.optString("model", vs.aiModel);
         }
         JSONArray va = st.optJSONArray("voices");
-        if (va != null && va.length() > 0) {
+        if (va != null) {
             vs.voices.clear();
             for (int i = 0; i < va.length(); i++) {
                 JSONObject o = va.optJSONObject(i);
@@ -193,7 +218,7 @@ public class VoiceClient {
                 op.kind = o.optString("kind", "");
                 op.lang = o.optString("lang", "zh");
                 op.available = o.optBoolean("available", true);
-                if (!op.id.isEmpty()) vs.voices.add(op);
+                if (!op.id.isEmpty() && vs.findVoice(op.id)==null) vs.voices.add(op);
             }
         }
         JSONArray fa = st.optJSONArray("fx_options");
@@ -221,13 +246,14 @@ public class VoiceClient {
                 a.key = o.optString("key", "");
                 a.label = o.optString("label", a.key);
                 a.sub = o.optString("sub", "");
-                Boolean cur = vs.alerts.get(a.key);
-                if (cur == null) cur = o.optBoolean("enabled", true);
-                a.enabled = cur;
-                vs.alerts.put(a.key, a.enabled);
+                // 17.0.6Sigma-r18：告警开关以桥接内置引擎状态为准（飞船自检默认开启；本地待同步开关稍后由 pending 覆盖）
+                boolean en = o.optBoolean("enabled", true);
+                a.enabled = en;
+                vs.alerts.put(a.key, en);
                 if (!a.key.isEmpty()) vs.alertsMeta.add(a);
             }
         }
+        vs.ensureAlertDefaults();
         JSONArray pa = st.optJSONArray("presets");
         if (pa != null && pa.length() > 0) {
             vs.presets.clear();
@@ -248,11 +274,26 @@ public class VoiceClient {
             for (int i = 0; i < ta.length(); i++) {
                 JSONObject o = ta.optJSONObject(i);
                 if (o == null) continue;
-                String k = o.optString("key", "");
-                if (!k.isEmpty()) vs.applyTune(k, o.optInt("value", 0));
+                String key=o.optString("key","");
+                if (o.opt("value") instanceof Number) vs.applyTune(key,o.optInt("value"));
             }
         }
-        vs.alertFrequency = st.optInt("alert_frequency", vs.alertFrequency);
+        JSONArray hfa = st.optJSONArray("hf_alerts");
+        if (hfa != null && hfa.length() > 0) {
+            vs.hfAlerts.clear();
+            for (int i = 0; i < hfa.length(); i++) {
+                JSONObject o = hfa.optJSONObject(i);
+                if (o == null) continue;
+                VoiceState.HfAlert h = new VoiceState.HfAlert();
+                h.code = o.optString("code", "");
+                h.label = o.optString("label", h.code);
+                h.sub = o.optString("sub", "");
+                h.freq = VoiceState.hfValid(o.optInt("freq", VoiceState.HF_DEFAULT_FREQ));
+                h.display = VoiceState.hfLabel(h.freq);
+                if (!h.code.isEmpty()) vs.hfAlerts.add(h);
+            }
+        }
+        vs.normalizeSettings();
         vs.syncTuning();
         vs.ensureDefaults();
         return vs;
@@ -281,12 +322,12 @@ public class VoiceClient {
                 for (java.util.Map.Entry<String, String> e : p.tune.entrySet()) tu.put(e.getKey(), e.getValue());
                 o.put("tune", tu);
             }
-            if (p.ai) {
-                o.put("ai", true);
-                o.put("aiHint", p.aiHint == null ? "" : p.aiHint);
-                o.put("aiBase", p.aiBase == null ? "" : p.aiBase);
-                o.put("aiModel", p.aiModel == null ? "" : p.aiModel);
+            if (!p.hfFreq.isEmpty()) {
+                JSONObject hf = new JSONObject();
+                for (java.util.Map.Entry<String, Integer> e : p.hfFreq.entrySet()) hf.put(e.getKey(), e.getValue());
+                o.put("hfFreq", hf);
             }
+            // The complete AI draft is session-only. Never replay a partial draft without its key.
             return o.length() == 0 ? "" : o.toString();
         } catch (Exception e) {
             return "";
@@ -324,11 +365,15 @@ public class VoiceClient {
                     p.tune.put(k, tu.optString(k, ""));
                 }
             }
-            p.ai = o.optBoolean("ai", false);
-            p.aiHint = o.optString("aiHint", "");
-            p.aiBase = o.optString("aiBase", "");
-            p.aiModel = o.optString("aiModel", "");
-            // p.aiKey is intentionally never restored from disk
+            JSONObject hf = o.optJSONObject("hfFreq");
+            if (hf != null) {
+                for (java.util.Iterator<String> it = hf.keys(); it.hasNext(); ) {
+                    String k = it.next();
+                    // 17.0.6-Alpha1261230_8 T09d：恢复旧存档时旧 4 档值就近迁移（10→15、300→180）。
+                    p.hfFreq.put(k, VoiceState.hfValid(hf.optInt(k, VoiceState.HF_DEFAULT_FREQ)));
+                }
+            }
+            // Older saved metadata lacks its session key and cannot authorize a new configuration.
         } catch (Exception ignore) {}
         return p;
     }

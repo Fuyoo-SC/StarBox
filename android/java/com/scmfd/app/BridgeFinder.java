@@ -57,13 +57,14 @@ public class BridgeFinder {
             c.setConnectTimeout(700);
             c.setReadTimeout(1200);
             c.setUseCaches(false);
+            c.setInstanceFollowRedirects(false);
             if (c.getResponseCode() != 200) return false;
             BufferedReader r = new BufferedReader(new InputStreamReader(c.getInputStream(), "UTF-8"));
             StringBuilder sb = new StringBuilder();
             String l;
             while ((l = r.readLine()) != null) sb.append(l);
             JSONObject j = new JSONObject(sb.toString());
-            return j.has("version") && j.has("status") && j.has("urls");
+            return j.has("version") && j.has("status") && (j.has("urls") || "starbox".equals(j.optString("mfd")) || j.has("pairingRequired"));
         } catch (Exception e) {
             return false;
         } finally {
@@ -73,22 +74,24 @@ public class BridgeFinder {
 
     /**
      * Ask {@code host} to prove it holds {@code token}: the bridge answers GET /api/hello with
-     * HMAC-SHA256(token, nonce). Only the real bridge can, and the token never leaves the phone —
+     * HMAC-SHA256(SHA256(token), nonce). Only the real bridge can, and the token never leaves the phone —
      * a fake server on the LAN can mimic /api/status but cannot pass this check.
      */
     public static boolean proves(String host, String token) {
-        if (token == null || token.isEmpty()) return false;
+        if (token == null || !token.matches("[A-Za-z0-9_-]{1,120}\\.[A-Za-z0-9_-]{12,256}")) return false;
+        String deviceId = token.substring(0,token.indexOf('.'));
         HttpURLConnection c = null;
         try {
             byte[] rnd = new byte[16];
             RNG.nextBytes(rnd);
             StringBuilder nonce = new StringBuilder();
             for (byte b : rnd) nonce.append(String.format(java.util.Locale.ROOT, "%02x", b & 0xff));
-            URL u = new URL("http://" + host + "/api/hello?nonce=" + nonce);
+            URL u = new URL("http://" + host + "/api/hello?nonce=" + nonce + "&deviceId=" + deviceId);
             c = (HttpURLConnection) u.openConnection();
             c.setConnectTimeout(900);
             c.setReadTimeout(1500);
             c.setUseCaches(false);
+            c.setInstanceFollowRedirects(false);
             if (c.getResponseCode() != 200) return false;
             BufferedReader r = new BufferedReader(new InputStreamReader(c.getInputStream(), "UTF-8"));
             StringBuilder sb = new StringBuilder();
@@ -106,43 +109,9 @@ public class BridgeFinder {
         }
     }
 
-    /** Exchange the six-digit pairing code for the bridge's long-lived device token; null on refusal. */
-    public static String pair(String host, String code) {
-        if (code == null || code.isEmpty()) return null;
-        HttpURLConnection c = null;
-        try {
-            URL u = new URL("http://" + host + "/api/pair");
-            c = (HttpURLConnection) u.openConnection();
-            c.setConnectTimeout(1200);
-            c.setReadTimeout(2000);
-            c.setUseCaches(false);
-            c.setRequestMethod("POST");
-            c.setDoOutput(true);
-            c.setRequestProperty("Content-Type", "application/json");
-            byte[] body = ("{\"code\":\"" + code.replace("\"", "") + "\"}").getBytes("UTF-8");
-            OutputStream os = c.getOutputStream();
-            os.write(body);
-            os.flush();
-            os.close();
-            if (c.getResponseCode() != 200) return null;
-            BufferedReader r = new BufferedReader(new InputStreamReader(c.getInputStream(), "UTF-8"));
-            StringBuilder sb = new StringBuilder();
-            String l;
-            while ((l = r.readLine()) != null) sb.append(l);
-            JSONObject j = new JSONObject(sb.toString());
-            if (!j.optBoolean("ok", false)) return null;
-            String t = j.optString("token", "").trim();
-            return t.isEmpty() ? null : t;
-        } catch (Exception e) {
-            return null;
-        } finally {
-            if (c != null) c.disconnect();
-        }
-    }
-
     private static String hmacHex(String key, String msg) throws Exception {
         Mac mac = Mac.getInstance("HmacSHA256");
-        mac.init(new SecretKeySpec(key.getBytes("UTF-8"), "HmacSHA256"));
+        mac.init(new SecretKeySpec(MessageDigest.getInstance("SHA-256").digest(key.getBytes("UTF-8")), "HmacSHA256"));
         byte[] out = mac.doFinal(msg.getBytes("UTF-8"));
         StringBuilder sb = new StringBuilder(out.length * 2);
         for (byte b : out) sb.append(String.format("%02x", b & 0xff));
@@ -164,11 +133,13 @@ public class BridgeFinder {
                 }
             });
             for (NetworkInterface ni : ifs) {
-                if (!ni.isUp() || ni.isLoopback() || ni.isVirtual()) continue;
+                if (!ni.isUp() || ni.isLoopback()) continue;
+                // 蓝牙 PAN 常被系统标成 virtual，不能一刀切过滤掉
+                if (ni.isVirtual() && !isBtPan(ni)) continue;
                 if (rank(ni) >= 3) continue;
                 for (Enumeration<InetAddress> addrs = ni.getInetAddresses(); addrs.hasMoreElements(); ) {
                     InetAddress a = addrs.nextElement();
-                    if (!(a instanceof Inet4Address) || a.isLoopbackAddress()) continue;
+                    if (!(a instanceof Inet4Address) || a.isLoopbackAddress() || !a.isSiteLocalAddress()) continue;
                     String ip = a.getHostAddress();
                     int dot = ip.lastIndexOf('.');
                     if (dot <= 0) continue;
@@ -183,10 +154,17 @@ public class BridgeFinder {
         return new ArrayList<>(out);
     }
 
+    private static boolean isBtPan(NetworkInterface ni) {
+        String n = ni == null || ni.getName() == null ? "" : ni.getName().toLowerCase();
+        return n.startsWith("bt-pan") || n.startsWith("bnep") || n.contains("bluetooth");
+    }
+
     private static int rank(NetworkInterface ni) {
         String n = ni == null || ni.getName() == null ? "" : ni.getName().toLowerCase();
         if (n.startsWith("wlan") || n.startsWith("wifi") || n.startsWith("swlan") || n.startsWith("ap")) return 0;
         if (n.startsWith("rndis") || n.startsWith("usb") || n.startsWith("eth")) return 1;
+        // 蓝牙 PAN 排在 USB/以太网之后、蜂窝/VPN 之前
+        if (n.startsWith("bt-pan") || n.startsWith("bnep") || n.contains("bluetooth")) return 2;
         if (n.startsWith("rmnet") || n.startsWith("ccmni") || n.startsWith("pdp") || n.startsWith("tun")
                 || n.startsWith("ppp") || n.startsWith("dummy") || n.startsWith("v4-") || n.startsWith("clat")) return 3;
         return 2;

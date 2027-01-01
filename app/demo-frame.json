@@ -1,0 +1,124 @@
+{
+  "header": { "sequence": "1", "gameTimeUnixMs": "226414" },
+  "vehicle": {
+    "state": {
+      "name": "F8C 闪电",
+      "className": "ANVL_F8C_Lightning",
+      "manufacturer": "Anvil Aerospace",
+      "type": "VEHICLE_TYPE_SPACESHIP",
+      "lightsEnabled": true,
+      "annunciators": {
+        "pwr": "ANNUNCIATOR_STATE_NOMINAL",
+        "wpn": "ANNUNCIATOR_STATE_MINOR_ON",
+        "thr": "ANNUNCIATOR_STATE_NOMINAL",
+        "shld": "ANNUNCIATOR_STATE_NOMINAL",
+        "cool": "ANNUNCIATOR_STATE_OFF",
+        "qdrv": "ANNUNCIATOR_STATE_OFF",
+        "radr": "ANNUNCIATOR_STATE_NOMINAL",
+        "prox": "ANNUNCIATOR_STATE_UNSPECIFIED",
+        "hit": "ANNUNCIATOR_STATE_UNSPECIFIED",
+        "misl": "ANNUNCIATOR_STATE_UNSPECIFIED"
+      },
+      "flight": {
+        "state": {
+          "isLanded": false,
+          "gear": "VEHICLE_COMPONENT_DEPLOYMENT_STATE_RETRACTED",
+          "vtol": "VEHICLE_COMPONENT_DEPLOYMENT_STATE_UNSPECIFIED",
+          "transformation": "VEHICLE_COMPONENT_DEPLOYMENT_STATE_UNSPECIFIED"
+        },
+        "settings": {
+          "ifcsCoupled": { "enabled": true, "active": true },
+          "ifcsEsp": { "enabled": true, "active": true },
+          "ifcsGravityCompensation": { "enabled": true, "active": true },
+          "ifcsGSafe": { "enabled": true, "active": true },
+          "ifcsCruiseMode": { "enabled": true, "active": false },
+          "ifcsSpacebreakEnablesBoost": true,
+          "ifcsSpeedLimiter": { "enabled": true, "active": false },
+          "ifcsProximityAssist": { "enabled": true, "active": true },
+          "ifcsProximityAssistLanding": { "enabled": true, "active": false },
+          "ifcsStability": { "enabled": true, "active": true },
+          "ifcsCore": { "enabled": true, "active": true },
+          "ifcsWindCompensation": { "enabled": true, "active": true },
+          "ifcsCommandBehaviour": { "enabled": true, "active": true }
+        },
+        "instruments": {
+          "speed": 0,
+          "hydrogenFuel": 0.86,
+          "quantumFuel": 0.92,
+          "gMeter": { "current": 1.0, "max": 1.0 },
+          "boost": { "engaged": false, "output": 0, "reserves": 1.0, "critical": false },
+          "altitude": 0,
+          "radarAltitude": 0,
+          "verticalSpeedIndicator": 0,
+          "atmosphericDensity": 0,
+          "heading": 0
+        }
+      },
+      "power": {
+        "powerplants": true, "engines": true, "weapons": true, "coolers": true,
+        "lifeSupport": true, "gravityGenerators": true, "sensors": true,
+        "shieldGenerators": true, "shieldEmitters": true
+      },
+      "shields": { "level": 1.0, "faces": [1.0, 1.0, 1.0, 1.0] },
+      "health": 1.0,
+      "masterMode": { "mode": "VEHICLE_MASTER_MODE_SCM", "spooled": true },
+      "quantumTravel": { "state": "QUANTUM_TRAVEL_STATE_IDLE", "spoolRatio": 0, "calibrationRatio": 0 }
+    }
+  },
+  "weapons": {
+    "settings": { "fallbackConvergenceDistance": false, "magnifiedUi": false, "precisionLines": false, "staggeredFire": false, "useLagPips": true, "useSinglePips": false, "useFadingPips": false, "gimbalsLocked": false },
+    "presetIndex": 0,
+    "presetName": "全部武器",
+    "weapons": [
+      { "name": "武器 1", "isPowered": true, "readyToFire": true, "containedInPreset": true },
+      { "name": "武器 2", "isPowered": true, "readyToFire": true, "containedInPreset": true },
+      { "name": "武器 3", "isPowered": true, "readyToFire": true, "containedInPreset": true },
+      { "name": "武器 4", "isPowered": true, "readyToFire": true, "containedInPreset": true },
+      { "name": "武器 5", "isPowered": true, "readyToFire": true, "containedInPreset": true },
+      { "name": "武器 6", "isPowered": true, "readyToFire": true, "containedInPreset": true }
+    ],
+    "countermeasures": [
+      { "type": "COUNTERMEASURE_TYPE_DECOY", "amount": 48 },
+      { "type": "COUNTERMEASURE_TYPE_NOISE", "amount": 5 }
+    ]
+  },
+  "events": { "events": [] },
+  "actor": {
+    "vitals": { "health": { "current": 100, "max": 100 }, "oxygen": { "current": 1, "max": 1 }, "heartRate": 72, "gravity": 1, "pressure": 1 },
+    "state": {
+      "locomotion": "ACTOR_LOCOMOTION_STATE_SEATED",
+      "crewRole": "ACTOR_CREW_ROLE_PILOT",
+      "seatName": "Pilot",
+      "uecBalance": "3147",
+      "operatorMode": "ACTOR_OPERATOR_MODE_FLIGHT",
+      "location": {
+        "hierarchy": [
+          { "id": "Nyx", "displayName": "尼克斯 (Nyx)" },
+          { "id": "Nyx_Station_Alpha", "displayName": "尼克斯 - 人民服务空间站 阿尔法" }
+        ],
+        "jurisdiction": { "id": "Peoples_Alliance", "displayName": "人民联盟" },
+        "armisticeZone": true
+      },
+      "crimeStat": 0,
+      "playerName": "Fuyoo"
+    },
+    "environment": { "externalTemperature": -40, "ambientRadiationRate": 0, "breathableAtmosphere": false }
+  },
+  "game": {
+    "state": "GAME_STATE_IN_GAME",
+    "menuOpen": false,
+    "gameMode": "SC_Default",
+    "debug": {
+      "fps": 13.4,
+      "frameTimeMs": 74.6,
+      "mainThreadMs": 22.1,
+      "renderThreadMs": 18.4,
+      "gpuMs": 60.2,
+      "vram": { "usedMb": 6132, "budgetMb": 7123 },
+      "network": { "pingMs": 161.3, "packetLossPercent": 0, "bitsPerSecondIn": 64000, "bitsPerSecondOut": 16000 },
+      "universeTimeUnixMs": "32244823992008",
+      "shardId": "local_shard",
+      "shardName": "本地"
+    }
+  }
+}

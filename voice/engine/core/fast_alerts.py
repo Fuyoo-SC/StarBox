@@ -5,7 +5,10 @@ import asyncio
 import ctypes
 import hashlib
 import heapq
+import json
 import math
+import os
+import random
 from pathlib import Path
 import re
 import sys
@@ -28,11 +31,110 @@ LIGHTS = {
     "PROX": "碰撞预警", "HIT": "机体受击", "MISL": "导弹来袭",
 }
 
+# r23：飞船组件告警灯（推进器/护盾/武器/电源/冷却/量子引擎）持续亮起时默认每 20 秒播报一次。
+COMPONENT_ALERT_CODES = ("PWR", "WPN", "THR", "SHLD", "COOL", "QDRV")
+COMPONENT_ALERT_INTERVAL_S = 20.0
+
+
+class _ComponentNotice(str):
+    """Carry the source light through the text evaluator, never infer it from a user's words."""
+    def __new__(cls, text, code=None):
+        notice = super().__new__(cls, text)
+        notice.code = code
+        return notice
+
+
+class _CodedText(str):
+    """17.0.6-Alpha1261230_8 T09f：把告警来源码随文案带给入队侧（say(code=...)），供同源压缩。"""
+    def __new__(cls, text, code=None):
+        item = super().__new__(cls, text)
+        item.code = code
+        return item
+
+
+# 高频持续警告：每一项拥有独立的重复间隔（秒）。
+# 17.0.6-Alpha1261230_8 T09d：4 档 10/60/180/300 改为 5 档 5/15/30/60/180；旧值就近迁移见 hf_migrate_freq。
+HF_ALERT_FREQ_CHOICES = (5, 15, 30, 60, 180)
+HF_ALERT_DEFAULT_FREQ = 15
+# 26 项默认表（单一事实来源在 Python，网页/安卓客户端照抄；旧 4 档值就近迁移 10→15、60→60、180→180、300→180）
+HF_ALERT_CODE_DEFAULTS = {
+    "THIRST_LOW": 180, "HUNGER_LOW": 180, "HEALTH_LOW": 180, "OXYGEN_LOW": 180,
+    "SHIELD_LOW": 60, "SHIELD_CRITICAL": 15, "HYDROGEN_LOW": 180, "QUANTUM_LOW": 180,
+    "BODY_TEMP_HIGH": 180, "BODY_TEMP_LOW": 180, "HEART_RATE_ABNORMAL": 15, "HYDROGEN_ETA_LOW": 180,
+    "THIRST_ETA_LOW": 180, "HUNGER_ETA_LOW": 180,
+    "RADR": 180, "RADR_CRITICAL": 180, "MISL": 15, "MISL_CRITICAL": 15,
+    "HIT": 180, "HIT_CRITICAL": 180, "PROX": 15, "PROX_CRITICAL": 180,
+    "CABIN_COLD": 180, "SHIELD_ALERT": 180, "WEAPON_ALERT": 180, "ENGINE_ALERT": 180,
+}
+# 系统告警灯（WPN/THR/SHLD）并入 R8 的三个高频告警项，避免重复播报。
+HF_LIGHT_ALIAS = {"SHIELD": "SHIELD_ALERT", "SHLD": "SHIELD_ALERT", "WPN": "WEAPON_ALERT", "THR": "ENGINE_ALERT"}
+HF_LIGHT_LABELS = {"SHIELD_ALERT": "护盾", "WEAPON_ALERT": "武器", "ENGINE_ALERT": "引擎"}
+BOARDING_EVENT_CODES = {
+    "STATE_ENTER_SEAT", "BOARDING_SHIP", "TRAFFIC_SAFETY_EGG", "PREFLIGHT_GEAR_CHECK",
+    "WEAPON_SELF_CHECK_START", "WEAPON_SELF_CHECK",
+}
+HF_ALERT_CODES = (
+    "THIRST_LOW", "HUNGER_LOW", "HEALTH_LOW", "OXYGEN_LOW",
+    "SHIELD_LOW", "SHIELD_CRITICAL", "HYDROGEN_LOW", "QUANTUM_LOW",
+    "BODY_TEMP_HIGH", "BODY_TEMP_LOW", "HEART_RATE_ABNORMAL", "HYDROGEN_ETA_LOW",
+    # 17.0.6Sigma-r10：可持续重复的告警灯与续航告警同样开放逐项频率（雷达被探测/锁定、导弹、命中、接近）
+    "THIRST_ETA_LOW", "HUNGER_ETA_LOW",
+    "RADR", "RADR_CRITICAL", "MISL", "MISL_CRITICAL",
+    "HIT", "HIT_CRITICAL", "PROX", "PROX_CRITICAL",
+    # r19：舱内低温/维生环境异常纳入高频警告（可在环形菜单高频警告中调节）
+    "CABIN_COLD",
+    # R8：新增三类系统级高频告警；默认 10s（护盾）/ 60s（武器、引擎）
+    "SHIELD_ALERT", "WEAPON_ALERT", "ENGINE_ALERT",
+)
+
+
+def hf_default_for(code) -> int:
+    return HF_ALERT_CODE_DEFAULTS.get(str(code or "").upper(), HF_ALERT_DEFAULT_FREQ)
+
+
+def hf_freq_value(raw, default=None) -> int:
+    fb = HF_ALERT_DEFAULT_FREQ if default is None else default
+    try:
+        n = int(float(raw))
+    except (TypeError, ValueError):
+        return fb
+    return n if n in HF_ALERT_FREQ_CHOICES else fb
+
+
+# 17.0.6-Alpha1261230_8 T09d：旧 4 档 → 新 5 档的就近迁移表（逐项与全局 alert_frequency_s 共用）。
+HF_FREQ_MIGRATION = {10: 15, 60: 60, 180: 180, 300: 180}
+
+
+def hf_migrate_freq(raw, default=None) -> int:
+    """旧档位值就近迁移；新档位值原样保留；-1（仅播报一次）语义保留；其它非法值回落默认。"""
+    fb = HF_ALERT_DEFAULT_FREQ if default is None else default
+    try:
+        n = int(float(raw))
+    except (TypeError, ValueError):
+        return fb
+    if n == -1:
+        return -1
+    if n in HF_ALERT_FREQ_CHOICES:
+        return n
+    return HF_FREQ_MIGRATION.get(n, fb)
+
 
 class FastAlerts:
     def __init__(self, thresholds=None):
-        self.cfg = thresholds or {}
-        self.cooldown = max(0, _float(self.cfg.get("cooldown_seconds"), 8))
+        self.cfg = json.loads(json.dumps(thresholds or {}, default=str))
+        self._cfg_sig = json.dumps(self.cfg, sort_keys=True, default=str)
+        self._hf_last = {}
+        self._hf_spoke = set()
+        self._hf_once = set()   # 17.0.6Sigma-r15：「仅播报一次」的持久标记（不随条件抖动/clear_sustained 清除）
+        self._last = {}
+        self._component_last = {}
+        self._spoke_once = set()
+        self._text_last_at = {}
+        self._sustained = {}
+        self._last_health_alert_at = None
+        self._health_low_latched = False
+        self._last_thirst_alert_at = None
+        self._thirst_low_latched = False
         heights = self.cfg.get("landing_callouts_m", [100, 50, 40, 30, 20, 10, 5, 2])
         self.heights = sorted({_float(h, 0) for h in heights if _float(h, 0) > 0})
         self._last = {}
@@ -77,6 +179,7 @@ class FastAlerts:
         self._prev_landed = None
         self._takeoff_at = -math.inf
         self._prev_hull_health = None
+        self._prev_hull_ship = ''
         self._hull_stage_reported = 100
         self._prev_h2 = None
         self._prev_qt_fuel = None
@@ -106,6 +209,12 @@ class FastAlerts:
         self._prev_outdoor = None
         self._leave_seat_pending_at = None
         self._board_prev_pilot = None
+        # 17.0.6Sigma-r17：入座欢迎状态机 —— 等拿到飞船名再播（首条必含船名）、防重复 entered_seat 帧重复播报
+        self._board_pending_at = None
+        self._board_done = False
+        self._board_last_welcome_at = -math.inf
+        self._board_absent_since = None
+        self._weapon_start_pending = False
         self._last_outdoor_temp = None
         self._contract_seen = False
         self._prev_contract_key = None
@@ -124,14 +233,56 @@ class FastAlerts:
         self._prev_gravity_gen = None
         self._prev_fset = {}
         self._suppress_until = {}
+        # 之前只在 update_config() 里创建 cooldown，worker 启动后若尚未收到配置就触发告警，
+        # evaluate() 会抛 AttributeError 直接把遥测线程打死（试听正常但所有自动播报消失）。
+        # 这里先给安全默认值，且默认不做全局 5 秒防高频冷却。
+        self.cooldown = max(0, _float(self.cfg.get("cooldown_seconds"), 0))
         self.warnings = []
 
     def update_config(self, thresholds=None) -> None:
-        """Hot-update alert toggles and thresholds without resetting live flight state."""
-        self.cfg = thresholds or {}
-        self.cooldown = max(0, _float(self.cfg.get("cooldown_seconds"), 8))
+        """Hot-update alert toggles and thresholds without resetting live flight state.
+
+        Keep an immutable snapshot signature of the previous config: the bridge mutates its
+        alert_thresholds dict in place before calling us, so comparing the old dict object
+        never detected cadence changes and old 300 s / 60 s timers kept suppressing alerts.
+        Any cadence change now clears every repeat/cooldown timestamp immediately.
+        """
+        new_cfg = json.loads(json.dumps(thresholds or {}, default=str))
+        new_sig = json.dumps(new_cfg, sort_keys=True, default=str)
+        changed = new_sig != self._cfg_sig
+        self.cfg = new_cfg
+        self._cfg_sig = new_sig
+        self.cooldown = max(0, _float(self.cfg.get("cooldown_seconds"), 0))
         heights = self.cfg.get("landing_callouts_m", [100, 50, 40, 30, 20, 10, 5, 2])
         self.heights = sorted({_float(h, 0) for h in heights if _float(h, 0) > 0})
+        if changed:
+            if not new_cfg.get("enable_warning_lights", True):
+                self._prev_lights = {c for c in self._prev_lights
+                                     if c.removesuffix("_CRITICAL") not in COMPONENT_ALERT_CODES}
+                self._component_last.clear()
+            self._last.clear()
+            self._sustained.clear()
+            self._spoke_once.clear()
+            self._text_last_at.clear()
+            # 17.0.6Sigma：高频警告的 _hf_last 存的是“上次实际播报的 monotonic 时间戳”，
+            # 不是“下次允许播报时间”。改配置时不能清掉它：否则每次调频率都会立刻重播一次，
+            # 并且一旦上游/前端重复下发设置，就会表现为“改回 300 秒仍按旧频率连续播”。
+            # 保留时间戳后：调短（300→3）若距上次播报已超过 3 秒立即生效；调长（3→300）则从上次
+            # 播报时刻起重新计满 300 秒。_hf_spoke 仍清空，使切到“仅播报一次(-1)”时立刻播一次。
+            self._hf_spoke.clear()
+            self._hf_once.clear()
+            self._last_thirst_alert_at = None
+            self._last_health_alert_at = None
+            self._health_low_latched = False
+            self._thirst_low_latched = False
+
+    def _hf_freq(self, code: str):
+        if code not in HF_ALERT_CODES:
+            return None
+        raw = (self.cfg.get("hf_alert_freqs") or {})
+        if not isinstance(raw, dict):
+            raw = {}
+        return hf_freq_value(raw.get(code, hf_default_for(code)))
 
     def suppress_state_announcement(self, key: str, seconds: float = 3.5, *, now=None) -> None:
         """Avoid double-speaking when a voice command already announced the state change."""
@@ -144,12 +295,10 @@ class FastAlerts:
         cfg = self.cfg
         self.warnings = list(dict.fromkeys(snapshot.get("warnings", [])))
         messages = []
-        try:
-            freq_raw = int(float(cfg.get("alert_frequency_s", 0) or 0))
-        except Exception:
-            freq_raw = 0
-        # 0 follows the normal cooldown; 10/20/30/60 = minimum repeat interval; -1 = once until cleared.
-        freq_s = -1 if freq_raw < 0 else (freq_raw if freq_raw in (10, 20, 30, 60) else 0)
+        # 高频项拥有独立时钟，保留旧版非高频项的冷却偏好。
+        freq_s = int(_float(cfg.get("alert_frequency_s"), HF_ALERT_DEFAULT_FREQ))
+        if freq_s not in HF_ALERT_FREQ_CHOICES:
+            freq_s = HF_ALERT_DEFAULT_FREQ
         same_gap = max(8.0, _float(cfg.get("same_alert_min_interval_s"), 12.0))
         urgent_codes = ("PROX", "PROX_CRITICAL", "HIT", "HIT_CRITICAL", "MISL", "MISL_CRITICAL")
 
@@ -160,10 +309,20 @@ class FastAlerts:
                 if code == "QT_CONTRACT_OVERTIME" and not cfg.get("enable_contract_alerts", True):
                     return False
                 return bool(cfg.get("enable_quantum_alerts", True))
-            if code in ("STATE_ENTER_SEAT", "STATE_LEAVE_SEAT", "ENV_OUTDOOR", "ENV_INDOOR", "CABIN_FIRE", "CABIN_COLD"):
+            if code == "STATE_ENTER_SEAT":
+                return bool(cfg.get("enable_boarding_alerts", True))
+            if code in ("STATE_LEAVE_SEAT", "ENV_INDOOR", "ENV_OUTDOOR", "CABIN_FIRE", "CABIN_COLD"):
                 return bool(cfg.get("enable_cabin_env_alerts", True))
-            if code in ("WEAPON_SELF_CHECK", "WEAPON_SELF_CHECK_START"):
-                return bool(cfg.get("enable_weapon_self_check", True))
+            if code == "WEAPON_SELF_CHECK_START":
+                return bool(cfg.get("enable_ship_self_check", True))      # r19：飞船系统自检（上电自检开始）
+            if code == "WEAPON_SELF_CHECK":
+                return bool(cfg.get("enable_weapon_self_check", True))    # r19：武器组自检完成
+            if code == "CABIN_COLD" and code in HF_ALERT_CODES:
+                return bool(cfg.get("enable_cabin_env_alerts", True))
+            if code == "SHIELD_ALERT":
+                return bool(cfg.get("enable_shield_alerts", True)) and bool(cfg.get("enable_warning_lights", True))
+            if code in ("WEAPON_ALERT", "ENGINE_ALERT"):
+                return bool(cfg.get("enable_warning_lights", True))
             if code.startswith(("CONTRACT_", "CRIMESTAT_")) or code == "UEC_RECEIVED":
                 return bool(cfg.get("enable_contract_alerts", True))
             if code == "TRAFFIC_SAFETY_EGG":
@@ -177,18 +336,46 @@ class FastAlerts:
         def emit(code, message, *, indicator=True):
             if not _code_enabled(code):
                 return
+            if not isinstance(message, _ComponentNotice):
+                # 17.0.6-Alpha1261230_8 T09f：文案带上来源码，入队侧据此做同源压缩。
+                message = _CodedText(message, code)
             if indicator and code not in self.warnings:
                 self.warnings.append(code)
+            # 模式切换与登船事件必须每次都有响应：不参与全局冷却、相同文案防抖或节流。
+            if code in ("MODE_NAV", "MODE_SCM", "MODE_STEALTH", "MODE_NAVIGATION") or code in BOARDING_EVENT_CODES:
+                self._last[code] = now
+                self._spoke_once.add(code)
+                messages.append(message)
+                return
+            # High-frequency sustained alerts own a dedicated per-alert timer. They are not
+            # throttled by the global cooldown/text guard so e.g. low thirst repeats exactly
+            # every 15 s (or 5 / 30 / 60 / 180 s, or once for -1).
+            hf = self._hf_freq(code)
+            if hf is not None:
+                if hf < 0:
+                    # 17.0.6Sigma-r15：仅一次 —— 本会话播过就不再播（此前 clear_sustained 清掉 _hf_spoke 后条件抖动会每秒重播）
+                    if code in self._hf_once:
+                        return
+                    self._hf_once.add(code)
+                elif now - self._hf_last.get(code, -math.inf) < max(1.0, float(hf)):
+                    return
+                self._hf_last[code] = now
+                self._hf_spoke.add(code)
+                messages.append(message)
+                return
             urgent = code in urgent_codes
             if freq_s < 0 and not urgent and code in self._spoke_once:
                 return
-            gap = freq_s if freq_s > 0 else self.cooldown
+            # Urgent warnings keep their own anti-spam cooldown; sustained/ordinary alerts honour
+            # the user's 告警频率 (每 N 秒) as the exact repeat interval, otherwise fall back to cooldown.
+            gap = self.cooldown if urgent else (freq_s if freq_s > 0 else self.cooldown)
             if not urgent:
                 gap = max(gap, 1.0)
             if now - self._last.get(code, -math.inf) < gap:
                 return
-            # Strict same-phrase anti-repeat: identical wording is never spoken again inside the guard window.
-            txt_gap = 2.0 if urgent else same_gap
+            # Identical wording is not repeated inside the guard window. When 告警频率 is set to a
+            # fixed cadence, never let this guard stretch beyond that cadence (e.g. 10 s).
+            txt_gap = 2.0 if urgent else (float(freq_s) if 0 < freq_s < same_gap else same_gap)
             if now - self._text_last_at.get(message, -math.inf) < txt_gap:
                 return
             self._last[code] = now
@@ -203,18 +390,26 @@ class FastAlerts:
             return value is not None and value <= _float(cfg.get(key), default)
 
         def sustained(code, message, *, interval_key, default_interval, indicator=True):
-            """Sustained-condition alert: announce on entry, then at most once per interval."""
-            interval = max(1.0, _float(cfg.get(interval_key), default_interval))
-            if freq_s > 0:
-                interval = max(interval, float(freq_s))
+            """Sustained-condition alert: announce on entry, then repeat at its own cadence.
+
+            High-frequency alerts use their dedicated per-alert interval from ``hf_alert_freqs``.
+            Other sustained alerts use their fixed default interval (old tunable settings are locked).
+            """
             st = self._sustained.setdefault(code, [False, None])
-            just_entered = not st[0]
             st[0] = True
-            if freq_s < 0 and st[1] is not None:
+            if self._hf_freq(code) is not None:
+                if st[1] is None:
+                    # 17.0.6-Alpha1261230_8 T09c：首次跌破阈值（含条件恢复后再次进入）必播；
+                    # 频率设置只决定之后的重复间隔。st[1] 为 None 即本轮条件的“首次”帧。
+                    self._hf_last[code] = -math.inf
+                emit(code, message, indicator=indicator)
+                if code in self._hf_spoke:
+                    st[1] = now
                 return
-            if just_entered or st[1] is None or (now - st[1]) >= interval:
+            interval = max(1.0, _float(cfg.get(interval_key), default_interval))
+            just_entered = st[1] is None
+            if just_entered or (now - st[1]) >= interval:
                 before_len = len(messages)
-                self._last[code] = -math.inf
                 emit(code, message, indicator=indicator)
                 if len(messages) > before_len:
                     st[1] = now
@@ -222,6 +417,10 @@ class FastAlerts:
         def clear_sustained(code):
             self._sustained.pop(code, None)
             self._spoke_once.discard(code)
+            self._hf_spoke.discard(code)
+            # 17.0.6Sigma：这里不清 _hf_last；17.0.6-Alpha1261230_8 T09c 起改由 sustained() 在
+            # 条件“首次”帧（含恢复后再次进入，st[1] is None）把 _hf_last 置 -inf，保证首次必播，
+            # 之后的重复仍由用户设置的间隔计时决定（_hf_last 存上次实际播报的 monotonic 时间戳）。
 
         def _env_parts(snap: dict, *, include_ship: bool = False) -> list[str]:
             parts: list[str] = []
@@ -276,7 +475,8 @@ class FastAlerts:
             if p_handle:
                 try:
                     from .ship_specs import prefetch_citizen_rank_async
-                    prefetch_citizen_rank_async(p_handle)
+                    if os.getenv("SB_VOICE_PROFILE_LOOKUP") == "1":
+                        prefetch_citizen_rank_async(p_handle)
                 except Exception:
                     pass
 
@@ -306,6 +506,16 @@ class FastAlerts:
 
         raw_warnings_all = snapshot.get("warnings", [])
         hull_hp = snapshot.get("hull_health_pct")
+        # BUG-07：换船 / 下座 / 重新入座都重置船体基准，避免上船首帧误报“船体修复完成”。
+        hull_ship_now = (snapshot.get("ship_name") or "").strip()
+        if snapshot.get("pilot") is not True or snapshot.get("entered_seat") is True:
+            self._prev_hull_health = None
+            if snapshot.get("pilot") is not True:
+                self._prev_hull_ship = ""
+        elif hull_ship_now and self._prev_hull_ship and hull_ship_now != self._prev_hull_ship:
+            self._prev_hull_health = None
+        if snapshot.get("pilot") is True and hull_ship_now:
+            self._prev_hull_ship = hull_ship_now
         hull_dropped = (
             hull_hp is not None and self._prev_hull_health is not None
             and hull_hp < self._prev_hull_health - 0.5
@@ -639,23 +849,16 @@ class FastAlerts:
             hp_th = _float(cfg.get("health_low_pct"), 50)
             if hp is not None and hp <= hp_th:
                 hp_int = max(0, int(round(hp)))
-                # First drop below the warning line announces immediately and starts the 60 s timer;
-                # afterwards repeat at most once per interval. No fast-cooldown re-triggering.
-                health_interval = max(1.0, _float(cfg.get("health_alert_interval_s"), 60.0))
-                just_entered = not self._health_low_latched
                 self._health_low_latched = True
-                last_at = self._last_health_alert_at
-                if just_entered or last_at is None or (now - last_at) >= health_interval:
-                    before_len = len(messages)
-                    self._last["HEALTH_LOW"] = -math.inf
-                    emit("HEALTH_LOW", f"警告，生命值剩余{hp_int}%！" if hp_int <= 25 else f"驾驶员生命值偏低，剩余{hp_int}%。")
-                    if len(messages) > before_len:
-                        self._last_health_alert_at = now
-                        self._last_health_reported = hp
+                self._last_health_reported = hp
+                sustained("HEALTH_LOW",
+                          f"警告，生命值剩余{hp_int}%！" if hp_int <= 25 else f"驾驶员生命值偏低，剩余{hp_int}%。",
+                          interval_key="health_alert_interval_s", default_interval=60.0)
             elif hp is not None and hp > hp_th + 5:
                 self._last_health_reported = None
                 self._last_health_alert_at = None
                 self._health_low_latched = False
+                clear_sustained("HEALTH_LOW")
             oxygen = vitals.get("oxygen_pct")
             oxygen_th = _float(cfg.get("oxygen_low_pct"), 90)
             if oxygen is not None and oxygen <= oxygen_th:
@@ -745,28 +948,19 @@ class FastAlerts:
                 clear_sustained("HUNGER_ETA_LOW")
 
             thirst = vitals.get("thirst_pct")
-            thirst_th = _float(cfg.get("thirst_low_pct"), 25)
+            # 17.0.6Sigma：水分提醒阈值锁定默认 50%；旧配置残留的 25% 不得压住 40% 水量的告警。
+            thirst_th = max(50.0, _float(cfg.get("thirst_low_pct"), 50))
             t_eta = _vital_eta(self._thirst_window, thirst)
             if t_eta is not None:
                 vitals["thirst_eta_s"] = t_eta
             if thirst is not None and thirst <= thirst_th:
-                # First drop below the warning line announces immediately, then at most once per interval.
-                thirst_interval = max(1.0, _float(cfg.get("thirst_alert_interval_s"), 300.0))
-                if freq_s > 0:
-                    thirst_interval = max(thirst_interval, float(freq_s))
-                thirst_just_entered = not self._thirst_low_latched
                 self._thirst_low_latched = True
                 clear_sustained("THIRST_ETA_LOW")
-                last_thirst_at = self._last_thirst_alert_at
-                if (freq_s < 0 and last_thirst_at is not None):
-                    pass  # once-only mode: remain silent until hydration recovers
-                elif thirst_just_entered or last_thirst_at is None or (now - last_thirst_at) >= thirst_interval:
-                    eta_txt = f"，预计还能坚持{_fmt_mins(t_eta)}" if t_eta is not None else ""
-                    before_len = len(messages)
-                    self._last["THIRST_LOW"] = -math.inf
-                    emit("THIRST_LOW", f"驾驶员水分偏低，剩余{int(round(thirst))}%{eta_txt}，请注意补水。", indicator=False)
-                    if len(messages) > before_len:
-                        self._last_thirst_alert_at = now
+                eta_txt = f"，预计还能坚持{_fmt_mins(t_eta)}" if t_eta is not None else ""
+                sustained("THIRST_LOW", f"驾驶员水分偏低，剩余{int(round(thirst))}%{eta_txt}，请注意补水。",
+                          interval_key="thirst_alert_interval_s", default_interval=10.0, indicator=False)
+                if "THIRST_LOW" in self._hf_spoke:
+                    self._last_thirst_alert_at = self._hf_last.get("THIRST_LOW")
             elif thirst is not None and thirst > thirst_th + 5:
                 self._last_thirst_alert_at = None
                 self._thirst_low_latched = False
@@ -853,10 +1047,23 @@ class FastAlerts:
                     if gentle_final and code in self._prev_lights:
                         continue
                 base = code.removesuffix("_CRITICAL")
+                # R8: SHLD / WPN / THR warning lights are announced through the three new
+                # high-frequency alert entries (one severity message, no duplicates).
+                if code == "SHLD" and "SHLD_CRITICAL" in raw_lights:
+                    continue
+                if code == "THR" and "THR_CRITICAL" in raw_lights:
+                    continue
+                hf_code = HF_LIGHT_ALIAS.get(base, code)
                 is_urgent_repeat = base in ("HIT", "MISL") or (base == "PROX" and not is_landed)
                 # Steady non-urgent annunciators announce once on appearance instead of looping every cooldown.
-                if not is_urgent_repeat and code in self._prev_lights:
-                    continue
+                # 17.0.6Sigma-r10：用户已开放逐项频率的告警灯（如雷达被探测）按其设定频率持续重复。
+                is_component_repeat = base in COMPONENT_ALERT_CODES and hf_code == code
+                if not is_urgent_repeat and self._hf_freq(hf_code) is None and code in self._prev_lights:
+                    if not is_component_repeat:
+                        continue
+                    # r23：组件告警持续存在时默认每 20 秒重复一次
+                    if now - self._component_last.get(code, -math.inf) < COMPONENT_ALERT_INTERVAL_S:
+                        continue
                 name = LIGHTS.get(base, "仪表")
                 is_crit = code.endswith("_CRITICAL")
                 severity = "严重" if is_crit else ""
@@ -879,13 +1086,36 @@ class FastAlerts:
                     else:
                         msg = "警告，已被敌方导弹锁定！" if rwr_style == "sc_copilot" else "导弹锁定！"
                 elif base == "RADR":
-                    if rwr_style == "sc_copilot":
-                        msg = "警报，雷达严重受扰或被敌方锁定！" if is_crit else "警告，雷达被锁定或受干扰！"
+                    # 17.0.6Sigma：MFD 黄灯（MINOR）仅表示被敌方雷达搜索/探测，绝不能播报“被锁定”；
+                    # 只有 MFD 红灯（MAJOR，RADR_CRITICAL）才播报火控雷达锁定。
+                    if is_crit:
+                        if rwr_style == "sc_copilot":
+                            msg = "警报，已被敌方火控雷达锁定！"
+                        else:
+                            msg = "雷达锁定！"
                     else:
-                        msg = "遭火控雷达照射！" if is_crit else "雷达锁定！"
+                        if rwr_style == "sc_copilot":
+                            msg = "注意，雷达探测到敌方搜索信号，可能已被探测。"
+                        else:
+                            msg = "雷达探测警告！"
+                elif hf_code != code:
+                    msg = f"{HF_LIGHT_LABELS.get(hf_code, name)}{severity}告警。"
                 else:
                     msg = f"{name}{severity}告警。"
-                if base == "PROX":
+                if is_component_repeat:
+                    # A cleared light recurring is a new incident. Do not reset any other
+                    # light's cadence or a user's explicit "once" preference.
+                    if code not in self._prev_lights:
+                        self._last.pop(code, None)
+                        self._text_last_at.pop(msg, None)
+                    msg = _ComponentNotice(msg, code)
+                hf_capable = self._hf_freq(hf_code) is not None
+                if hf_capable and code not in (self._prev_lights or set()):
+                    # 17.0.6Sigma-r10：新亮起的告警灯立即播报一次，之后按用户设定的频率重复；
+                    # 熄灭后再次亮起同样立即播报，不受上一轮计时残留影响。
+                    self._hf_last[hf_code] = -math.inf
+                    self._hf_spoke.discard(hf_code)
+                if base == "PROX" and not hf_capable:
                     # Collision warning: first call immediately, then once every 5 s while it persists.
                     prox_iv = max(1.0, _float(cfg.get("prox_alert_interval_s"), 5.0))
                     if self._last_prox_alert_at is not None and now - self._last_prox_alert_at < prox_iv:
@@ -896,9 +1126,13 @@ class FastAlerts:
                     if len(messages) > n_before:
                         self._last_prox_alert_at = now
                 else:
-                    emit(code, msg)
+                    n_before = len(messages)
+                    emit(hf_code, msg)
+                    if is_component_repeat and len(messages) > n_before:
+                        self._component_last[code] = now
             if not any(str(w).removesuffix("_CRITICAL") == "PROX" for w in active_lights):
                 self._last_prox_alert_at = None
+            self._component_last = {k: v for k, v in self._component_last.items() if k in active_lights}
             self._prev_lights = active_lights
         else:
             self._prev_lights = set()
@@ -1103,18 +1337,56 @@ class FastAlerts:
                 self._traffic_egg_pending = True
                 emit("ACTOR_RESPAWNED", "生命体征已恢复，欢迎重新上线。", indicator=False)
 
-            # First time sitting in pilot seat after login or death/respawn (excluding planetary surface outposts)
-            entered_cockpit = snapshot.get("entered_seat") is True or (
-                snapshot.get("pilot") is True and self._prev_pilot is False
+            # 17.0.6Sigma-r18：入座欢迎状态机重做 ——
+            # 1) 菜单/手机界面打开时遥测 pilot 会短暂变 False，不再据此复位（此前会导致重复欢迎/重复播报）；
+            #    只有明确 left_seat 事件或持续离座 ≥1.2s（且非菜单）才复位；
+            # 2) 必须等到遥测真正带出船名才播欢迎（最多等 10 秒，入座动画/首次呼出飞船期间船名往往晚于 entered_seat 到达），
+            #    确保登舰后第一条语音始终包含飞船名。
+            _ship_spoken_now = str(snapshot.get("ship_name") or "").strip()
+            _pilot_now = snapshot.get("pilot")
+            _menu_open = snapshot.get("menu_open") is True
+            if snapshot.get("left_seat") is True:
+                self._board_pending_at = None
+                self._board_done = False
+                self._board_absent_since = None
+            elif _pilot_now is False and not _menu_open and snapshot.get("entered_seat") is not True:
+                if self._board_absent_since is None:
+                    self._board_absent_since = now
+                elif (now - self._board_absent_since) >= 1.2:
+                    self._board_pending_at = None
+                    self._board_done = False
+            else:
+                self._board_absent_since = None
+            _just_boarded = snapshot.get("entered_seat") is True or (
+                _pilot_now is True and self._board_prev_pilot is not True
             )
+            if _pilot_now is not None and not _menu_open:
+                self._board_prev_pilot = _pilot_now
+            _board_welcome_emit = False
+            if _just_boarded and not self._board_done:
+                self._board_done = True
+                self._board_pending_at = now
+            if self._board_pending_at is not None:
+                # 等遥测带出船名再播（最多等 10 秒），避免第一条欢迎语没有船名
+                if _ship_spoken_now:
+                    _board_welcome_emit = True
+                    self._board_pending_at = None
+                    self._board_last_welcome_at = now
+                elif (now - self._board_pending_at) >= 10.0:
+                    _board_welcome_emit = True
+                    self._board_pending_at = None
+                    self._board_last_welcome_at = now
+            # 彩蛋/装备检查只在本次真正播报欢迎语的同一帧触发，保证欢迎语排在最前
+            entered_cockpit = _board_welcome_emit
             egg_enabled = bool(cfg.get("enable_traffic_easter_egg", True))
             egg_every_seat = bool(cfg.get("easter_egg_every_seat", True))
             gear_check_enabled = bool(cfg.get("enable_gear_check", True))
             gear_every_seat = bool(cfg.get("gear_check_every_seat", False))
             p_handle = (snapshot.get("player_name") or "").strip()
-            should_fire_egg = entered_cockpit and egg_enabled and bool(p_handle) and (
-                egg_every_seat or self._traffic_egg_pending
-            )
+            # 登船彩蛋改为随机触发，不再每次入座必播。
+            # 17.0.6Sigma-r15：登船彩蛋每次入座按 1/3 概率随机触发（不再首次必播）
+            egg_chance = max(0.0, min(1.0, _float(cfg.get("easter_egg_chance"), 1.0 / 3.0)))
+            should_fire_egg = entered_cockpit and egg_enabled and bool(p_handle) and (random.random() < egg_chance)
             should_fire_gear = entered_cockpit and gear_check_enabled and (
                 gear_every_seat or self._gear_check_pending
             )
@@ -1173,30 +1445,39 @@ class FastAlerts:
                     )
 
             # Boarding cockpit (entering pilot seat): professional life-support & cabin welcome callout
-            just_boarded_seat = snapshot.get("entered_seat") is True or (
-                snapshot.get("pilot") is True and self._board_prev_pilot is False
-            )
-            if snapshot.get("pilot") is not None:
-                self._board_prev_pilot = snapshot.get("pilot")
-            if just_boarded_seat:
+            # 首次连接时 worker 可能已经在驾驶位（_board_prev_pilot 为 None），也必须播报欢迎。
+            if _board_welcome_emit:
+                # 17.0.6Sigma-r15：登船后第一条语音必须是含飞船名的欢迎播报，并排在彩蛋/装备检查之前
+                _board_msg_start = len(messages)
+                _ship_spoken = str(snapshot.get("ship_name") or "").strip()
                 self._leave_seat_pending_at = None
                 self._prev_outdoor = False
                 env_b = snapshot.get("environment") or {}
                 t_b = env_b.get("temperature_c")
+                default_env = (
+                    env_b.get("temperature_c") == 21.0
+                    and env_b.get("gravity_g") == 1.0
+                    and env_b.get("pressure_atm") == 1.0
+                )
                 ls_on = snapshot.get("life_support_on")
                 if t_b is not None and t_b >= 45.0:
-                    emit("STATE_ENTER_SEAT", f"警告，舱内温度异常升高至{int(round(t_b))}度，疑似起火，请立即检查！", indicator=False)
+                    # 安全告警独立于登船播报开关：关闭“登船播报”绝不能再屏蔽疑似起火警告
+                    emit("CABIN_FIRE", f"警告，舱内温度异常升高至{int(round(t_b))}度，疑似起火，请立即检查！", indicator=False)
                 elif ls_on is False:
-                    emit("STATE_ENTER_SEAT", "指挥官，检测到已登舰，注意飞船维生系统当前处于关闭状态。", indicator=False)
+                    emit("STATE_ENTER_SEAT", ("指挥官，检测到已登舰，欢迎驾驶" + _ship_spoken + "，" if _ship_spoken else "指挥官，检测到已登舰，") + "注意飞船维生系统当前处于关闭状态。", indicator=False)
                 else:
-                    b_parts = ["指挥官，检测到已登舰，飞船维生系统正在工作"]
-                    if t_b is not None:
+                    b_parts = ["指挥官，检测到已登舰" + ("，欢迎驾驶" + _ship_spoken if _ship_spoken else "") + "，飞船维生系统正在工作"]
+                    if t_b is not None and not default_env:
                         t_i = int(round(t_b))
                         b_parts.append(f"舱内零下{abs(t_i)}度" if t_i < 0 else f"舱内{t_i}度")
-                    if self._last_outdoor_temp is not None:
+                    if self._last_outdoor_temp is not None and not default_env:
                         to_i = int(round(self._last_outdoor_temp))
                         b_parts.append(f"室外零下{abs(to_i)}度" if to_i < 0 else f"室外{to_i}度")
                     emit("STATE_ENTER_SEAT", "，".join(b_parts) + "。", indicator=False)
+                # 把登船欢迎播报挪到本次返回列表的最前（先于彩蛋/装备检查）
+                if len(messages) > _board_msg_start:
+                    _bm = messages.pop()
+                    messages.insert(0, _bm)
 
             # Live cabin fire / thermal hazard monitoring while inside ship cockpit
             if snapshot.get("pilot") is True:
@@ -1409,7 +1690,37 @@ class FastAlerts:
             self._prev_master_mode = cur_mode
 
         cur_qt = snapshot.get("quantum_state")
+        context = snapshot.get("ship_class") or snapshot.get("ship_name")
+        prior = getattr(self, "_last_travel", None)
+        if (not context or snapshot.get("connected") is not True or snapshot.get("pilot") is not True
+                or not cur_qt or (prior and (now - prior["at"] > 1.5 or prior["context"] != context))):
+            prior = None
+            self._last_travel = None
+            self._prev_qt_state = None
+        outcome = None
+        if cur_qt == "traveling" and context and snapshot.get("pilot") is True and snapshot.get("connected"):
+            eta0 = _float(snapshot.get("quantum_eta_s"), -1)
+            d0 = _float(snapshot.get("quantum_dist_m"), -1)
+            target = snapshot.get("quantum_destination") or ""
+            continuous = prior and (not target or not prior["target"] or prior["target"] == target)
+            moving = continuous and ((eta0 >= 0 and prior["eta"] >= eta0) or (d0 >= 0 and prior["dist"] >= d0))
+            ambiguous = eta0 > 2.5 and 0 <= d0 <= 50
+            near = 0 <= eta0 <= 2.5 or 0 <= d0 <= 1000
+            far = not near and (eta0 > 2.5 or (eta0 < 0 and d0 > 10000))
+            self._last_travel = {"context": context, "at": now, "eta": eta0, "dist": d0,
+                                 "target": target, "arrived": not ambiguous and near and moving,
+                                 "interrupted": not ambiguous and far}
+        elif prior and cur_qt:
+            outcome = "arrived" if prior["arrived"] else "interrupted" if prior["interrupted"] else "unknown"
+            self._last_travel = None
+            if outcome == "interrupted":
+                emit("QT_INTERRUPTED", "量子跃迁中断，请检查航线和飞船状态。", indicator=False)
+            if outcome != "arrived":
+                self._qt_jump_start = None
+                self._qt_active_dest = ""
+                self._prev_qt_state = None
         in_qt_tracking = (
+            outcome == "arrived" or
             cur_mode == "navigation"
             or cur_qt in ("aligning", "traveling", "cooldown")
         )
@@ -1568,7 +1879,7 @@ class FastAlerts:
                 if not self._qt_overtime_warned and eta is not None and c_rem_qt is not None and c_rem_qt > 0 and eta > c_rem_qt:
                     self._qt_overtime_warned = True
                     emit("QT_CONTRACT_OVERTIME", "注意，预计跃迁抵达时间将超出当前任务剩余时限！", indicator=False)
-            elif self._prev_qt_state == "traveling" and cur_qt in ("cooldown", "idle", "off"):
+            elif outcome == "arrived":
                 # Learn actual quantum fuel burn rate for this ship from the completed jump
                 if self._qt_jump_start and qt_fuel_now is not None and self._qt_jump_start.get("fuel") is not None:
                     used = self._qt_jump_start["fuel"] - qt_fuel_now
@@ -1595,11 +1906,16 @@ class FastAlerts:
             if cur_qt:
                 self._prev_qt_state = cur_qt
 
-        if cfg.get("enable_countermeasure_alerts", True):
+        # r19：自检/座舱状态独立于反制弹药开关；反制弹药循环在下方单独受开关控制
+        if True:
             ship_name = snapshot.get("ship_name") or ""
             is_live = snapshot.get("mode") == "live"
             cur_pilot = snapshot.get("pilot")
             cur_power = snapshot.get("powerplants_on")
+            self_check_on = bool(cfg.get("enable_ship_self_check", True))
+            weapon_check_on = bool(cfg.get("enable_weapon_self_check", True))
+            if not self_check_on:
+                self._weapon_start_pending = False
             if is_live:
                 just_seated = snapshot.get("entered_seat") is True or (
                     cur_pilot is True and self._cm_prev_pilot is not True
@@ -1610,59 +1926,73 @@ class FastAlerts:
                     self._cm_settle_until = max(self._cm_settle_until, now + 2.5)
                     self._prev_cm.clear()
                     self._cm_zero_since.clear()
-                    if cur_pilot is True or snapshot.get("entered_seat") is True:
+                    if (cur_pilot is True or snapshot.get("entered_seat") is True) and (self_check_on or weapon_check_on):
                         self._weapon_brief_pending = True
-                        emit("WEAPON_SELF_CHECK_START", "飞船系统正在自检中，请稍候。", indicator=False)
+                        if _board_welcome_emit or self._board_pending_at is not None:
+                            # r19：正在播/等含船名的欢迎语——自检开始语音延后到欢迎语之后
+                            self._weapon_start_pending = self_check_on
+                        elif self_check_on:
+                            self._weapon_start_pending = False
+                            emit("WEAPON_SELF_CHECK_START", "飞船系统正在自检中，请稍候。", indicator=False)
+                        else:
+                            self._weapon_start_pending = False
                         if ship_name:
                             try:
                                 from .ship_specs import prefetch_ship_spec_async
-                                prefetch_ship_spec_async(ship_name)
+                                if os.getenv("SB_VOICE_SHIP_LOOKUP") == "1":
+                                    prefetch_ship_spec_async(ship_name)
                             except Exception:
                                 pass
-                if cur_pilot is False:
+                if cur_pilot is False and snapshot.get("menu_open") is not True:
                     self._weapon_brief_pending = False
-                if cur_pilot is not None:
+                    self._weapon_start_pending = False
+                if cur_pilot is not None and snapshot.get("menu_open") is not True:
                     self._cm_prev_pilot = cur_pilot
                 if cur_power is not None:
                     self._cm_prev_power = cur_power
                 if ship_name:
                     self._cm_prev_ship = ship_name
+            if self._weapon_start_pending and self_check_on and self._board_pending_at is None:
+                self._weapon_start_pending = False
+                if cur_pilot is True or snapshot.get("entered_seat") is True:
+                    emit("WEAPON_SELF_CHECK_START", "飞船系统正在自检中，请稍候。", indicator=False)
 
-            settling = is_live and now < self._cm_settle_until
-            restocked = False
-            for key, label in (("flares", "诱饵弹"), ("noise", "噪声干扰弹")):
-                count = snapshot.get("countermeasures", {}).get(key)
-                prev_count = self._prev_cm.get(key)
-                if settling:
-                    if count is not None and count > 0:
-                        self._prev_cm[key] = count
-                        self._cm_zero_since.pop(key, None)
-                    continue
-                if is_live and prev_count is None and count == 0:
-                    # Wait 2.0s before reporting 0 on first sight in case telemetry is still initializing (0 -> 5).
-                    first_zero = self._cm_zero_since.setdefault(key, now)
-                    if (now - first_zero) < 2.0:
+            if cfg.get("enable_countermeasure_alerts", True):
+                settling = is_live and now < self._cm_settle_until
+                restocked = False
+                for key, label in (("flares", "诱饵弹"), ("noise", "噪声干扰弹")):
+                    count = snapshot.get("countermeasures", {}).get(key)
+                    prev_count = self._prev_cm.get(key)
+                    if settling:
+                        if count is not None and count > 0:
+                            self._prev_cm[key] = count
+                            self._cm_zero_since.pop(key, None)
                         continue
-                elif count is not None and count > 0:
-                    self._cm_zero_since.pop(key, None)
-                if is_live and count is not None and prev_count is not None and count > prev_count:
-                    restocked = True
-                if low(count, "countermeasure_low_count", 5):
-                    # On a real/named ship with non-zero stock on first sight (e.g. L-22 full 5 noise),
-                    # record baseline silently and only alert when stock actually drops.
-                    initial_stock = prev_count is None and bool(ship_name) and count > 0
-                    if not initial_stock:
-                        code = key.upper() + "_LOW"
-                        if code not in self.warnings:
-                            self.warnings.append(code)
-                        if prev_count is None or count < prev_count:
-                            emit(code, f"{label}剩余{count}发。")
-                if count is not None:
-                    self._prev_cm[key] = count
-            if restocked:
-                emit("SERVICE_RESTOCK", "反制弹药补给完成。", indicator=False)
+                    if is_live and prev_count is None and count == 0:
+                        # Wait 2.0s before reporting 0 on first sight in case telemetry is still initializing (0 -> 5).
+                        first_zero = self._cm_zero_since.setdefault(key, now)
+                        if (now - first_zero) < 2.0:
+                            continue
+                    elif count is not None and count > 0:
+                        self._cm_zero_since.pop(key, None)
+                    if is_live and count is not None and prev_count is not None and count > prev_count:
+                        restocked = True
+                    if low(count, "countermeasure_low_count", 5):
+                        # On a real/named ship with non-zero stock on first sight (e.g. L-22 full 5 noise),
+                        # record baseline silently and only alert when stock actually drops.
+                        initial_stock = prev_count is None and bool(ship_name) and count > 0
+                        if not initial_stock:
+                            code = key.upper() + "_LOW"
+                            if code not in self.warnings:
+                                self.warnings.append(code)
+                            if prev_count is None or count < prev_count:
+                                emit(code, f"{label}剩余{count}发。")
+                    if count is not None:
+                        self._prev_cm[key] = count
+                if restocked:
+                    emit("SERVICE_RESTOCK", "反制弹药补给完成。", indicator=False)
             # Professional ship damage, weapon-group & countermeasures self-check once power/seat telemetry settles.
-            if is_live and self._weapon_brief_pending and not settling and cur_pilot is True:
+            if is_live and self._weapon_brief_pending and not settling and cur_pilot is True and (self_check_on or weapon_check_on) and not self._weapon_start_pending:
                 wp = snapshot.get("weapons") or {}
                 total_w = int(wp.get("total") or 0)
                 ready_w = int(wp.get("ready") or 0)
@@ -1737,7 +2067,8 @@ class FastAlerts:
                         parts.append("请立即检查飞船并返航维修")
                     elif lightly_damaged:
                         parts.append("建议检查飞船并及时维修")
-                    emit("WEAPON_SELF_CHECK", "，".join(parts) + "。", indicator=False)
+                    if weapon_check_on:
+                        emit("WEAPON_SELF_CHECK", "，".join(parts) + "。", indicator=False)
         return messages
 
 
@@ -1803,7 +2134,34 @@ def _mci_send(cmd: str) -> int:
     return int(winmm.mciSendStringW(cmd, buf, len(buf), 0))
 
 
-def _play_mp3_windows(path: Path, volume: float, closed: threading.Event, interrupt: threading.Event | None = None) -> None:
+def _meter_reply(path, emit, stopped, start):
+    """Read only the current synthesized reply. No capture of system sound."""
+    try:
+        import av
+        import numpy as np
+        with av.open(str(path)) as audio:
+            resample = av.AudioResampler(format="fltp", layout="mono", rate=16000, frame_size=1280)
+            i = 0
+            for frame in audio.decode(audio=0):
+                if stopped.is_set():
+                    return
+                for part in resample.resample(frame):
+                    at = start + i * 0.08
+                    i += 1
+                    if time.monotonic() - at > 0.10:
+                        continue
+                    if stopped.wait(max(0, at - time.monotonic())):
+                        return
+                    x = part.to_ndarray()
+                    emit("reply", level=min(1.0, float(np.sqrt(np.mean(x*x))) * 5))
+    except Exception:
+        pass  # The cockpit can render a timing-only envelope without PyAV.
+
+
+def _play_mp3_windows(path: Path, volume: float, closed: threading.Event,
+                      interrupt: threading.Event | None = None, dialogue=None, text="") -> None:
+    stopped = threading.Event() if dialogue else None
+    playing = False
     alias = f"vc_{threading.get_ident()}_{int(time.monotonic() * 1000) % 100000}"
     quoted = str(path.resolve()).replace('"', "")
     if _mci_send(f'open "{quoted}" type mpegvideo alias {alias}') != 0:
@@ -1811,11 +2169,19 @@ def _play_mp3_windows(path: Path, volume: float, closed: threading.Event, interr
     try:
         vol_val = max(0, min(1000, int(round(volume * 1000))))
         _mci_send(f"setaudio {alias} volume to {vol_val}")
+        if closed.is_set() or (interrupt is not None and interrupt.is_set()):
+            return
         if _mci_send(f"play {alias}") != 0:
             raise OSError("MCI play failed")
+        if dialogue:
+            playing = True
+            dialogue("reply", text)
+            threading.Thread(target=_meter_reply, args=(path, dialogue, stopped, time.monotonic()),
+                             name="CopilotMeter", daemon=True).start()
         buf = ctypes.create_unicode_buffer(64)
         winmm = ctypes.windll.winmm
-        deadline = time.monotonic() + 30.0
+        # 17.0.6-Alpha1261230_8 T09a：MCI 播放硬上限 30s → 120s，避免长播报被腰斩。
+        deadline = time.monotonic() + 120.0
         while not closed.is_set() and time.monotonic() < deadline:
             if interrupt is not None and interrupt.is_set():
                 break
@@ -1825,6 +2191,9 @@ def _play_mp3_windows(path: Path, volume: float, closed: threading.Event, interr
                 break
             time.sleep(0.04)
     finally:
+        if playing:
+            stopped.set()
+            dialogue("end")
         _mci_send(f"stop {alias}")
         _mci_send(f"close {alias}")
 
@@ -1834,7 +2203,7 @@ def _edge_rate_str(rate: float) -> str:
     return f"{pct:+d}%"
 
 
-def _synthesize_edge_mp3(text: str, voice: str, rate: float, cache_dir: Path) -> Path:
+def _synthesize_edge_mp3(text: str, voice: str, rate: float, cache_dir: Path, *, closed=None, interrupt=None) -> Path | None:
     import edge_tts
 
     rate_str = _edge_rate_str(rate)
@@ -1843,17 +2212,39 @@ def _synthesize_edge_mp3(text: str, voice: str, rate: float, cache_dir: Path) ->
     out_path = cache_dir / f"{key}.mp3"
     if out_path.is_file() and out_path.stat().st_size > 256:
         return out_path
-    tmp_path = cache_dir / f"{key}.tmp.mp3"
+    tmp_path = cache_dir / f"{key}.{time.monotonic_ns()}.tmp.mp3"
 
-    async def _gen() -> None:
+    async def _gen() -> bool:
         comm = edge_tts.Communicate(text=text, voice=voice, rate=rate_str)
-        await comm.save(str(tmp_path))
+        # 网络等待也可被紧急告警打断。取消后等连接关闭，避免缓存半个音频文件。
+        task = asyncio.create_task(comm.save(str(tmp_path)))
+        deadline = time.monotonic() + 8.0
+        try:
+            while not task.done():
+                if (closed and closed.is_set()) or (interrupt and interrupt.is_set()):
+                    return False
+                if time.monotonic() >= deadline:
+                    raise OSError("Edge TTS synth timeout")
+                await asyncio.wait([task], timeout=.04)
+            await task
+            return True
+        finally:
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
 
-    asyncio.run(_gen())
-    if not tmp_path.is_file() or tmp_path.stat().st_size <= 256:
-        raise OSError("Edge TTS produced empty audio")
-    tmp_path.replace(out_path)
-    return out_path
+    try:
+        if not asyncio.run(_gen()):
+            return None
+        if not tmp_path.is_file() or tmp_path.stat().st_size <= 256:
+            raise OSError("Edge TTS produced empty audio")
+        tmp_path.replace(out_path)
+        return out_path
+    finally:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def _apply_voice_fx(mp3_path: Path, fx_mode: str) -> Path:
@@ -1984,12 +2375,13 @@ class SpeechQueue:
     """Lazy, bounded, priority-aware speech queue.
 
     Priority levels (lower number speaks first):
-    - 0: Urgent alerts (interrupt current lower-priority speech, never clear normal queue)
-    - 1: Time-sensitive callouts (e.g. landing altitude, AI reply)
+    - -1: Immediate flight hazards, ahead of all status and preview messages
+    - 0: Events and voice preview
+    - 1: Time-sensitive callouts (e.g. landing altitude or status)
     - 2: Normal notifications (FIFO, long TTL, read sequentially until all finished)
     """
 
-    def __init__(self, config=None, on_error=None):
+    def __init__(self, config=None, on_error=None, *, dialogue_factory=None, state_dir=None, queue_sink=None):
         cfg = config or {}
         self.muted = bool(cfg.get("mute")) or sys.platform != "win32"
         self.rate = _float(cfg.get("voice_rate"), 190)
@@ -2003,16 +2395,26 @@ class SpeechQueue:
             else Path(__file__).resolve().parent.parent
         )
         self._app_root = app_root
-        self._cache_dir = app_root / "tts_cache"
+        self._dialogue = dialogue_factory or (lambda: None)
+        self._state_dir = Path(state_dir or os.getenv("SB_VOICE_STATE_DIR") or (Path.home()/".starbox"/"voice"))
+        self._roots = (self._state_dir, app_root, app_root.parent)
+        self._cache_dir = self._state_dir / "tts_cache"
         self._error = on_error
-        self._maxsize = 12
-        self._items: list[tuple[int, int, float, str, bool]] = []
+        # 17.0.6-Alpha1261230_8 T09e：等待队列上限 12 → 3；满时普通条目弃置，P0/P-1 顶替最低优先级。
+        self._maxsize = 3
+        self._items: list[tuple[int, int, float, str, bool, str | None, str | None]] = []
         self._seq = 0
         self._current_priority: int | None = None
         self._current_text: str = ""
+        self._current_component: str | None = None
+        # 17.0.6-Alpha1261230_8 T09g：队列对外快照（seq 单调递增 + 全量等待文本 + 正在播放文本）。
+        self._queue_sink = queue_sink
+        self._qseq = 0
+        self._dirty = False
         # All automatic alerts share one global 5 s cadence: at most one alert may be queued and
         # at most one alert may start playing in any 5 s window (prevents rapid alert bursts).
-        self._alert_gap = 5.0
+        # 17.0.6Sigma-r2：移除全局 5 秒告警节流；高频项目已有逐项频率设置。
+        self._alert_gap = 0.0
         self._last_alert_enqueue = -math.inf
         self._last_alert_play = -math.inf
         self._recent_alert_text = {}
@@ -2030,10 +2432,10 @@ class SpeechQueue:
                     return bool(self._items) or self._current_priority is not None
 
             if self.engine == "soft_v2":
-                from .softvoice import SoftVoiceWorker, prewarm_critical_phrases
-                self._softvoice = SoftVoiceWorker()
+                from .softvoice import SoftVoiceWorker, prewarm_critical_phrases, find_exe
+                self._softvoice = SoftVoiceWorker(self._roots)
                 try:
-                    self._softvoice.warmup(app_root)
+                    self._softvoice.warmup(next((root for root in self._roots if find_exe(root)), app_root))
                 except OSError:
                     pass
                 self._prewarm_thread = threading.Thread(
@@ -2044,10 +2446,10 @@ class SpeechQueue:
                 )
                 self._prewarm_thread.start()
             else:
-                from .beichen import BeichenWorker, prewarm_critical_phrases as prewarm_beichen
-                self._beichen = BeichenWorker()
+                from .beichen import BeichenWorker, prewarm_critical_phrases as prewarm_beichen, find_exe
+                self._beichen = BeichenWorker(self._roots)
                 try:
-                    self._beichen.warmup(app_root)
+                    self._beichen.warmup(next((root for root in self._roots if find_exe(root)), app_root))
                 except OSError:
                     pass
                 self._prewarm_thread = threading.Thread(
@@ -2057,6 +2459,44 @@ class SpeechQueue:
                     name="BeichenPrewarm",
                 )
                 self._prewarm_thread.start()
+
+    def keep_components(self, active):
+        """Cancel only obsolete automatic component notices, including any being synthesized."""
+        with self._lock:
+            if self._current_component and self._current_component not in active:
+                self._interrupt.set()
+            if any(item[5] and item[5] not in active for item in self._items):
+                self._items = [item for item in self._items if not item[5] or item[5] in active]
+                heapq.heapify(self._items)
+                self._touch()
+        self._publish()
+
+    def snapshot(self):
+        """17.0.6-Alpha1261230_8 T09g：队列对外契约。
+
+        {"seq": <int 单调递增>, "queue": [等待播报文本（按播放顺序，最多 3 条，不含正在播放）],
+         "current": <正在播放的文本或空串>}
+        """
+        with self._lock:
+            now = time.monotonic()
+            # TTL 过期的普通条目不再出现在快照里；P0/P-1 条目过期也不丢弃（T09a 口径）。
+            waiting = sorted(item for item in self._items if item[2] >= now or item[0] <= 0)
+            return {"seq": self._qseq, "queue": [item[3] for item in waiting[:self._maxsize]],
+                    "current": self._current_text}
+
+    def _publish(self):
+        """队列发生变化后（锁外）把全量快照推给星声 worker，事件可能丢，state 接口兜底最终一致。"""
+        if self._queue_sink is None:
+            return
+        try:
+            self._queue_sink(self.snapshot())
+        except Exception:
+            pass
+
+    def _touch(self):
+        """队列内容或播放状态发生变化：快照序号 +1（单调递增）并标记待发布。"""
+        self._qseq += 1
+        self._dirty = True
 
     def say(
         self,
@@ -2071,91 +2511,157 @@ class SpeechQueue:
         interrupt_current=False,
         interrupt_lower_only=False,
         alert=False,
+        code=None,
     ):
-        with self._lock:
-            if self.muted or self._closed.is_set() or not text:
-                return False
-            clean_text = str(text)[:300]
-            if not self._thread:
-                self._thread = threading.Thread(target=self._worker, daemon=True, name="VerseTTS")
-                self._thread.start()
-            now = time.monotonic()
-            if alert:
-                if self._recent_alert_text.get(clean_text, -math.inf) > now - 10.0:
+        try:
+            with self._lock:
+                if self.muted or self._closed.is_set() or not text:
                     return False
-                if now - self._last_alert_enqueue < self._alert_gap:
-                    return False
-                self._last_alert_enqueue = now
-                self._recent_alert_text[clean_text] = now
-                if len(self._recent_alert_text) > 64:
-                    self._recent_alert_text = {k: v for k, v in self._recent_alert_text.items() if v > now - 120.0}
-            if replace_queued:
-                self._items.clear()
-            else:
-                changed = False
-                if replace_same_priority:
-                    self._items = [item for item in self._items if item[0] != priority]
-                    changed = True
-                if drop_keywords:
+                component = text.code if isinstance(text, _ComponentNotice) else None
+                clean_text = str(text)[:300]
+                source = str(code).strip() if code else None
+                # 17.0.6Sigma：播报线程若因异常退出必须自动重建，否则后续 say() 只入队无人消费，表现为“播报停止”。
+                if self._thread is None or not self._thread.is_alive():
+                    self._thread = threading.Thread(target=self._worker, daemon=True, name="VerseTTS")
+                    self._thread.start()
+                now = time.monotonic()
+                # A delayed consumer should not replay multiple reminders for the same incident.
+                if component and any(item[5] == component and item[2] >= now for item in self._items):
+                    return True
+                if alert:
+                    # 不再使用全局 5 秒入队间隔与 10 秒同文案全局去重。
+                    self._last_alert_enqueue = now
+                    self._recent_alert_text[clean_text] = now
+                    if len(self._recent_alert_text) > 64:
+                        self._recent_alert_text = {k: v for k, v in self._recent_alert_text.items() if v > now - 120.0}
+                if replace_queued:
+                    self._items.clear()
+                else:
+                    changed = False
+                    if replace_same_priority and priority > 0:
+                        # 仅替换同优先级普通播报，绝不清掉 priority 0 紧急/事件条目。
+                        self._items = [item for item in self._items if item[0] != priority]
+                        changed = True
+                    if drop_keywords:
+                        # 只清理普通/及时提示，绝不清掉 priority 0 的紧急告警、登船与模式切换事件。
+                        self._items = [
+                            item for item in self._items
+                            if item[0] <= 0 or not any(kw in item[3] for kw in drop_keywords)
+                        ]
+                        changed = True
+                    if changed:
+                        heapq.heapify(self._items)
+                # Avoid queuing identical duplicate urgent alerts back-to-back
+                if priority <= 0 and any(item[0] <= priority and item[3] == clean_text and item[2] >= now for item in self._items):
+                    return True
+                # 17.0.6-Alpha1261230_8 T09f：同源压缩与相同文本合并 —— 只作用于等待中的普通条目（P>0）；
+                # P-1 紧急与 P0 事件永不被弃置、不与普通条目合并。新条文本最新。
+                if priority > 0:
+                    before = len(self._items)
                     self._items = [
                         item for item in self._items
-                        if not any(kw in item[3] for kw in drop_keywords)
+                        if item[0] <= 0 or not (item[3] == clean_text or (source and item[6] == source))
                     ]
-                    changed = True
-                if changed:
+                    if len(self._items) != before:
+                        heapq.heapify(self._items)
+                        self._touch()
+                # Prune any expired items before checking capacity（P≤0 条目过期不丢，T09a）
+                if len(self._items) >= self._maxsize:
+                    before = len(self._items)
+                    self._items = [item for item in self._items if item[2] >= now or item[0] <= 0]
+                    if len(self._items) != before:
+                        heapq.heapify(self._items)
+                        self._touch()
+                if len(self._items) >= self._maxsize:
+                    if priority > 0:
+                        return False
+                    # 17.0.6-Alpha1261230_8 T09e：P0 事件 / P-1 紧急不弃置，顶替队列里优先级最低的一条。
+                    drop = max(range(len(self._items)), key=lambda i: (self._items[i][0], -self._items[i][1]))
+                    self._items.pop(drop)
                     heapq.heapify(self._items)
-            # Avoid queuing identical duplicate urgent alerts back-to-back
-            if priority == 0 and any(item[3] == clean_text and item[2] >= now for item in self._items):
+                    self._touch()
+                can_cut = (
+                    (self._current_priority is not None and self._current_priority > priority)
+                    if interrupt_lower_only
+                    else (self._current_priority is None or self._current_priority >= priority)
+                )
+                should_interrupt = (interrupt_current and can_cut) or (
+                    bool(interrupt_if_matching)
+                    and self._current_priority is not None
+                    and self._current_priority >= priority
+                    and any(kw in self._current_text for kw in interrupt_if_matching)
+                )
+                if should_interrupt:
+                    self._interrupt.set()
+                self._seq += 1
+                heapq.heappush(self._items, (int(priority), self._seq, now + max(0.1, float(ttl)),
+                                            clean_text, bool(alert), component, source))
+                self._touch()
+                self._cond.notify()
                 return True
-            # Prune any expired items before checking capacity
-            if len(self._items) >= self._maxsize:
-                self._items = [item for item in self._items if item[2] >= now]
-                heapq.heapify(self._items)
-            if len(self._items) >= self._maxsize and priority > 0:
-                return False
-            can_cut = (
-                (self._current_priority is not None and self._current_priority > priority)
-                if interrupt_lower_only
-                else (self._current_priority is None or self._current_priority >= priority)
-            )
-            should_interrupt = (interrupt_current and can_cut) or (
-                bool(interrupt_if_matching)
-                and self._current_priority is not None
-                and self._current_priority >= priority
-                and any(kw in self._current_text for kw in interrupt_if_matching)
-            )
-            if should_interrupt:
-                self._interrupt.set()
-            self._seq += 1
-            heapq.heappush(self._items, (int(priority), self._seq, now + max(0.1, float(ttl)), clean_text, bool(alert)))
-            self._cond.notify()
-            return True
+        finally:
+            if self._dirty:
+                self._dirty = False
+                self._publish()
 
     def _pop_next(self):
-        with self._lock:
-            while not self._closed.is_set():
-                now = time.monotonic()
-                while self._items and self._items[0][2] < now:
-                    heapq.heappop(self._items)
-                if self._items:
-                    prio, _seq, _deadline, text, alert = heapq.heappop(self._items)
-                    self._current_priority = prio
-                    self._current_text = text
-                    return prio, text, alert
+        try:
+            with self._lock:
+                while not self._closed.is_set():
+                    now = time.monotonic()
+                    # 17.0.6-Alpha1261230_8 T09a：TTL 到期只静默丢弃普通条目；P≤0（P0 事件 / P-1 紧急）不丢。
+                    while self._items and self._items[0][2] < now and self._items[0][0] > 0:
+                        heapq.heappop(self._items)
+                        self._touch()
+                    if self._items:
+                        prio, _seq, _deadline, text, alert, component, _source = heapq.heappop(self._items)
+                        # 与取出条目同一临界区。解锁后收到的紧急抢占不能被本轮清掉。
+                        self._interrupt.clear()
+                        self._current_priority = prio
+                        self._current_text = text
+                        self._current_component = component
+                        self._touch()
+                        return prio, text, alert
+                    if self._current_text:
+                        # 播放结束且队列已空：快照里的 current 清空也要让客户端看到。
+                        self._touch()
+                    self._current_priority = None
+                    self._current_text = ""
+                    self._current_component = None
+                    self._cond.wait(timeout=.15)
+                if self._current_text:
+                    self._touch()
                 self._current_priority = None
                 self._current_text = ""
-                self._cond.wait(timeout=.15)
-            self._current_priority = None
-            self._current_text = ""
-            return None
+                self._current_component = None
+                return None
+        finally:
+            if self._dirty:
+                self._dirty = False
+                self._publish()
 
     def _worker(self):
-        try:
-            self._speak()
-        except Exception:
-            self.muted = True
-            if self._error and not self._closed.is_set():
-                self._error("中文语音或音频设备不可用，已切换为文字提示。")
+        # 17.0.6Sigma：播报线程常驻。此前 _speak() 抛出任何异常都会把 self.muted 永久置为 True
+        # 并退出线程，用户只能靠重启“播报总开关”（重建 SpeechQueue）恢复。现在单次异常只记日志并继续。
+        fails = 0
+        while not self._closed.is_set():
+            try:
+                self._speak()
+                if self._closed.is_set():
+                    break
+                fails = 0
+            except Exception as exc:
+                fails += 1
+                with self._lock:
+                    if self._current_text:
+                        self._touch()
+                    self._current_priority = None
+                    self._current_text = ""
+                    self._current_component = None
+                if self._error and not self._closed.is_set() and (fails <= 2 or fails % 30 == 0):
+                    self._error(f"语音播报单条异常（已自动恢复继续运行）：{type(exc).__name__}: {exc}")
+                if self._closed.wait(0.2 if fails < 5 else 1.0):
+                    break
 
     def _speak_sapi_once(self, text: str, state: dict) -> None:
         if "voice" not in state:
@@ -2164,12 +2670,23 @@ class SpeechQueue:
             state["voice"] = _sapi_voice(self.rate, self.volume)
         voice = state["voice"]
         # Async plain text. Never interpret user/model content as SAPI XML.
+        voice.Volume = round(self.volume * 100)
+        if self._closed.is_set() or self._interrupt.is_set():
+            return
         voice.Speak(text, 1 | 16)
-        until = time.monotonic() + 30
-        while not voice.WaitUntilDone(40):
-            if self._closed.is_set() or self._interrupt.is_set() or time.monotonic() > until:
-                voice.Speak("", 3)
-                break
+        dialogue = self._dialogue()
+        try:
+            if dialogue:
+                dialogue("reply", text)
+            # 17.0.6-Alpha1261230_8 T09a：SAPI 路径播放硬上限 30s → 120s，与 MCI 路径一致。
+            until = time.monotonic() + 120
+            while not voice.WaitUntilDone(40):
+                if self._closed.is_set() or self._interrupt.is_set() or time.monotonic() > until:
+                    voice.Speak("", 3)
+                    break
+        finally:
+            if dialogue:
+                dialogue("end")
 
     def _speak(self):
         sapi_state: dict = {}
@@ -2180,29 +2697,21 @@ class SpeechQueue:
                     break
                 _prio, text, is_alert = item
                 if is_alert:
-                    # Enforce the 5 s gap at playback time too, so queued alerts can never chain back-to-back.
-                    skip = False
-                    while True:
-                        remain = self._alert_gap - (time.monotonic() - self._last_alert_play)
-                        if remain <= 0:
-                            break
-                        if self._closed.is_set() or self._interrupt.is_set():
-                            skip = True
-                            break
-                        time.sleep(min(0.1, remain))
-                    if skip:
-                        continue
+                    # 已移除播放前 5 秒等待；逐项高频警告频率由 FastAlerts.emit 控制。
                     self._last_alert_play = time.monotonic()
                 spoken = _normalize_tts_text(text)
-                self._interrupt.clear()
                 if self.engine == "custom_voice":
                     try:
-                        from .custom_voices import synthesize_custom_voice
+                        from .custom_voices import list_custom_voices, synthesize_custom_voice
+                        root = next(root for root in self._roots if any(x["id"] == self.voice_name for x in list_custom_voices(root)))
                         path = synthesize_custom_voice(
-                            self._app_root, self.voice_name, self._cache_dir, spoken, int(self.rate),
+                            root, self.voice_name, self._cache_dir, spoken, int(self.rate),
+                            closed=self._closed, interrupt=self._interrupt,
                         )
+                        if path is None and not self._interrupt.is_set() and not self._closed.is_set():
+                            raise OSError("Custom synthesis failed")
                         if path is not None and not self._interrupt.is_set() and not self._closed.is_set():
-                            _play_mp3_windows(path, self.volume, self._closed, self._interrupt)
+                            _play_mp3_windows(path, self.volume, self._closed, self._interrupt, self._dialogue(), text)
                         continue
                     except Exception:
                         if self._error:
@@ -2213,7 +2722,7 @@ class SpeechQueue:
                         path = self._beichen.synthesize(
                             self._cache_dir, spoken, self.rate, self._closed, self._interrupt)
                         if path is not None and not self._interrupt.is_set() and not self._closed.is_set():
-                            _play_mp3_windows(path, self.volume, self._closed, self._interrupt)
+                            _play_mp3_windows(path, self.volume, self._closed, self._interrupt, self._dialogue(), text)
                         continue
                     except Exception:
                         if self._error:
@@ -2223,24 +2732,54 @@ class SpeechQueue:
                         path = self._softvoice.synthesize(
                             self._cache_dir, spoken, self.rate, self._closed, self._interrupt)
                         if path is not None and not self._interrupt.is_set() and not self._closed.is_set():
-                            _play_mp3_windows(path, self.volume, self._closed, self._interrupt)
+                            _play_mp3_windows(path, self.volume, self._closed, self._interrupt, self._dialogue(), text)
                         continue
                     except Exception:
                         if self._error:
                             self._error("低电音 V2 合成失败，已切换为系统语音。")
                 if self.engine == "edge_tts":
                     try:
-                        mp3_path = _synthesize_edge_mp3(spoken, self.voice_name, self.rate, self._cache_dir)
+                        mp3_path = _synthesize_edge_mp3(spoken, self.voice_name, self.rate, self._cache_dir,
+                                                       closed=self._closed, interrupt=self._interrupt)
+                        if mp3_path is None or self._interrupt.is_set() or self._closed.is_set():
+                            continue
                         audio_path = _apply_voice_fx(mp3_path, self.voice_fx)
-                        _play_mp3_windows(audio_path, self.volume, self._closed, self._interrupt)
+                        if not self._interrupt.is_set() and not self._closed.is_set():
+                            _play_mp3_windows(audio_path, self.volume, self._closed, self._interrupt, self._dialogue(), text)
                         continue
                     except Exception:
-                        # Automatic fallback to offline SAPI5 when network is unavailable.
-                        pass
-                self._speak_sapi_once(spoken, sapi_state)
+                        if self._error:
+                            self._error("在线音色暂时不可用，正在尝试同音色重试/缓存。")
+                        # W16：在线 edge_tts 失败时绝不回退到 SAPI5（声线不同、像自合成）。
+                        # 先同音色再重试一次（命中缓存则直接播放），仍失败则本条静默跳过。
+                        try:
+                            if not self._interrupt.is_set() and not self._closed.is_set():
+                                time.sleep(0.2)
+                                mp3_path = _synthesize_edge_mp3(spoken, self.voice_name, self.rate, self._cache_dir,
+                                                               closed=self._closed, interrupt=self._interrupt)
+                                if mp3_path is not None and not self._interrupt.is_set() and not self._closed.is_set():
+                                    audio_path = _apply_voice_fx(mp3_path, self.voice_fx)
+                                    if not self._interrupt.is_set() and not self._closed.is_set():
+                                        _play_mp3_windows(audio_path, self.volume, self._closed, self._interrupt, self._dialogue(), text)
+                        except Exception:
+                            pass
+                        continue
+                # 17.0.6Sigma：系统语音（SAPI5）也必须单条容错，失败只丢弃这一条并清掉可能损坏的 COM 状态。
+                try:
+                    if not self._interrupt.is_set() and not self._closed.is_set():
+                        self._speak_sapi_once(spoken, sapi_state)
+                except Exception as exc:
+                    sapi_state.clear()
+                    if self._error and not self._closed.is_set():
+                        self._error(f"系统语音播报失败（已忽略并继续运行）：{type(exc).__name__}: {exc}")
+                    time.sleep(0.15)
         finally:
             with self._lock:
+                if self._current_text:
+                    self._touch()
                 self._current_priority = None
+                self._current_text = ""
+                self._current_component = None
             if "com" in sapi_state:
                 try:
                     ctypes.oledll.ole32.CoUninitialize()
@@ -2249,9 +2788,12 @@ class SpeechQueue:
 
     def clear_queue(self):
         with self._lock:
-            self._items.clear()
+            if self._items:
+                self._items.clear()
+                self._touch()
             self._interrupt.set()
             self._cond.notify_all()
+        self._publish()
 
     def close(self):
         with self._lock:

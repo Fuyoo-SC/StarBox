@@ -1,95 +1,123 @@
-# Builds the native StarBox Android APK (pure Java + Canvas) using only the Android SDK
-# command line tools + JDK 17.  Usage:  powershell -ExecutionPolicy Bypass -File android\build.ps1
-#
-# Toolchain discovery (first match wins):
-#   JDK  : $env:SC_JDK, $env:JAVA_HOME, D:\AndroidDev\jdk17\jdk-17.0.21.1+2
-#   SDK  : $env:ANDROID_HOME, $env:ANDROID_SDK_ROOT, D:\AndroidDev\sdk, %LOCALAPPDATA%\Android\Sdk
-#   Key  : $env:SC_KEYSTORE, D:\AndroidDev\scmfd-release.keystore, android\scmfd-release.keystore
-# A missing keystore is generated on the fly with keytool (same throwaway password, local signing only).
+# Native Canvas APK. Requires Android platform 34, build-tools 36 and JDK 17 or 21. Test identity only.
+# powershell -ExecutionPolicy Bypass -File android\build.ps1 -WorkDir C:\isolated\android
+# No signing material is ever read from the user's ordinary Android profile.
+param(
+    [string]$WorkDir,
+    [switch]$CompileOnly,
+    [switch]$UnsignedOnly,
+    [switch]$AllowMissingLocations,
+    [string]$TestPublicKey,
+    [ValidateSet('candidate','old','failure','repair','wrongSigner','wrongPackage')]
+    [string]$Fixture = 'candidate'
+)
 $ErrorActionPreference = 'Stop'
-
-$PROJ = Split-Path -Parent $MyInvocation.MyCommand.Path
-
-$candJdk = @($env:SC_JDK, $env:JAVA_HOME, 'D:\AndroidDev\jdk17\jdk-17.0.21.1+2') | Where-Object { $_ -and (Test-Path (Join-Path $_ 'bin\javac.exe')) }
-$JDK = ($candJdk | Select-Object -First 1)
-if (-not $JDK) { throw 'JDK 17 not found. Install JDK 17 and set JAVA_HOME (or SC_JDK) to its folder.' }
-
-$candSdk = @($env:SC_SDK, $env:ANDROID_HOME, $env:ANDROID_SDK_ROOT, 'D:\AndroidDev\sdk', (Join-Path $env:LOCALAPPDATA 'Android\Sdk')) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -Unique
-$SDK = $null; $ANDROID_JAR = $null; $BT = $null
-foreach ($s in $candSdk) {
-    # standard SDK layout (platforms\android-34 + build-tools\34.0.0) or a flattened portable layout
-    $jar = @((Join-Path $s 'platforms\android-34\android.jar'), (Join-Path $s 'android-34\android.jar')) | Where-Object { Test-Path $_ } | Select-Object -First 1
-    $bt = @((Join-Path $s 'build-tools\34.0.0'), (Join-Path $s 'build-tools-34')) | Where-Object { Test-Path (Join-Path $_ 'aapt2.exe') } | Select-Object -First 1
-    if ($jar -and $bt) { $SDK = $s; $ANDROID_JAR = $jar; $BT = $bt; break }
+$PROJ = $PSScriptRoot
+if (!$WorkDir) { $WorkDir = Join-Path (Split-Path -Parent (Split-Path -Parent $PROJ)) 'work\android' }
+$WorkDir = [IO.Path]::GetFullPath($WorkDir)
+$JDK = @($env:SC_JDK, $env:JAVA_HOME, (Split-Path -Parent (Split-Path -Parent (Get-Command javac.exe).Source))) |
+    Where-Object { $_ -and (Test-Path -LiteralPath (Join-Path $_ 'bin\javac.exe')) } | Select-Object -First 1
+if (!$JDK) { throw 'Set JAVA_HOME to JDK 17 or 21' }
+$SDK = $null
+foreach ($s in @((Join-Path $WorkDir 'sdk'), $env:SC_SDK, $env:ANDROID_HOME, $env:ANDROID_SDK_ROOT, "$env:LOCALAPPDATA\Android\Sdk")) {
+    if (!$s) { continue }
+    $JAR = @("$s\platforms\android-34\android.jar","$s\android-34-ext12\android.jar","$s\android-34\android.jar") |
+        Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+    $BT = @("$s\build-tools\36.0.0","$s\build-tools\android-16","$s\build-tools\34.0.0","$s\build-tools\android-14","$s\build-tools-34") |
+        Where-Object { Test-Path -LiteralPath "$_\aapt2.exe" } | Select-Object -First 1
+    if ($JAR -and $BT) { $SDK = $s; break }
 }
-if (-not $SDK) { throw 'Android SDK (platform-34 + build-tools 34) not found. Install "platforms;android-34" and "build-tools;34.0.0" via sdkmanager and set ANDROID_HOME (or ANDROID_SDK_ROOT / SC_SDK).' }
-
-$BUILD = Join-Path $PROJ 'build'
-$OUT = Join-Path $PROJ 'out'
-$localKs = Join-Path $PROJ 'starbox17-release.keystore'
-$KS = if ($env:SC_KEYSTORE) { $env:SC_KEYSTORE } else { 'D:\AndroidDev\starbox17-release.keystore' }
-
-if (Test-Path $BUILD) { Remove-Item $BUILD -Recurse -Force }
-New-Item -ItemType Directory -Force -Path $BUILD, $OUT | Out-Null
-$env:JAVA_HOME = $JDK
-$env:PATH = "$JDK\bin;$BT;$env:PATH"
-
-Write-Host '[1/7] aapt2 compile resources'
-& "$BT\aapt2.exe" compile --dir "$PROJ\res" -o "$BUILD\res.zip"
-if ($LASTEXITCODE -ne 0) { throw 'aapt2 compile failed' }
-
-Write-Host '[2/7] aapt2 link'
-& "$BT\aapt2.exe" link -o "$BUILD\base.apk" -I $ANDROID_JAR --manifest "$PROJ\AndroidManifest.xml" -R "$BUILD\res.zip" --java "$BUILD\gen" --auto-add-overlay
-if ($LASTEXITCODE -ne 0) { throw 'aapt2 link failed' }
-
-Write-Host '[3/7] javac'
-New-Item -ItemType Directory -Force -Path "$BUILD\classes" | Out-Null
-$srcs = @(Get-ChildItem "$PROJ\java" -Recurse -Filter *.java | ForEach-Object { $_.FullName })
-$srcs += @(Get-ChildItem "$BUILD\gen" -Recurse -Filter *.java | ForEach-Object { $_.FullName })
-$LAMBDA_STUBS = Join-Path $BT 'core-lambda-stubs.jar'
-# javac writes deprecation notes to stderr; with $ErrorActionPreference = 'Stop' PowerShell turns
-# them into a terminating error even though javac exits 0 — so collect the output and only fail on
-# a non-zero exit code.
-$ErrorActionPreference = 'Continue'
-$javacOut = & "$JDK\bin\javac.exe" -encoding UTF-8 -source 8 -target 8 -nowarn -Xlint:none -bootclasspath "$ANDROID_JAR;$LAMBDA_STUBS" -classpath $ANDROID_JAR -d "$BUILD\classes" @srcs 2>&1
-$ErrorActionPreference = 'Stop'
-if ($LASTEXITCODE -ne 0) { $javacOut | ForEach-Object { Write-Host $_ }; throw 'javac failed' }
-
-Write-Host '[4/7] d8 (dex)'
-New-Item -ItemType Directory -Force -Path "$BUILD\dex" | Out-Null
-$classes = @(Get-ChildItem "$BUILD\classes" -Recurse -Filter *.class | ForEach-Object { $_.FullName })
-& "$BT\d8.bat" --release --min-api 24 --lib $ANDROID_JAR --output "$BUILD\dex" @classes
-if ($LASTEXITCODE -ne 0 -or -not (Test-Path "$BUILD\dex\classes.dex")) { throw 'd8 failed' }
-
-Write-Host '[5/7] package classes.dex into APK'
-Add-Type -AssemblyName System.IO.Compression.FileSystem
-$zip = [System.IO.Compression.ZipFile]::Open("$BUILD\base.apk", 'Update')
+if (!$SDK) { throw 'Set ANDROID_HOME to a SDK with platforms;android-34 and build-tools;36.0.0' }
+if (!$TestPublicKey) { $TestPublicKey = Join-Path $PROJ 'assets\manifest-test-public.pem' }
+if (!(Test-Path -LiteralPath $TestPublicKey)) { throw 'Missing pinned manifest test public key' }
+$BUILD = Join-Path $WorkDir ("build\"+[guid]::NewGuid().ToString("N"))
+$OUT = Join-Path $WorkDir 'out'
+if ($Fixture -ne 'candidate') { $OUT = Join-Path $WorkDir ("fixtures\"+$Fixture) }
+$KEYDIR = Join-Path $WorkDir 'private-test-signing'
+New-Item -ItemType Directory -Force -Path "$BUILD\gen","$BUILD\assets","$BUILD\classes","$BUILD\dex",$OUT,$KEYDIR | Out-Null
+$utf8 = [System.Text.UTF8Encoding]::new($false)
+$manifest = [IO.File]::ReadAllText("$PROJ\AndroidManifest.xml")
+$meta = [IO.File]::ReadAllText("$PROJ\java\com\scmfd\app\BuildInfo.java")
+$baseCode = [int]([regex]::Match($manifest,'versionCode="(\d+)"').Groups[1].Value)
+$baseVersion = [regex]::Match($manifest,'versionName="([^"]+)"').Groups[1].Value
+if ($baseCode -le 0 -or !$meta.Contains($baseVersion)) { throw 'Android version mismatch' }
+$adjust = @{candidate=0;old=-1;failure=1;repair=2;wrongSigner=1;wrongPackage=1}[$Fixture]
+$code = $baseCode + $adjust
+$version = $baseVersion -replace '_\d+$', ('_'+([int]($baseVersion.Split('_')[-1])+$adjust))
+if ($Fixture -eq 'wrongPackage') { $manifest = $manifest.Replace('package="com.fuyoo.starbox"','package="com.fuyoo.starbox.invalid"').Replace('android:name=".MainActivity"','android:name="com.fuyoo.starbox.MainActivity"') }
+if ($Fixture -eq 'failure') {
+    # Isolated negative fixture. Missing launch component prevents startup without running any code.
+    $manifest = $manifest.Replace('android:name=".MainActivity"','android:name=".MissingFixtureActivity"')
+}
+$manifest = $manifest.Replace(('versionCode="'+$baseCode+'"'),('versionCode="'+$code+'"')).Replace($baseVersion,$version)
+$meta = $meta.Replace($baseVersion,$version)
+if ($baseVersion -match '(\d{4}_\d+)$') {
+    $detail = $Matches[1]
+    if (!$meta.Contains(('BUILD_DETAIL = "'+$detail+'"'))) { throw 'Android detail version mismatch' }
+    $nextDetail = [regex]::Match($version,'(\d{4}_\d+)$').Groups[1].Value
+    $meta = $meta.Replace(('BUILD_DETAIL = "'+$detail+'"'),('BUILD_DETAIL = "'+$nextDetail+'"'))
+}
+[IO.File]::WriteAllText("$BUILD\AndroidManifest.xml",$manifest,$utf8)
+[IO.File]::WriteAllText("$BUILD\gen\BuildInfo.java",$meta,$utf8)
+Copy-Item -LiteralPath $TestPublicKey -Destination "$BUILD\assets\manifest-test-public.pem"
+$locations = Join-Path (Split-Path -Parent $PROJ) 'app\public\locations.json'
+if (Test-Path -LiteralPath $locations) { Copy-Item -LiteralPath $locations -Destination "$BUILD\assets\locations.json" }
+elseif (!$CompileOnly -and !$AllowMissingLocations) { throw 'Missing shared app/public/locations.json' }
+function Invoke-AndroidBuildTool {
+    param([string]$Tool, [string[]]$Arguments)
+    $ErrorActionPreference = 'Continue'
+    & $Tool @Arguments
+    if ($LASTEXITCODE -ne 0) { throw "Failed native build tool $Tool ($LASTEXITCODE)" }
+}
+# Windows aapt2 / zipalign do not accept some non-ASCII absolute paths.
+Copy-Item -LiteralPath "$PROJ\res" -Destination "$BUILD\res" -Recurse
+Copy-Item -LiteralPath $JAR -Destination "$BUILD\android.jar"
+Push-Location -LiteralPath $BUILD
 try {
-    $entry = $zip.GetEntry('classes.dex')
-    if ($entry) { $entry.Delete() }
-    [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, "$BUILD\dex\classes.dex", 'classes.dex', 'Optimal') | Out-Null
+    Invoke-AndroidBuildTool "$BT\aapt2.exe" @('compile','--dir','res','-o','res.zip')
+    Invoke-AndroidBuildTool "$BT\aapt2.exe" @('link','-o','base.apk','-I','android.jar','--manifest','AndroidManifest.xml','-R','res.zip','-A','assets','--java','gen','--auto-add-overlay')
+} finally { Pop-Location }
+$srcs = @(Get-ChildItem -LiteralPath "$PROJ\java" -Recurse -Filter *.java | Where-Object { $_.Name -ne 'BuildInfo.java' } | Select-Object -ExpandProperty FullName)
+$srcs += @(Get-ChildItem -LiteralPath "$BUILD\gen" -Recurse -Filter *.java | Select-Object -ExpandProperty FullName)
+# 17.0.6 #17b：扫码连接所需的 zxing core（预编译 jar，随 classes.jar 一起 dex 进 APK）
+$ZXING = Join-Path $PROJ 'libs\core-3.5.3.jar'
+if (!(Test-Path -LiteralPath $ZXING)) { throw 'Missing android/libs/core-3.5.3.jar' }
+Invoke-AndroidBuildTool "$JDK\bin\javac.exe" (@('-J-Duser.language=en','-encoding','UTF-8','-source','8','-target','8','-nowarn','-Xlint:none','-bootclasspath',"$JAR;$BT\core-lambda-stubs.jar",'-classpath',"$JAR;$ZXING",'-d',"$BUILD\classes")+$srcs)
+if ($CompileOnly) { Write-Output "Javac OK $BUILD"; return }
+Invoke-AndroidBuildTool "$JDK\bin\jar.exe" @('cf',"$BUILD\classes.jar",'-C',"$BUILD\classes",'.')
+Invoke-AndroidBuildTool "$JDK\bin\java.exe" @('-Xmx256m','-cp',"$BT\lib\d8.jar",'com.android.tools.r8.D8','--release','--min-api','24','--lib',$JAR,'--output',"$BUILD\dex","$BUILD\classes.jar",$ZXING)
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$zip = [IO.Compression.ZipFile]::Open("$BUILD\base.apk", 'Update')
+try {
+    foreach ($file in Get-ChildItem -LiteralPath "$BUILD\dex" -Filter 'classes*.dex') {
+        [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,$file.FullName,$file.Name,'Optimal') | Out-Null
+    }
 } finally { $zip.Dispose() }
-
-Write-Host '[6/7] zipalign'
-& "$BT\zipalign.exe" -f -p 4 "$BUILD\base.apk" "$BUILD\aligned.apk"
-if ($LASTEXITCODE -ne 0) { throw 'zipalign failed' }
-
-Write-Host '[7/7] sign'
-# Release key: the original scmfd-release.keystore certificate — keeping the same signer is what
-# lets in-app / browser updates install over the existing app and keep all saved data. Explicit
-# v1 + v2 + v3 signatures keep older and newer Android installers happy.
-$KS_PASS = 'android'
-if (-not (Test-Path $KS)) {
-    & "$JDK\bin\keytool.exe" -genkeypair -v -keystore $KS -alias starbox -keyalg RSA -keysize 2048 -validity 10000 -storepass android -keypass android -dname 'CN=FUYOO StarBox,O=StarBox,C=CN'
-    if ($LASTEXITCODE -ne 0) { throw 'keytool failed' }
+Push-Location -LiteralPath $BUILD
+try { Invoke-AndroidBuildTool "$BT\zipalign.exe" @('-f','-p','4',"base.apk","aligned.apk") } finally { Pop-Location }
+# Release signing is owned by the signing pipeline. -UnsignedOnly stops after alignment and
+# never reads or generates a signing identity; the returned APK is for that pipeline to sign.
+if ($UnsignedOnly) {
+    Push-Location -LiteralPath $BUILD
+    try { Invoke-AndroidBuildTool "$BT\zipalign.exe" @('-c','-p','4',"aligned.apk") } finally { Pop-Location }
+    $unsigned = "$OUT\StarBox-unsigned.apk"
+    Copy-Item -LiteralPath "$BUILD\aligned.apk" -Destination $unsigned -Force
+    Write-Output "unsigned $version ($code) $unsigned"
+    Get-FileHash -LiteralPath $unsigned -Algorithm SHA256
+    return
 }
-& "$BT\apksigner.bat" sign --ks $KS --ks-key-alias starbox --ks-pass "pass:$KS_PASS" --key-pass "pass:$KS_PASS" --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true --min-sdk-version 24 --out "$OUT\StarBox.apk" "$BUILD\aligned.apk"
-if ($LASTEXITCODE -ne 0) { throw 'apksigner sign failed' }
-& "$BT\apksigner.bat" verify --verbose --print-certs "$OUT\StarBox.apk" | Select-Object -First 8
-
-# The installable APK lives in the project root (StarBox\StarBox.apk) so it is one click away;
-# the bridge serves that same file, so no restart is needed after a rebuild.
-$ROOT_APK = Join-Path (Split-Path -Parent $PROJ) 'StarBox.apk'
-Copy-Item "$OUT\StarBox.apk" $ROOT_APK -Force
-
-Get-Item $ROOT_APK | Select-Object FullName, @{n = 'KB'; e = { [math]::Round($_.Length / 1KB, 1) } }, LastWriteTime
+$aliasName = if ($Fixture -eq 'wrongSigner') { 'starbox-negative' } else { 'starbox-test' }
+$KS = "$KEYDIR\$aliasName.p12"
+$passwordFile = "$KEYDIR\$aliasName.local"
+if (!(Test-Path -LiteralPath $KS)) {
+    $rnd = [byte[]]::new(32)
+    [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($rnd)
+    [IO.File]::WriteAllText($passwordFile,[Convert]::ToBase64String($rnd),$utf8)
+    Invoke-AndroidBuildTool "$JDK\bin\keytool.exe" @('-genkeypair','-keystore',$KS,'-storetype','PKCS12','-alias',$aliasName,'-keyalg','RSA','-keysize','3072','-validity','3650','-storepass:file',$passwordFile,'-dname',"CN=$aliasName,O=Local test only")
+}
+Invoke-AndroidBuildTool "$JDK\bin\java.exe" @('-jar',"$BT\lib\apksigner.jar",'sign','--ks',$KS,'--ks-key-alias',$aliasName,'--ks-pass',"file:$passwordFile",'--v1-signing-enabled','true','--v2-signing-enabled','true','--v3-signing-enabled','true','--v4-signing-enabled','false','--min-sdk-version','24','--out',"$BUILD\StarBox.apk","$BUILD\aligned.apk")
+Invoke-AndroidBuildTool "$JDK\bin\java.exe" @('-jar',"$BT\lib\apksigner.jar",'verify','--verbose','--print-certs',"$BUILD\StarBox.apk")
+Push-Location -LiteralPath $BUILD
+try { Invoke-AndroidBuildTool "$BT\zipalign.exe" @('-c','-p','4',"StarBox.apk") } finally { Pop-Location }
+Copy-Item -LiteralPath "$BUILD\StarBox.apk" -Destination "$OUT\StarBox.apk" -Force
+Write-Output "$Fixture $version ($code) $OUT\StarBox.apk"
+Get-FileHash -LiteralPath "$OUT\StarBox.apk" -Algorithm SHA256

@@ -182,19 +182,37 @@ def cache_file(folder, text, rate):
     return folder / f"soft_v2_{key}.wav"
 
 
-def find_exe(root: Path) -> Path | None:
-    for cand in (root / "SoftVoice" / "SoftVoice.exe", root / "personal" / "SoftVoice" / "SoftVoice.exe"):
-        if cand.is_file():
-            return cand
+def find_voice_runtime(root: Path, name: str, profile: str) -> Path | None:
+    """Both Full engines need their model, dictionary and embedded runtime next to the launcher."""
+    required = (
+        name + ".exe", "data/" + profile, "data/decoder.int8.onnx", "data/encoder.int8.onnx",
+        "data/vocos.onnx", "data/lexicon.txt", "data/tokens.txt",
+        "_internal/base_library.zip", "_internal/onnxruntime.dll",
+    )
+    for folder in (root / name, root / "personal" / name):
+        try:
+            if not folder.is_dir():
+                continue
+            if not all((folder / item).is_file() and (folder / item).stat().st_size > 0 for item in required):
+                continue
+            if any(dll.is_file() and dll.stat().st_size > 0 for dll in (folder / "_internal").glob("python3??.dll")):
+                return folder / (name + ".exe")
+        except OSError:
+            continue
     return None
+
+
+def find_exe(root: Path) -> Path | None:
+    return find_voice_runtime(root, "SoftVoice", "reference.npy")
 
 
 class SoftVoiceWorker:
     """One serialized stream per speech queue. EOF also shuts down an idle worker."""
 
-    def __init__(self):
+    def __init__(self, roots=()):
         self._lock = threading.Lock()
         self._child = None
+        self._roots = tuple(roots)
 
     def _start(self, exe):
         exe = exe.resolve()
@@ -279,7 +297,7 @@ class SoftVoiceWorker:
             target = cache_file(folder, text, rate)
             if target.exists() and target.stat().st_size > 44:
                 return target
-            exe = find_exe(folder.parent)
+            exe = next((p for root in (self._roots or (folder.parent,)) if (p := find_exe(root))), None)
             if exe is None:
                 raise FileNotFoundError("SoftVoice.exe not found")
             with tempfile.NamedTemporaryFile(dir=folder, suffix=".wav", delete=False) as file:

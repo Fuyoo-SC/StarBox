@@ -1,0 +1,197 @@
+{
+  "game": "5.0.0-LIVE.13486822",
+  "version": "2026.12.27-1",
+  "sha256": "c67e148f54de9775f729a2de342d4344d72cc570b7e766bfda2538e4673c7682",
+  "acceptance": "AC12-01 与 AC12-06 待补独立同构建游戏清单及实机核实，不计算全量覆盖率",
+  "reference": "UEX 5.0.0 的 is_available_live=1。单表编号独立，没有对应的游戏 UUID 或可复核坐标。含跨表重叠，不合并计为游戏总数。",
+  "matching": "同星系内精确名称或已登记别名，核对类型和 UEX 所列父级。仅忽略大小写、空白和标点，不因近似名称合并。分类和层级差异需另查。",
+  "coordinate": "位置和相对父级偏移使用 Wiki 静态资料单位。另批 Wiki 请求验证同源投影，未证实游戏内位置。",
+  "sources": {
+    "star_systems": {
+      "url": "https://api.uexcorp.uk/2.0/star_systems",
+      "sha256": "bc242e589539c929b94e98a34912d236cc6b476ee0058c4a19bd30d72e48663a",
+      "selected": 3,
+      "total": 96
+    },
+    "planets": {
+      "url": "https://api.uexcorp.uk/2.0/planets",
+      "sha256": "8d7e84d94adf6d1555062295101680ece12381e08e199785b21a22eee207057a",
+      "selected": 12,
+      "total": 324
+    },
+    "moons": {
+      "url": "https://api.uexcorp.uk/2.0/moons",
+      "sha256": "1c877b60d18371fb4e64eccbb0861241a09d89520ebc48d9a9915874eb5eb692",
+      "selected": 18,
+      "total": 73
+    },
+    "cities": {
+      "url": "https://api.uexcorp.uk/2.0/cities",
+      "sha256": "c2a1c7e749564a0e1a254b7af0833efb9fd1e5c7dc5b8e94ae41fddebd34b8b7",
+      "selected": 5,
+      "total": 5
+    },
+    "space_stations": {
+      "url": "https://api.uexcorp.uk/2.0/space_stations",
+      "sha256": "34fb924a94f6ed3a3a36bf705dfe1dc6487b43ee1b8c5035d0188022d2948186",
+      "selected": 59,
+      "total": 60
+    },
+    "outposts": {
+      "url": "https://api.uexcorp.uk/2.0/outposts",
+      "sha256": "0b1fa05f8355a2d04875f63d5c506e1ccce4269ff8a5ad8e9032338e429e3503",
+      "selected": 121,
+      "total": 124
+    },
+    "poi": {
+      "url": "https://api.uexcorp.uk/2.0/poi",
+      "sha256": "764b4f4c7e5aa50f4185f4a053f0c866848dc0ad63a2510017ae192b32324b0c",
+      "selected": 232,
+      "total": 232
+    }
+  },
+  "sourceCounts": {
+    "星系": {
+      "total": 3,
+      "outcomes": {
+        "名称与所列层级相符": 3
+      }
+    },
+    "行星": {
+      "total": 12,
+      "outcomes": {
+        "名称与所列层级相符": 10,
+        "上级差异": 1,
+        "类型差异": 1
+      }
+    },
+    "卫星": {
+      "total": 18,
+      "outcomes": {
+        "名称与所列层级相符": 18
+      }
+    },
+    "城市": {
+      "total": 5,
+      "outcomes": {
+        "名称与所列层级相符": 5
+      }
+    },
+    "空间站": {
+      "total": 59,
+      "outcomes": {
+        "上级差异": 40,
+        "名称与所列层级相符": 17,
+        "类型差异": 2
+      }
+    },
+    "前哨": {
+      "total": 121,
+      "outcomes": {
+        "名称与所列层级相符": 97,
+        "多个 UEX 记录指向同一 UUID": 12,
+        "未找到同名或登记别名": 11,
+        "同名歧义": 1
+      }
+    },
+    "具体地点": {
+      "total": 232,
+      "outcomes": {
+        "名称与所列层级相符": 187,
+        "多个 UEX 记录指向同一 UUID": 12,
+        "同名歧义": 5,
+        "未找到同名或登记别名": 27,
+        "类型差异": 1
+      }
+    }
+  },
+  "localCounts": {
+    "人工设施": {
+      "total": 93,
+      "sameName": 0,
+      "positioned": 75,
+      "external": {
+        "名称与所列层级相符": 34,
+        "无唯一外表记录": 19,
+        "上级差异": 40
+      }
+    },
+    "其他地点": {
+      "total": 322,
+      "sameName": 79,
+      "positioned": 219,
+      "external": {
+        "无唯一外表记录": 234,
+        "名称与所列层级相符": 85,
+        "类型差异": 3
+      }
+    },
+    "前哨": {
+      "total": 420,
+      "sameName": 22,
+      "positioned": 377,
+      "external": {
+        "名称与所列层级相符": 183,
+        "无唯一外表记录": 225,
+        "多个 UEX 记录指向同一 UUID": 12
+      }
+    },
+    "卫星": {
+      "total": 19,
+      "sameName": 0,
+      "positioned": 18,
+      "external": {
+        "类型差异": 1,
+        "名称与所列层级相符": 18
+      }
+    },
+    "城市": {
+      "total": 4,
+      "sameName": 0,
+      "positioned": 4,
+      "external": {
+        "名称与所列层级相符": 4
+      }
+    },
+    "星系": {
+      "total": 3,
+      "sameName": 0,
+      "positioned": 3,
+      "external": {
+        "名称与所列层级相符": 3
+      }
+    },
+    "行星": {
+      "total": 14,
+      "sameName": 0,
+      "positioned": 11,
+      "external": {
+        "名称与所列层级相符": 10,
+        "无唯一外表记录": 3,
+        "上级差异": 1
+      }
+    }
+  },
+  "cross": {
+    "名称与所列层级相符": 337,
+    "上级差异": 41,
+    "类型差异": 4,
+    "多个 UEX 记录指向同一 UUID": 24,
+    "未找到同名或登记别名": 38,
+    "同名歧义": 6
+  },
+  "positions": {
+    "同源复核一致": 708,
+    "位置表无对应 ID": 168
+  },
+  "externalRows": 450,
+  "selectable": 875,
+  "structural": 1,
+  "withoutExternalMatch": 481,
+  "files": {
+    "location-hierarchy.csv": "e36db133dc89ea48feba485eee399d07e9246dc81a79b50460926e41f7f2ce91",
+    "location-uex.csv": "670bbce3361f3636d390af01670adc04e13a41e5eeb13c71f3edd69cbc726868",
+    "location-edges.csv": "37c0e3e92086c2444a6c8e3f414a5af3b09bcc64d2cfb2ea860c6098968d74ca",
+    "location-coverage.csv": "2c28cd46419e32f9a308522e6a41066cf74a210e745fe468a69afa161b781544"
+  }
+}

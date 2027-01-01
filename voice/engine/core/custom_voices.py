@@ -14,6 +14,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import time
 import zipfile
 from typing import Any
 
@@ -51,7 +52,7 @@ def _load_voice_dir(folder: Path) -> dict[str, Any] | None:
     if exe_path is None or not exe_path.is_file():
         exes = sorted(folder.rglob("*.exe"))
         exe_path = exes[0].resolve() if exes else None
-    if exe_path is None or not exe_path.is_file():
+    if exe_path is None or not exe_path.is_file() or exe_path.stat().st_size == 0:
         return None
     # Ensure resolved exe stays inside folder
     try:
@@ -142,6 +143,9 @@ def synthesize_custom_voice(
     cache_dir: Path,
     text: str,
     rate: int = 190,
+    *,
+    closed=None,
+    interrupt=None,
 ) -> Path | None:
     voices = {v["id"]: v for v in list_custom_voices(app_root)}
     info = voices.get(voice_id)
@@ -156,7 +160,7 @@ def synthesize_custom_voice(
     if out_wav.is_file() and out_wav.stat().st_size > 256:
         return out_wav
 
-    tmp_wav = cache_dir / f"custom_{voice_id}_{key}.tmp.wav"
+    tmp_wav = cache_dir / f"custom_{voice_id}_{key}.{time.monotonic_ns()}.tmp.wav"
     cmd = [info["exe_path"]]
     for arg in info["args"]:
         cmd.append(
@@ -166,15 +170,22 @@ def synthesize_custom_voice(
         )
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
     try:
-        res = subprocess.run(
+        with subprocess.Popen(
             cmd,
             cwd=str(Path(info["exe_path"]).parent),
-            capture_output=True,
-            timeout=25,
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             creationflags=creationflags,
-            check=False,
-        )
-        if res.returncode == 0 and tmp_wav.is_file() and tmp_wav.stat().st_size > 256:
+        ) as process:
+            deadline = time.monotonic()+25
+            while process.poll() is None:
+                if (closed and closed.is_set()) or (interrupt and interrupt.is_set()) or time.monotonic() >= deadline:
+                    process.kill()
+                    return None
+                try:
+                    process.wait(timeout=.04)
+                except subprocess.TimeoutExpired:
+                    pass
+        if process.returncode == 0 and tmp_wav.is_file() and tmp_wav.stat().st_size > 256:
             os.replace(tmp_wav, out_wav)
             return out_wav
     except Exception:

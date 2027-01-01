@@ -70,15 +70,15 @@ public final class Notif {
         return null;
     }
 
+    /** 17.0.6Sigma-r13：核验全部通知项后，所有通知项默认开启（此前 9 项默认关闭）。 */
     public static boolean defaultOn(String id) {
-        Type t = type(id);
-        return t != null && t.defOn;
+        return type(id) != null;
     }
 
     /** Enabled ids as stored in preferences; null / empty means "use the defaults". */
     public static Set<String> defaults() {
         Set<String> s = new java.util.HashSet<>();
-        for (Type t : TYPES) if (t.defOn) s.add(t.id);
+        for (Type t : TYPES) s.add(t.id);   // r13：全部通知项默认开启
         return s;
     }
 

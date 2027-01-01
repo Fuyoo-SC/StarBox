@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>星桥 · 设备授权</title>
+<style nonce="ADMIN_NONCE">
+*{box-sizing:border-box}
+body{margin:0;color:#e4faf8;font:15px/1.65 "Microsoft YaHei UI",system-ui,sans-serif;background:radial-gradient(80vw 70vw at 82% -30%,#12363f,transparent),#06121a;min-height:100vh}
+main{max-width:980px;margin:auto;padding:36px clamp(16px,4vw,40px) 48px}
+header{display:flex;align-items:center;gap:16px;border-bottom:1px solid #2b6976;padding-bottom:18px}
+h1{font-size:26px;line-height:1.25;margin:2px 0}
+.brand{color:#8bdfd4;letter-spacing:3px;font:600 11px Consolas,sans-serif}
+.logo{width:50px;height:50px;color:#8fe9e0;flex-shrink:0}
+.stamp{margin-left:auto;font-size:13px;color:#a7c3cd;white-space:nowrap}
+.dot{display:inline-block;width:8px;height:8px;background:#80e3c9;border-radius:100%;margin-right:6px}
+h2{margin:26px 0 8px;display:flex;gap:10px;align-items:center;font-size:16px;letter-spacing:1px;font-weight:600}
+.count{padding:0 8px;color:#91e7de;background:#163139;font:14px/1.65 Consolas,monospace;border-radius:5px}
+.hint{margin:8px 0 0;color:#9cb7c1;font-size:13px}
+.error{color:#ffb69e;margin-top:10px;min-height:20px;font-size:14px}
+.line{display:flex;flex-wrap:wrap;gap:12px;align-items:center;padding:14px 16px;border:1px solid #2a5662;background:linear-gradient(180deg,#10313c,#0c242e);border-radius:10px;margin-top:8px}
+.identity{flex:1;min-width:190px;overflow-wrap:anywhere}
+.identity b{font-size:16px;display:block}
+small{color:#8fb3bf;display:block;font-size:12.5px}
+button{padding:8px 15px;border-radius:7px;background:#123743;color:#d6f5ff;border:1px solid #3f6e79;cursor:pointer;font:inherit;font-size:13.5px}
+button:hover,button:focus-visible{outline:2px solid #68bfc4;outline-offset:2px}
+button:disabled{opacity:.55;cursor:auto}
+button.primary{background:#92e8d8;color:#092529;border-color:#92e8d8;font-weight:700}
+button.warn{color:#ffb3a7;border-color:#7a4a46;background:#2a1d21}
+button.danger{background:#a63c42;color:#fff3f1;border-color:#d76a6d;font-weight:700}
+label{font-size:13.5px;display:flex;gap:6px;align-items:center;color:#cfe9ee}
+input{accent-color:#71d4c4;width:17px;height:17px}
+.empty{border:1px dashed #2b4854;border-radius:10px;padding:18px 16px;color:#87a5b4;margin-top:8px;font-size:13.5px}
+.actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+/* 17.0.7 #28/#17a：标题旁「始终允许」开关与「手机扫码连接」二维码卡片 */
+.auto{display:flex;flex-wrap:wrap;gap:4px 14px;align-items:center;margin-top:6px}
+.qrTag{color:#8fb3bf;font:12px Consolas,monospace}
+.qrList{display:flex;flex-wrap:wrap;gap:14px;margin-top:8px}
+.qrCard{display:flex;flex-direction:column;align-items:center;gap:8px;padding:12px 14px;border:1px solid #2a5662;background:linear-gradient(180deg,#10313c,#0c242e);border-radius:10px}
+.qrCard canvas{background:#fff;border-radius:4px;display:block}
+.qrText{font:12px/1.5 Consolas,monospace;color:#a7c3cd;overflow-wrap:anywhere;text-align:center;max-width:220px}
+@media(max-width:620px){main{padding-top:22px}header{gap:10px}h1{font-size:22px}.line .identity{flex-basis:100%}}
+</style></head>
+<body><main><header>
+<svg class="logo" viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M32 3 58 18v28L32 61 6 46V18zM6 18l26 15 26-15M32 33v28"/><path d="m15 23 17-10 17 10M15 40l10 6m24-6-10 6"/><circle cx="32" cy="33" r="5" fill="#0a2128"/></svg>
+<div><div class="brand">STARBRIDGE · LOCAL DEVICE ACCESS</div><h1>设备授权</h1>
+<div class="auto"><label><input type="checkbox" id="autoApprove" checked>始终允许（新设备自动通过）</label><small>关闭后每个新设备都需要在电脑上点同意</small></div></div><div class="stamp" id="connection"><span class="dot"></span>本机</div></header>
+<div class="error" role="status" id="notice"></div>
+<h2>手机扫码连接 <span class="qrTag">星盒 App（安卓 / 鸿蒙）</span></h2>
+<div class="qrList" id="qrList"></div>
+<p class="hint">用星盒 App 扫对应网络的二维码即可发起配对；「始终允许」开启时无需在电脑上点同意即可直接连上。</p>
+<p class="hint">Windows 防火墙需允许星盒（StarBox）访问网络；网络位置为「公用」时 Windows 也会弹窗询问，请勾选允许。</p>
+<p class="hint">无 Wi-Fi 台式机可先开启手机 USB 网络共享，再扫 USB 地址的二维码。</p>
+<h2>等待同意 <span id="nReq" class="count">0</span></h2><div id="requests"></div>
+<p class="hint">仅同意你刚刚发起的请求。同意后，这台设备即可查看遥测并操控游戏；勾选「记住此设备」后重启星桥仍保留授权。</p>
+<h2>已授权设备 <span id="nDev" class="count">0</span></h2><div id="devices"></div>
+<p class="hint">撤销会立即断开该设备。未记住的设备在结束会话或重启星桥后需重新申请。</p>
+</main><script nonce="ADMIN_NONCE">/*SB_QR_GEN*/</script>
+<script nonce="ADMIN_NONCE">
+'use strict';
+const $=id=>document.getElementById(id),last={},keep=new Map();
+let confirming='',confirmTimer=0,loading=false;
+function el(tag,text,cls){const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n}
+async function api(op,body){
+ const r=await fetch('/manage/'+op,{method:body?'POST':'GET',headers:{'X-StarBox-Admin':'ADMIN_KEY','Content-Type':'application/json'},body:body?JSON.stringify(body):undefined,cache:'no-store'});
+ const j=await r.json();if(!r.ok||!j.ok)throw Error(j.error||'请重新打开设备授权');return j;
+}
+function button(title,style,fn){
+ const b=el('button',title,style);b.type='button';b.onclick=async()=>{
+  b.disabled=true;try{await fn();$('notice').textContent='';await refresh()}catch(e){$('notice').textContent=e.message}finally{b.disabled=false}
+ };return b;
+}
+function clearConfirm(){confirming='';clearTimeout(confirmTimer);confirmTimer=0}
+function askRevoke(device){
+ clearConfirm();confirming=device.id;
+ confirmTimer=setTimeout(()=>{if(confirming===device.id){clearConfirm();last.devices='';refresh()}},5000);
+ last.devices='';refresh();
+}
+function show(place,items,isNew){
+ const k=JSON.stringify(items.map(r=>[r.id||r.requestId,r.name,r.platform,r.remember]));
+ if(last[place]===k)return;last[place]=k;
+ const box=$(place);box.replaceChildren();
+ if(!items.length){box.append(el('div',isNew?'暂无申请。在手机或网页中打开「游戏连接」，选择这台电脑后申请配对。':'尚无已授权设备。','empty'));return}
+ for(const obj of items){
+  const row=el('div',null,'line'),who=el('div',null,'identity');
+  who.append(el('b',obj.name),el('small',obj.platform+' · '+(isNew?obj.address:(obj.remember?'已记住':'仅本次'))+' · '+new Date(isNew?obj.time:obj.issued).toLocaleTimeString()));
+  row.append(who);
+  const actions=el('div',null,'actions');
+  if(isNew){
+   const chk=el('input');chk.type='checkbox';chk.value=obj.requestId;chk.checked=keep.get(obj.requestId)===true;
+   chk.onchange=()=>keep.set(chk.value,chk.checked);
+   const label=el('label');label.append(chk,'记住此设备');
+   const decide=allow=>api('decide',{requestId:obj.requestId,allow,remember:keep.get(obj.requestId)===true});
+   actions.append(label,button('拒绝','',()=>decide(false)),button('同意','primary',()=>decide(true)));
+  }else if(confirming===obj.id){
+   actions.append(el('small','确认后立即断开此设备'),button('取消','',()=>{clearConfirm();last.devices='';return refresh()}),button('确认撤销','danger',()=>{clearConfirm();return api('revoke',{deviceId:obj.id})}));
+  }else actions.append(button('撤销','warn',()=>askRevoke(obj)));
+  row.append(actions);box.append(row);
+ }
+}
+async function refresh(){
+ if(loading)return;loading=true;
+ try{
+  const d=await api('devices');
+  $('connection').lastChild.textContent='本机 · v'+(d.version||'');
+  $('nReq').textContent=d.requests.length;$('nDev').textContent=d.devices.length;
+  show('requests',d.requests,true);show('devices',d.devices,false);
+  if(d.blocked)$('notice').textContent='设备授权记录异常，请检查数据目录权限后重新启动星桥';
+ }catch(e){$('connection').lastChild.textContent='请检查星桥';$('notice').textContent=e.message}
+ finally{loading=false}
+}
+// 17.0.7 #17a：手机扫码连接——把每个本机地址编成带 #sb 标记的二维码（星盒 App 扫码端按此识别），
+// 内容与卡片下方文字完全一致；地址没变不重画，避免轮询闪屏。
+let qrSig='',autoBusy=false;
+function qrEncode(u){const s=String(u&&u.url||'');return s.endsWith('/')?s+'#sb':s+'/#sb'}
+function qrCard(text,label){
+ const m=SBqr.qrMatrix(text),quiet=4,unit=6,px=(m.length+quiet*2)*unit;
+ const cv=el('canvas');cv.width=px;cv.height=px;cv.setAttribute('aria-label',label);
+ const ctx=cv.getContext('2d');
+ ctx.fillStyle='#fff';ctx.fillRect(0,0,px,px);ctx.fillStyle='#000';
+ for(let y=0;y<m.length;y++)for(let x=0;x<m.length;x++)if(m[y][x])ctx.fillRect((x+quiet)*unit,(y+quiet)*unit,unit,unit);
+ const card=el('div',null,'qrCard'),name=el('div',label,'qrText');
+ card.append(cv,name);return card;
+}
+function renderQr(urls){
+ const box=$('qrList');box.replaceChildren();
+ if(typeof SBqr==='undefined'){box.append(el('div','二维码组件缺失，请修复星盒后刷新重试。','empty'));return}
+ if(!urls.length){box.append(el('div','未发现可用的本机网络地址，请检查网卡与网络连接。','empty'));return}
+ for(const u of urls){
+  const text=qrEncode(u),label=(u.note||u.name||'本机网卡')+' · '+text;
+  box.append(qrCard(text,label));
+ }
+}
+async function loadConnect(){
+ try{
+  const r=await fetch('/api/status',{cache:'no-store'});
+  const j=await r.json();
+  if(!r.ok||!j||j.mfd!=='starbox')return;
+  if(!autoBusy&&typeof j.autoApprove==='boolean')$('autoApprove').checked=j.autoApprove;
+  const sig=JSON.stringify((j.urls||[]).map(u=>[u.name,u.note,u.url]));
+  if(sig!==qrSig){qrSig=sig;renderQr(j.urls||[])}
+ }catch{}
+}
+// 17.0.7 #28：「始终允许」开关——调用本机接口改写并即时刷新；失败时弹回原状态并提示。
+$('autoApprove').onchange=async()=>{
+ const chk=$('autoApprove');
+ if(autoBusy)return;
+ autoBusy=true;
+ const want=chk.checked;
+ try{
+  const r=await fetch('/api/local/devices/auto-approve',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({on:want}),cache:'no-store'});
+  const j=await r.json();
+  if(!r.ok||!j.ok)throw Error(j.error||'未能保存设置');
+  $('notice').textContent='';
+  await loadConnect();
+ }catch(e){chk.checked=!want;$('notice').textContent=e.message}
+ finally{autoBusy=false}
+};
+refresh();loadConnect();
+setInterval(refresh,1200);setInterval(loadConnect,5000);
+</script></body></html>

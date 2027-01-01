@@ -28,6 +28,10 @@ Notes on third-party material (not covered by the licence above):
   Cloud Imperium Games. This project is an unofficial fan tool and is not
   affiliated with, endorsed by, or supported by Roberts Space Industries or
   Cloud Imperium Games.
-- Ship silhouette images are downloaded at runtime from the FleetYards ship
-  gallery (https://fleetyards.net) and cached locally; they are not part of
-  this repository and remain the property of their respective authors.
+- The associated SDK terms and notice are in voice/engine/proto/LICENSE
+  and voice/engine/proto/NOTICE. StarBox uses the telemetry definitions
+  with its own bridge, panel, event and manual-control adapters.
+- See reports/data-sources.md for the location and vehicle data sources.
+  For the authors, source files, licence terms and attribution of the
+  bundled ship silhouettes, see app/ship-images/NOTICE.md in the source
+  and bridge runtime. Each asset retains its own terms.

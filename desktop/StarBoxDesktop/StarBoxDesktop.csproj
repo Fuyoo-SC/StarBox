@@ -8,10 +8,12 @@
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <AssemblyName>StarBox</AssemblyName>
     <RootNamespace>StarBoxDesktop</RootNamespace>
-    <Version>17.0.5</Version>
+    <Version>17.0.6</Version>
+    <InformationalVersion>17.0.6-Alpha1260101_1</InformationalVersion>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <ApplicationIcon>Resources\StarBox.ico</ApplicationIcon>
-    <AssemblyVersion>17.0.5.0</AssemblyVersion>
-    <FileVersion>17.0.5.0</FileVersion>
+    <AssemblyVersion>17.0.6.0</AssemblyVersion>
+    <FileVersion>17.0.6.90</FileVersion>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
     <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
     <PublishSingleFile>true</PublishSingleFile>
@@ -32,9 +34,18 @@
     <ProduceReferenceAssembly>false</ProduceReferenceAssembly>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="..\Shared\RuntimeFiles.cs" Link="RuntimeFiles.cs" />
+    <Compile Include="..\Shared\SecureUpdate.cs" Link="SecureUpdate.cs" />
+    <Compile Include="..\Shared\UpdateInstall.cs" Link="UpdateInstall.cs" />
+    <Compile Include="..\Shared\UpdatePreferences.cs" Link="UpdatePreferences.cs" />
+    <EmbeddedResource Include="..\..\app\release-public.pem" LogicalName="release-public.pem" />
     <Compile Include="..\Shared\UiKit.cs" Link="UiKit.cs" />
-    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2903.40" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.3351.48" />
     <EmbeddedResource Include="Resources\web.zip" LogicalName="StarBoxDesktop.web.zip" />
   </ItemGroup>
+  <Target Name="ExcludeWpfOnlyWebView" BeforeTargets="ResolveAssemblyReferences">
+    <ItemGroup>
+      <Reference Remove="@(Reference)" Condition="'%(Filename)' == 'Microsoft.Web.WebView2.Wpf'" />
+    </ItemGroup>
+  </Target>
 </Project>
-

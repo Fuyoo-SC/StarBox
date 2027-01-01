@@ -1,61 +1,22 @@
-"""Thread-safe PyWebView contract. Configuration is read-only in this package."""
+"""星声服务。独立的只读遥测、告警、试听和偏好设置。"""
 from __future__ import annotations
 
 from collections import deque
 from copy import deepcopy
-import ctypes
-import json
 import os
 from pathlib import Path
 import re
 import threading
 import time
 
-from . import ai_brain
-from .fast_alerts import FastAlerts, SpeechQueue
+from . import ai_brain, voice_config
+from .fast_alerts import FastAlerts, SpeechQueue, HF_ALERT_FREQ_CHOICES, HF_ALERT_DEFAULT_FREQ, hf_freq_value, hf_default_for
 from .sfx import CockpitSfx
 from .telemetry import STALE_SECONDS, TelemetryClient, empty_state
 
-_EXTRA_PTT_VK = {
-    "capslock": 0x14, "caps": 0x14, "tab": 0x09, "space": 0x20,
-    "tilde": 0xC0, "`": 0xC0, "~": 0xC0, "insert": 0x2D, "home": 0x24,
-    "mouse4": 0x05, "xbutton1": 0x05, "mouse5": 0x06, "xbutton2": 0x06,
-    "middle": 0x04, "mbutton": 0x04,
-}
-
-
-def _parse_ptt_keys(value: str) -> tuple[int, ...]:
-    """Parse an optional push-to-talk listening shortcut. Never injects input."""
-    if not isinstance(value, str) or not value.strip():
-        return ()
-    parts = [p.strip().lower() for p in value.split("+") if p.strip()]
-    if not parts:
-        return ()
-    *mod_names, key = parts
-    mods = {"ctrl": 0x11, "shift": 0x10, "alt": 0x12}
-    if len(set(mod_names)) != len(mod_names) or any(m not in mods for m in mod_names):
-        return ()
-    if re.fullmatch(r"f(?:[1-9]|1[0-9]|2[0-4])", key):
-        vk = 0x6F + int(key[1:])
-    elif re.fullmatch(r"[a-z0-9]", key):
-        vk = ord(key.upper())
-    elif re.fullmatch(r"num[0-9]", key):
-        vk = 0x60 + int(key[-1])
-    elif key in _EXTRA_PTT_VK:
-        vk = _EXTRA_PTT_VK[key]
-    else:
-        return ()
-    return (*(mods[m] for m in mod_names), vk)
-
-
-def _beep(freq: int, ms: int) -> None:
-    if os.name != "nt":
-        return
-    try:
-        import winsound
-        threading.Thread(target=winsound.Beep, args=(freq, ms), daemon=True).start()
-    except Exception:
-        pass
+def _alert_default(key: str) -> bool:
+    # 17.0.6Sigma-r18：飞船自检语音恢复默认开启（可在环菜单播报项目中手动关闭）
+    return True
 
 
 ALL_ALERT_TOGGLES: tuple[str, ...] = (
@@ -68,6 +29,8 @@ ALL_ALERT_TOGGLES: tuple[str, ...] = (
     "enable_warning_lights",
     "enable_countermeasure_alerts",
     "enable_cabin_env_alerts",
+    "enable_boarding_alerts",
+    "enable_ship_self_check",
     "enable_weapon_self_check",
     "enable_contract_alerts",
     "enable_ship_state_alerts",
@@ -101,7 +64,7 @@ STARVOICE_FX: tuple[dict, ...] = (
 )
 
 STARVOICE_PRESET_BASE = (
-    "你是星际公民 5.0 飞船的冷静专业 AI 副驾 VerseCopilot。用简短、清晰、有沉浸感的中文无线电口吻汇报飞船状态与异常，绝不废话；严禁执行或建议任何自动化战斗操作，所有控船动作仅在驾驶员语音明确下达指令后执行。"
+    "你是星际公民 5.0 飞船的冷静专业 AI 副驾 VerseCopilot。用简短、清晰、有沉浸感的中文无线电口吻汇报飞船状态与异常，绝不废话；严禁执行或建议任何自动化战斗操作。所有飞船操作由玩家手动完成。"
 )
 
 STARVOICE_PRESETS: dict[str, dict] = {
@@ -125,13 +88,15 @@ STARVOICE_PRESETS: dict[str, dict] = {
 STARVOICE_ALERTS: tuple[tuple[str, str, str], ...] = (
     ("enable_landing_callouts", "高度与防撞", "高度倒数 / 拉起提醒"),
     ("enable_braking_alerts", "刹车减速", "制动距离 / 减速提醒"),
+    ("enable_ship_self_check", "飞船自检", "上电飞船系统自检"),
     ("enable_shield_alerts", "护盾告警", "护盾低电量 / 破盾"),
     ("enable_fuel_alerts", "燃料续航", "氢燃料 / 量子燃料不足"),
     ("enable_quantum_alerts", "量子驱动", "量子跃迁 / 故障提醒"),
     ("enable_vitals_alerts", "生命体征", "血量 / 血氧 / 过载"),
     ("enable_warning_lights", "告警灯光", "仪表告警灯 / 导弹 / 碰撞"),
     ("enable_countermeasure_alerts", "反制弹药", "诱饵 / 干扰弹余量"),
-    ("enable_cabin_env_alerts", "舱内环境", "登离舰 / 加压 / 起火"),
+    ("enable_cabin_env_alerts", "舱内环境", "离舰 / 出舱 / 起火"),
+    ("enable_boarding_alerts", "登船播报", "进入飞船内部 / 维生状态"),
     ("enable_weapon_self_check", "武器自检", "上电武器组自检"),
     ("enable_contract_alerts", "任务合约", "任务 / 赏金 / 进账"),
     ("enable_ship_state_alerts", "飞船状态", "起落架 / 大气 / 模式切换"),
@@ -139,11 +104,59 @@ STARVOICE_ALERTS: tuple[tuple[str, str, str], ...] = (
     ("enable_gear_check", "装备检查", "补给 / 弹药 / 装备提醒"),
 )
 
-ALERT_FREQ_CHOICES = (0, 10, 20, 30, 60, -1)
+ALERT_FREQ_CHOICES = (5, 15, 30, 60, 180)
+# 高频警告（旧“语音播报设置”改为逐项频率菜单）。
+# 17.0.6-Alpha1261230_8 T09d：4 档 10/60/180/300 改为 5 档 5/15/30/60/180，与 fast_alerts 同表。
+HF_ALERTS: tuple[tuple[str, str, str], ...] = (
+    ("THIRST_LOW", "水分低", "THIRST LOW"),
+    ("HUNGER_LOW", "饥饿度低", "HUNGER LOW"),
+    ("HEALTH_LOW", "生命值低", "HEALTH LOW"),
+    ("OXYGEN_LOW", "血氧低", "OXYGEN LOW"),
+    ("SHIELD_LOW", "护盾偏低", "SHIELD LOW"),
+    ("SHIELD_CRITICAL", "护盾临界", "SHIELD CRITICAL"),
+    ("HYDROGEN_LOW", "氢燃料低", "HYDROGEN LOW"),
+    ("QUANTUM_LOW", "量子燃料低", "QUANTUM LOW"),
+    ("BODY_TEMP_HIGH", "体温过高", "BODY TEMP HIGH"),
+    ("BODY_TEMP_LOW", "体温过低", "BODY TEMP LOW"),
+    ("HEART_RATE_ABNORMAL", "心率异常", "HEART RATE"),
+    ("HYDROGEN_ETA_LOW", "氢燃料续航低", "HYDROGEN ETA LOW"),
+    # 17.0.6Sigma-r10：可持续重复的告警灯与续航告警同样开放逐项频率
+    ("THIRST_ETA_LOW", "水分续航低", "THIRST ETA LOW"),
+    ("HUNGER_ETA_LOW", "饱食续航低", "HUNGER ETA LOW"),
+    ("RADR", "雷达被探测", "RADAR DETECTED"),
+    ("RADR_CRITICAL", "火控雷达锁定", "RADAR LOCK"),
+    ("MISL", "导弹锁定", "MISSILE LOCK"),
+    ("MISL_CRITICAL", "导弹来袭", "MISSILE"),
+    ("HIT", "被击中", "HIT"),
+    ("HIT_CRITICAL", "严重中弹", "HIT CRITICAL"),
+    ("PROX", "接近告警", "PROXIMITY"),
+    ("PROX_CRITICAL", "碰撞告警", "PROXIMITY CRITICAL"),
+    # r19：舱内低温 / 维生环境异常纳入高频警告环形菜单
+    ("CABIN_COLD", "舱内环境异常", "CABIN ENV COLD"),
+    # R8：新增三类系统级高频告警（与 Android VoiceState / Web 高频表同 code）
+    ("SHIELD_ALERT", "护盾告警", "SHIELD ALERT"),
+    ("WEAPON_ALERT", "武器告警", "WEAPON ALERT"),
+    ("ENGINE_ALERT", "引擎告警", "ENGINE ALERT"),
+)
+HF_ALERT_CODES = tuple(x[0] for x in HF_ALERTS)
+# 旧“语音播报设置”里的参数锁定为官方默认值，不再随配置或界面设置变化。
+LOCKED_TUNING_DEFAULTS = {
+    "voice_rate": 190, "alert_frequency": 15, "cooldown_seconds": 5,
+    "shield_critical_pct": 15, "hydrogen_fuel_low_pct": 25, "quantum_fuel_low_pct": 20,
+    "thirst_low_pct": 50, "hunger_low_pct": 25, "countermeasure_low_count": 2,
+}
+DEFAULT_VOICE_ID = "edge_tts|zh-CN-XiaoyiNeural"
+# 17.0.6-Alpha1261230_8 T09a：三端统一的试听全文（APK 试听空文本时引擎侧的兜底串）。
+VOICE_TEST_TEXT = "星盒语音播报测试，机长您好，当前播报链路正常"
+
+
+def hf_freq_label(v) -> str:
+    n = hf_freq_value(v)
+    return {5: "每 5 秒", 15: "每 15 秒", 30: "每 30 秒", 60: "每 60 秒", 180: "每 3 分钟"}.get(n, "每 15 秒")
 STARVOICE_TUNING: tuple[dict, ...] = (
     {"key": "voice_rate", "label": "语速", "sub": "VOICE RATE", "min": 110, "max": 280, "step": 10, "unit": ""},
     {"key": "volume", "label": "音量", "sub": "VOLUME", "min": 0, "max": 100, "step": 10, "unit": "%"},
-    {"key": "alert_frequency", "label": "告警频率", "sub": "ALERT RATE", "min": -1, "max": 60, "step": 1, "choices": list(ALERT_FREQ_CHOICES)},
+    {"key": "alert_frequency", "label": "告警频率", "sub": "ALERT RATE", "min": 5, "max": 180, "step": 15, "choices": list(ALERT_FREQ_CHOICES)},
     {"key": "cooldown_seconds", "label": "防刷屏冷却", "sub": "ANTI-SPAM COOLDOWN", "min": 1, "max": 30, "step": 1, "unit": "s"},
     {"key": "shield_critical_pct", "label": "护盾危险阈值", "sub": "SHIELD CRITICAL", "min": 5, "max": 50, "step": 5, "unit": "%"},
     {"key": "hydrogen_fuel_low_pct", "label": "氢燃料低量", "sub": "HYDROGEN LOW", "min": 5, "max": 60, "step": 5, "unit": "%"},
@@ -158,242 +171,173 @@ def alert_freq_label(v) -> str:
     try:
         n = int(float(v))
     except Exception:
-        n = 0
-    return {0: "跟随冷却", 10: "每 10 秒", 20: "每 20 秒", 30: "每 30 秒", 60: "每 60 秒", -1: "仅提醒一次"}.get(n, "跟随冷却")
+        n = 15
+    return {5: "每 5 秒", 15: "每 15 秒", 30: "每 30 秒", 60: "每 60 秒", 180: "每 3 分钟"}.get(n, "每 15 秒")
 
 
 def alert_freq_cycle(v, direction: int) -> int:
     try:
         n = int(float(v))
     except Exception:
-        n = 0
+        n = 15
     if n not in ALERT_FREQ_CHOICES:
-        n = 0
+        n = 15
     i = ALERT_FREQ_CHOICES.index(n) + (1 if direction > 0 else -1)
     return ALERT_FREQ_CHOICES[max(0, min(len(ALERT_FREQ_CHOICES) - 1, i))]
 
 
-_VOICE_TOGGLE_RULES: tuple[tuple[str, str, str], ...] = (
-    (r"彩蛋|彩弹|交通委", "enable_traffic_easter_egg", "交通委安全彩蛋播报"),
-    (r"物品提醒|装备检查|补给品|弹药提醒", "enable_gear_check", "补给与装备提醒"),
-    (r"高度|防撞地|拉起|egpws|降落喊高", "enable_landing_callouts", "高度倒数与防撞地提醒"),
-    (r"刹车|刹停|制动距离|减速提醒", "enable_braking_alerts", "刹车距离减速提醒"),
-    (r"护盾", "enable_shield_alerts", "护盾告警"),
-    (r"燃料|油量|续航", "enable_fuel_alerts", "燃料与续航告警"),
-    (r"量子|跃迁", "enable_quantum_alerts", "量子跃迁播报"),
-    (r"告警灯|仪表灯|过载|导弹|碰撞", "enable_warning_lights", "仪表告警灯与过载播报"),
-    (r"体征|生命值|血氧|饥饿|口渴|体温", "enable_vitals_alerts", "驾驶员体征提醒"),
-    (r"干扰弹|诱饵弹|反制", "enable_countermeasure_alerts", "反制弹药提醒"),
-    (r"登舰|离舰|加压|室内|室外|起火", "enable_cabin_env_alerts", "登离舰与加压空间播报"),
-    (r"武器自检|武器组", "enable_weapon_self_check", "上电武器组自检"),
-    (r"任务|合约|赏金|进账|犯罪", "enable_contract_alerts", "任务与进账播报"),
-    (r"起落架状态|飞船状态|大气层|模式切换|装备检查", "enable_ship_state_alerts", "飞船状态与大气层播报"),
-)
-
-
-def _read_config(path):
-    if not path.is_file():
-        return {}
-    cfg = json.loads(path.read_text(encoding="utf-8-sig"))
-    if not isinstance(cfg, dict):
-        raise ValueError("Invalid configuration")
-    for section in ("controls", "tts", "alert_thresholds", "mobile_bridge", "auto_landing"):
-        if not isinstance(cfg.get(section, {}), dict):
-            raise ValueError("Invalid configuration section")
-    if not isinstance(cfg.get("alert_thresholds", {}).get("landing_callouts_m", []), list):
-        raise ValueError("Invalid callouts")
-    for field in ("deepseek_api_key", "passphrase", "deepseek_base_url", "deepseek_model"):
-        if field in cfg and not isinstance(cfg[field], str):
-            raise ValueError("Invalid configuration field")
-    return cfg
-
-
 class VerseBridge:
-    def __init__(self, config_path="config.json"):
+    def __init__(self, config_path="config.json", *, legacy_config=None):
         self.config_path = Path(config_path)
         self._lifecycle = threading.RLock()
         self._lock = threading.RLock()
         self._logs = deque(maxlen=50)
         self._state = empty_state()
-        self._client = self._actions = None
+        self._client = self._session = None
         self._last_frame = 0.0
-        self._last_alert_say_at = -1e9   # global 5 s voice cadence for all automatic alerts
-        self._cfg = {}
-        try:
-            self._cfg = _read_config(self.config_path)
-        except (ValueError, OSError):
-            self._log("warn", "sys", "配置不可用，已禁用外部服务。")
+        self._last_alert_say_at = -1e9
+        self.dialogue_sink = None
+        # 17.0.6-Alpha1261230_8 T09g：队列快照出口，由星声 worker 注入（同 dialogue_sink 模式）。
+        self.queue_sink = None
+        self._turn = 0
+        self._turn_lock = threading.Lock()
+        self._cfg, self._config_warning = voice_config.load(self.config_path, legacy_config)
+        if self._config_warning:
+            self._log("warn", "sys", self._config_warning)
         self._alerts = FastAlerts(self._cfg.get("alert_thresholds"))
         self._speech = self._new_speech()
         self._sfx = CockpitSfx(self._cfg.get("tts"), app_root=self.config_path.resolve().parent)
-        self._ptt = self._new_ptt()
-        self._ptt_status = "ready"
-        self._ptt_last_text = ""
-        self._ptt_stop = threading.Event()
-        self._ptt_thread = None
-        self._wake_stop = threading.Event()
-        self._wake_thread = None
         self._debrief = {
-            "started_at": time.time(),
-            "max_speed_mps": 0.0,
-            "peak_g": 0.0,
-            "min_shield_pct": None,
-            "earned_uec": 0,
-            "base_uec": None,
+            "started_at": time.time(), "max_speed_mps": 0.0, "peak_g": 0.0,
+            "min_shield_pct": None, "earned_uec": 0, "base_uec": None,
         }
-        self._autoland = {
-            "active": False,
-            "stage": "idle",
-            "decel_guided": False,
-            "gear_triggered_at": -1e9,
-            "landed_since": None,
-            "engine_triggered": False,
-        }
-        self._mobile = None
-        self._sync_mobile_bridge()
-        self._log("info", "sys", "副驾已就绪，请选择实机或模拟模式。")
-
-    def _sync_mobile_bridge(self) -> None:
-        mb_cfg = self._cfg.get("mobile_bridge") or {}
-        enabled = bool(mb_cfg.get("enabled", False))
-        try:
-            port = int(mb_cfg.get("port", 8787))
-        except (TypeError, ValueError):
-            port = 8787
-        port = max(1024, min(65535, port))
-        if not enabled:
-            if self._mobile is not None:
-                try:
-                    self._mobile.stop()
-                except Exception:
-                    pass
-                self._mobile = None
-            return
-        if self._mobile is not None and getattr(self._mobile, "port", None) == port:
-            return
-        if self._mobile is not None:
-            try:
-                self._mobile.stop()
-            except Exception:
-                pass
-            self._mobile = None
-        try:
-            from .mobile_bridge import MobileBridgeServer
-
-            srv = MobileBridgeServer(
-                app_root=self.config_path.resolve().parent,
-                get_state=self.get_state,
-                get_config=self._get_sanitized_toggle_config,
-                apply_toggle=self.apply_toggle,
-                trigger_action=self.trigger_action_from_mobile,
-                ask_copilot=self.ask_copilot,
-                port=port,
-                update_session=self.update_telemetry_session,
-            )
-            res = srv.start()
-            self._mobile = srv
-            if res.get("running"):
-                self._log("info", "sys", f"手机遥控与星盒兼容桥接已启动（端口 {port}）。")
-        except Exception:
-            self._mobile = None
+        self._autoland = {"active": False, "stage": "idle"}
 
     def get_mobile_bridge_info(self) -> dict:
-        if self._mobile is not None:
-            try:
-                return self._mobile.info()
-            except Exception:
-                pass
-        mb_cfg = self._cfg.get("mobile_bridge") or {}
-        return {
-            "running": False,
-            "port": int(mb_cfg.get("port", 8787) or 8787),
-            "pairing_code": "",
-            "urls": [],
-            "clients": 0,
-        }
+        return {"enabled": False, "running": False}
 
     def _get_sanitized_toggle_config(self) -> dict:
         with self._lock:
             tts = self._cfg.get("tts") or {}
             th = self._cfg.get("alert_thresholds") or {}
-            toggles = {k: bool(th.get(k, True)) for k in ALL_ALERT_TOGGLES}
-            return {
-                "mute": bool(tts.get("mute", False)),
-                "sfx_enabled": bool(tts.get("sfx_enabled", True)),
-                "toggles": toggles,
-            }
+            return {"mute": bool(tts.get("mute", False)), "sfx_enabled": bool(tts.get("sfx_enabled", True)),
+                    "toggles": {k: bool(th.get(k, _alert_default(k))) for k in ALL_ALERT_TOGGLES}}
 
-    def _persist_config_unlocked(self) -> None:
+    def _persist_config_unlocked(self) -> bool:
         try:
-            self.config_path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.config_path.with_suffix(".json.tmp")
-            tmp.write_text(json.dumps(self._cfg, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-            os.replace(tmp, self.config_path)
-        except OSError:
-            pass
+            voice_config.persist(self.config_path, self._cfg)
+            self._config_warning = ""
+            return True
+        except (OSError, ValueError, TypeError, OverflowError):
+            self._config_warning = "星声设置保存失败，已保留上次有效值。"
+            self._log("warn", "sys", self._config_warning)
+            return False
+
+    def _commit_settings(self, candidate: dict) -> bool:
+        """先验证临时设置，持久化成功再更新播放、音效和告警。"""
+        old = self._cfg
+        previous = old.get("tts", {})
+        current = candidate.get("tts", {})
+        rebuild = any(previous.get(k) != current.get(k) for k in
+                      ("engine", "voice_name", "voice_rate", "voice_fx", "mute"))
+        prior_speech = self._speech
+        self._cfg = candidate
+        replacement = None
+        try:
+            if rebuild:
+                replacement = self._new_speech()
+            if not self._persist_config_unlocked():
+                raise ValueError("persistence")
+        except Exception:
+            self._cfg = old
+            if replacement is not None:
+                replacement.close()
+            return False
+        if replacement is not None:
+            self._speech = replacement
+            prior_speech.close()
+        self._speech.volume = current.get("voice_volume", 0.9)
+        self._sfx.update_config(current)
+        if old.get("alert_thresholds") != candidate.get("alert_thresholds"):
+            self._alerts.update_config(candidate.get("alert_thresholds"))
+            if not candidate["alert_thresholds"].get("enable_warning_lights", True):
+                self._speech.keep_components(())
+        return True
 
     def apply_toggle(self, key: str, value: bool) -> dict:
-        val = bool(value)
-        speech_to_close = None
+        if not isinstance(value, bool):
+            return {"ok": False, "error": "开关值无效"}
         with self._lock:
-            tts = self._cfg.setdefault("tts", {})
-            th = self._cfg.setdefault("alert_thresholds", {})
+            candidate = deepcopy(self._cfg)
+            tts = candidate["tts"]
+            th = candidate["alert_thresholds"]
             if key == "mute":
-                tts["mute"] = val
-                speech_to_close, self._speech = self._speech, self._new_speech()
+                tts["mute"] = value
             elif key in ("sfx", "sfx_enabled"):
-                tts["sfx_enabled"] = val
-                self._sfx.update_config(tts)
+                tts["sfx_enabled"] = value
             elif key == "all_alerts":
-                for k in ALL_ALERT_TOGGLES:
-                    th[k] = val
-                self._alerts.update_config(th)
+                th.update({k: value for k in ALL_ALERT_TOGGLES})
             elif key in ALL_ALERT_TOGGLES:
-                th[key] = val
-                self._alerts.update_config(th)
+                th[key] = value
             else:
-                return {"ok": False, "error": f"unknown toggle: {key}"}
-            self._persist_config_unlocked()
-            out = self._get_sanitized_toggle_config()
-        if speech_to_close is not None:
-            speech_to_close.close()
-        return {"ok": True, **out}
+                return {"ok": False, "error": "未知播报项目"}
+            if not self._commit_settings(candidate):
+                return {"ok": False, "error": "设置保存失败，已保留原值"}
+            return {"ok": True, **self._get_sanitized_toggle_config()}
 
-    # ------------------------------------------------------------------
-    # StarBoxV 星声桥接：音色 / 音量 / 总开关 / 播报项目 / 说话预设 / AI 大脑
-    # ------------------------------------------------------------------
     def _voice_roots(self) -> tuple[Path, ...]:
-        base = self.config_path.resolve().parent
-        return (base, base / "engine")
+        return self.config_path.resolve().parent, voice_config.ENGINE_DIR, voice_config.ENGINE_DIR.parent
 
     def _offline_voice_available(self, engine: str) -> bool:
         try:
             if engine == "soft_v2":
                 from .softvoice import find_exe
-                return any(find_exe(root) for root in self._voice_roots())
-            if engine == "beichen_1978_v2":
+            elif engine == "beichen_1978_v2":
                 from .beichen import find_exe
-                return any(find_exe(root) for root in self._voice_roots())
+            else:
+                return False
+            return any(find_exe(root) for root in self._voice_roots())
         except Exception:
             return False
-        return True
 
     def _voice_catalog(self) -> list[dict]:
-        out = []
+        from .custom_voices import list_custom_voices
+        from importlib.util import find_spec
+        online = find_spec("edge_tts") is not None and os.name == "nt"
+        entries = []
         for v in STARVOICE_VOICES:
-            item = dict(v)
-            item["available"] = True if v["kind"] != "offline" else self._offline_voice_available(v["engine"])
-            out.append(item)
-        return out
+            if v["kind"] == "offline":
+                if not self._offline_voice_available(v["engine"]):
+                    continue
+                available = True
+            elif v["kind"] == "system":
+                if os.name != "nt":
+                    continue
+                available = find_spec("comtypes") is not None
+            else:
+                available = online
+            entries.append({**v, "available": available})
+        seen = set()
+        for root in self._voice_roots():
+            try:
+                local = list_custom_voices(root)
+            except OSError:
+                continue
+            for item in local:
+                key = item["id"]
+                if key in seen or not re.fullmatch(r"[A-Za-z0-9_\-\u4e00-\u9fff]{1,48}", key):
+                    continue
+                seen.add(key)
+                entries.append({"id": "custom_voice|" + key, "engine": "custom_voice", "voice_name": key,
+                                "label": item["name"][:48], "kind": "custom", "lang": "zh",
+                                "sub": "本机已安装的自定义音色", "available": os.name == "nt"})
+        return entries
 
     @staticmethod
     def _mask_key(key: str) -> str:
-        k = (key or "").strip()
-        if not k:
-            return ""
-        if len(k) <= 8:
-            return "已保存"
-        return f"{k[:3]}••••{k[-4:]}"
+        return "已保存" if key.strip() else ""
+
+
 
     def _get_voice_settings_unlocked(self) -> dict:
         tts = self._cfg.get("tts") or {}
@@ -401,36 +345,21 @@ class VerseBridge:
         sv = self._cfg.get("starvoice") if isinstance(self._cfg.get("starvoice"), dict) else {}
         engine = str(tts.get("engine") or "edge_tts").strip().lower()
         ctrl = self._cfg.get("controls") if isinstance(self._cfg.get("controls"), dict) else {}
-        lang = str(ctrl.get("recognition_language") or ctrl.get("ui_language") or "zh").strip().lower()
-        lang = "en" if lang.startswith("en") else "zh"
+        lang = "en" if str(ctrl.get("ui_language") or "").startswith("en") else "zh"
         voice_name = str(tts.get("voice_name") or "zh-CN-XiaoyiNeural").strip()
         voice_id = f"{engine}|{voice_name}"
         catalog = self._voice_catalog()
         current = next((v for v in catalog if v["id"] == voice_id), None)
+        if current is None:
+            current = {"label": voice_name, "sub": "未找到本机音色包，将尝试系统语音", "available": False}
         preset_id = str(sv.get("preset") or "normal").lower()
         if preset_id not in STARVOICE_PRESETS:
             preset_id = "normal"
         key = str(self._cfg.get("deepseek_api_key") or "").strip()
         volume = max(0, min(100, int(round(float(tts.get("voice_volume", 0.9) or 0) * 100))))
         rate = int(float(tts.get("voice_rate", 190) or 190))
-        try:
-            alert_freq = int(float(th.get("alert_frequency_s", 0) or 0))
-        except Exception:
-            alert_freq = 0
-        if alert_freq not in ALERT_FREQ_CHOICES:
-            alert_freq = 0
-        raw_tune = {
-            "voice_rate": rate,
-            "volume": volume,
-            "alert_frequency": alert_freq,
-            "cooldown_seconds": int(round(float(th.get("cooldown_seconds", 5) or 5))),
-            "shield_critical_pct": int(round(float(th.get("shield_critical_pct", 15) or 15))),
-            "hydrogen_fuel_low_pct": int(round(float(th.get("hydrogen_fuel_low_pct", 25) or 25))),
-            "quantum_fuel_low_pct": int(round(float(th.get("quantum_fuel_low_pct", 20) or 20))),
-            "thirst_low_pct": int(round(float(th.get("thirst_low_pct", 25) or 25))),
-            "hunger_low_pct": int(round(float(th.get("hunger_low_pct", 25) or 25))),
-            "countermeasure_low_count": int(round(float(th.get("countermeasure_low_count", 2) or 2))),
-        }
+        raw_tune = {**LOCKED_TUNING_DEFAULTS, **th, "voice_rate": rate, "volume": volume,
+                    "alert_frequency": th.get("alert_frequency_s", LOCKED_TUNING_DEFAULTS["alert_frequency"])}
         tuning = []
         for spec in STARVOICE_TUNING:
             k = spec["key"]
@@ -439,16 +368,25 @@ class VerseBridge:
                 disp = alert_freq_label(val)
             else:
                 disp = f"{val}{spec.get('unit') or ''}"
-            tuning.append({**spec, "value": val, "display": disp})
+            locked = False
+            tuning.append({**spec, "value": val, "display": disp, "locked": locked})
+        hf_raw = th.get("hf_alert_freqs") if isinstance(th.get("hf_alert_freqs"), dict) else {}
+        hf_alerts = []
+        for code, label, sub in HF_ALERTS:
+            fv = hf_freq_value(hf_raw.get(code, hf_default_for(code)))
+            hf_alerts.append({"code": code, "label": label, "sub": sub, "freq": fv, "display": hf_freq_label(fv)})
         return {
             "language": lang,
             "lang_label": "English" if lang == "en" else "中文",
+            "squad_alerts": bool(sv.get("squad_alerts", True)),
             "mute": bool(tts.get("mute", False)),
             "volume": volume,
             "voice_rate": rate,
-            "alert_frequency": alert_freq,
-            "alert_frequency_label": alert_freq_label(alert_freq),
+            "alert_frequency": raw_tune["alert_frequency"],
+            "alert_frequency_label": alert_freq_label(raw_tune["alert_frequency"]),
             "tuning": tuning,
+            "hf_alerts": hf_alerts,
+            "config_warning": getattr(self, "_config_warning", ""),
             "voice_fx": str(tts.get("voice_fx") or "titan_v2").strip().lower(),
             "engine": engine,
             "voice_name": voice_name,
@@ -459,7 +397,7 @@ class VerseBridge:
             "sfx_enabled": bool(tts.get("sfx_enabled", True)),
             "preset": preset_id,
             "preset_label": STARVOICE_PRESETS[preset_id]["label"],
-            "alerts": {k: bool(th.get(k, True)) for k, _l, _s in STARVOICE_ALERTS},
+            "alerts": {k: bool(th.get(k, _alert_default(k))) for k, _l, _s in STARVOICE_ALERTS},
             "ai_brain": {
                 "configured": bool(key),
                 "key_hint": self._mask_key(key),
@@ -470,7 +408,7 @@ class VerseBridge:
             "voices": catalog,
             "fx_options": [dict(x) for x in STARVOICE_FX],
             "alerts_meta": [
-                {"key": k, "label": label, "sub": sub, "enabled": bool(th.get(k, True))}
+                {"key": k, "label": label, "sub": sub, "enabled": bool(th.get(k, _alert_default(k)))}
                 for k, label, sub in STARVOICE_ALERTS
             ],
             "presets": [
@@ -484,660 +422,261 @@ class VerseBridge:
             return self._get_voice_settings_unlocked()
 
     def update_voice_settings(self, payload: dict | None = None) -> dict:
-        payload = payload or {}
-        changed_engine = False
-        speech_to_close = None
+        if not isinstance(payload, dict):
+            return {"ok": False, "error": "设置格式无效"}
         with self._lock:
-            tts = self._cfg.setdefault("tts", {})
-            changed_engine = False
+            candidate = deepcopy(self._cfg)
+            tts = candidate["tts"]
+            th = candidate["alert_thresholds"]
+            sv = candidate["starvoice"]
+            # 一个请求只提交一次。预设提供初值，同次提交的逐项调整覆盖这些值。
+            if "preset" in payload:
+                pid = str(payload["preset"] or "").strip().lower()
+                preset = STARVOICE_PRESETS.get(pid)
+                if not preset:
+                    return {"ok": False, "saved": False, "error": "未知说话预设"}
+                sv["preset"] = pid
+                tts["voice_rate"] = preset["rate"]
+                th["cooldown_seconds"] = preset["cooldown"]
+                candidate["persona_prompt"] = preset["prompt"]
+            for key in ("mute", "sfx_enabled", "squad_alerts"):
+                if key in payload:
+                    if not isinstance(payload[key], bool):
+                        return {"ok": False, "error": "语音开关无效"}
+                    (sv if key == "squad_alerts" else tts)[key] = payload[key]
+            voice_id = payload.get("voice_id")
             if "language" in payload:
-                want = "en" if str(payload.get("language") or "").lower().startswith("en") else "zh"
-                ctrl = self._cfg.setdefault("controls", {})
-                ctrl["recognition_language"] = want
-                ctrl["ui_language"] = want
-                if "voice_id" not in payload:
-                    cur = f"{tts.get('engine') or 'edge_tts'}|{tts.get('voice_name') or 'zh-CN-XiaoyiNeural'}"
-                    cur_item = next((v for v in STARVOICE_VOICES if v["id"] == cur), None)
-                    cur_lang = (cur_item or {}).get("lang", "zh")
-                    if cur_lang != want:
-                        want_id = "edge_tts|en-US-AriaNeural" if want == "en" else "edge_tts|zh-CN-XiaoyiNeural"
-                        item = next((v for v in STARVOICE_VOICES if v["id"] == want_id), None)
-                        if item:
-                            tts["engine"] = item["engine"]; tts["voice_name"] = item["voice_name"]
-                            if str(tts.get("voice_fx") or "none") == "none": tts["voice_fx"] = "titan_v2"
-                            changed_engine = True
-            if "mute" in payload:
-                val = bool(payload.get("mute"))
-                if bool(tts.get("mute", False)) != val:
-                    tts["mute"] = val
-                    speech_to_close, self._speech = self._speech, self._new_speech()
-            if "sfx_enabled" in payload:
-                tts["sfx_enabled"] = bool(payload.get("sfx_enabled"))
-                self._sfx.update_config(tts)
+                lang = "en" if str(payload["language"]).startswith("en") else "zh"
+                candidate["controls"]["ui_language"] = lang
+                if not voice_id and not str(tts.get("voice_name", "")).startswith(lang + "-"):
+                    voice_id = "edge_tts|en-US-AriaNeural" if lang == "en" else DEFAULT_VOICE_ID
+            if voice_id is not None:
+                item = next((v for v in self._voice_catalog() if v["id"] == voice_id), None)
+                if not item or not item["available"]:
+                    return {"ok": False, "error": "音色不存在或所需语音包未安装，请检查可用音色"}
+                tts.update(engine=item["engine"], voice_name=item["voice_name"])
+                if item["kind"] in ("offline", "custom"):
+                    tts["voice_fx"] = "none"
             if "voice_fx" in payload:
-                fx = str(payload.get("voice_fx") or "titan_v2").strip().lower()
+                fx = str(payload["voice_fx"]).strip().lower()
                 if fx not in {x["id"] for x in STARVOICE_FX}:
-                    return {"ok": False, "error": f"不支持的音效滤镜: {fx}"}
-                if str(tts.get("voice_fx") or "titan_v2").lower() != fx:
-                    tts["voice_fx"] = fx
-                    changed_engine = True
-            if "voice_id" in payload:
-                vid = str(payload.get("voice_id") or "").strip()
-                item = next((v for v in STARVOICE_VOICES if v["id"] == vid), None)
-                if not item:
-                    return {"ok": False, "error": f"未知音色: {vid}"}
-                if item["kind"] == "offline" and not self._offline_voice_available(item["engine"]):
-                    return {"ok": False, "error": f"{item['label']} 离线语音包未安装，请先使用在线音色或系统离线音色。"}
-                if tts.get("engine") != item["engine"] or tts.get("voice_name") != item["voice_name"]:
-                    tts["engine"] = item["engine"]
-                    tts["voice_name"] = item["voice_name"]
-                    if item["kind"] == "offline":
-                        tts["voice_fx"] = "none"
-                    elif str(tts.get("voice_fx") or "none") == "none":
-                        tts["voice_fx"] = "titan_v2"
-                    changed_engine = True
-            if "voice_rate" in payload:
-                try:
-                    rate = max(110, min(280, int(round(float(payload.get("voice_rate"))))))
-                except (TypeError, ValueError):
-                    return {"ok": False, "error": "语速数值无效"}
-                if int(float(tts.get("voice_rate", 190) or 190)) != rate:
-                    tts["voice_rate"] = rate
-                    changed_engine = True
-            volume_now = max(0, min(100, int(round(float(tts.get("voice_volume", 0.9) or 0) * 100))))
-            vol_target = volume_now
-            if "volume" in payload:
-                try:
-                    vol_target = max(0, min(100, int(round(float(payload.get("volume"))))))
-                except (TypeError, ValueError):
-                    return {"ok": False, "error": "音量数值无效"}
-                tts["voice_volume"] = round(vol_target / 100.0, 3)
-                if self._speech is not None:
-                    self._speech.volume = tts["voice_volume"]
-            th = self._cfg.setdefault("alert_thresholds", {})
-            tune_changed = False
-            for spec in STARVOICE_TUNING:
-                k = spec["key"]
-                if k in ("voice_rate", "volume") or k not in payload:
-                    continue
-                raw = payload.get(k)
-                if k == "alert_frequency":
-                    n = alert_freq_cycle(raw, 1)
-                    try:
-                        n = int(float(raw))
-                    except Exception:
-                        pass
-                    if n not in ALERT_FREQ_CHOICES:
-                        return {"ok": False, "error": "告警频率无效"}
-                    th["alert_frequency_s"] = n
-                else:
-                    try:
-                        v = int(round(float(raw)))
-                    except Exception:
-                        return {"ok": False, "error": f"{spec['label']}数值无效"}
-                    v = max(int(spec["min"]), min(int(spec["max"]), v))
-                    if k == "cooldown_seconds":
-                        th["cooldown_seconds"] = float(v)
-                    else:
-                        th[k] = v
-                tune_changed = True
-            if tune_changed:
-                self._alerts.update_config(th)
-            if changed_engine:
-                speech_to_close, self._speech = self._speech, self._new_speech()
-                self._sfx.update_config(tts)
-            self._persist_config_unlocked()
-            out = self._get_voice_settings_unlocked()
-        if speech_to_close is not None:
+                    return {"ok": False, "error": "不支持此音效滤镜"}
+                tts["voice_fx"] = fx
             try:
-                speech_to_close.close()
-            except Exception:
-                pass
-        return {"ok": True, **out}
+                if "hf_alert_freqs" in payload:
+                    levels = payload["hf_alert_freqs"]
+                    if not isinstance(levels, dict):
+                        raise ValueError
+                    for key, value in levels.items():
+                        if not isinstance(key, str) or isinstance(value, bool):
+                            raise ValueError
+                        code = key.strip().upper()
+                        if code not in HF_ALERT_CODES or float(value) not in HF_ALERT_FREQ_CHOICES:
+                            raise ValueError
+                        th["hf_alert_freqs"][code] = int(float(value))
+                for spec in STARVOICE_TUNING:
+                    k = spec["key"]
+                    if k not in payload:
+                        continue
+                    raw = payload[k]
+                    if isinstance(raw, bool) or not spec["min"] <= float(raw) <= spec["max"]:
+                        raise ValueError
+                    value = int(round(float(raw)))
+                    if k == "voice_rate":
+                        tts["voice_rate"] = value
+                        continue
+                    if k == "volume":
+                        tts["voice_volume"] = value / 100
+                        continue
+                    if k == "alert_frequency":
+                        if float(raw) not in ALERT_FREQ_CHOICES:
+                            raise ValueError
+                        th["alert_frequency_s"] = value
+                    else:
+                        th[k] = float(raw) if k == "cooldown_seconds" else value
+            except (ValueError, TypeError, OverflowError):
+                return {"ok": False, "error": "语音调节数值或高频警告频率无效"}
+            if not self._commit_settings(candidate):
+                return {"ok": False, "error": "配置保存失败，已保留原设置", "saved": False}
+            return {"ok": True, "saved": True, **self._get_voice_settings_unlocked()}
 
     def apply_voice_preset(self, name: str) -> dict:
-        pid = str(name or "").strip().lower()
-        preset = STARVOICE_PRESETS.get(pid)
-        if not preset:
-            return {"ok": False, "error": f"未知说话预设: {name}"}
-        speech_to_close = None
-        with self._lock:
-            tts = self._cfg.setdefault("tts", {})
-            th = self._cfg.setdefault("alert_thresholds", {})
-            self._cfg["starvoice"] = {**(self._cfg.get("starvoice") if isinstance(self._cfg.get("starvoice"), dict) else {}), "preset": pid}
-            tts["voice_rate"] = preset["rate"]
-            th["cooldown_seconds"] = preset["cooldown"]
-            self._cfg["persona_prompt"] = preset["prompt"]
-            self._alerts.update_config(th)
-            speech_to_close, self._speech = self._speech, self._new_speech()
-            self._sfx.update_config(tts)
-            self._persist_config_unlocked()
-            out = self._get_voice_settings_unlocked()
-        if speech_to_close is not None:
-            try:
-                speech_to_close.close()
-            except Exception:
-                pass
-        return {"ok": True, "message": f"已切换为「{preset['label']}」预设", **out}
+        result = self.update_voice_settings({"preset": name})
+        if result.get("ok"):
+            result["message"] = f"已切换为「{result['preset_label']}」预设"
+        return result
 
     def configure_ai_brain(self, api_key=None, base_url=None, model=None, clear: bool = False, test: bool = False) -> dict:
+        """对模型目录做显式连通测试。独立报告保存与测试，绝不打开输入设备。"""
         with self._lock:
+            candidate = deepcopy(self._cfg)
             if clear:
-                self._cfg["deepseek_api_key"] = ""
+                candidate["deepseek_api_key"] = ""
             elif api_key is not None:
-                self._cfg["deepseek_api_key"] = str(api_key or "").strip()
+                candidate["deepseek_api_key"] = str(api_key or "").strip()
             if base_url is not None and str(base_url).strip():
-                bu = str(base_url).strip().rstrip("/")
-                if not re.match(r"^https?://[^\s]+$", bu):
-                    return {"ok": False, "error": "AI 接口地址必须以 http:// 或 https:// 开头"}
-                self._cfg["deepseek_base_url"] = bu
+                url = str(base_url).strip().rstrip("/")
+                old_url = str(candidate.get("deepseek_base_url") or ai_brain.DEFAULT_URL).rstrip("/")
+                if not ai_brain.valid_url(url):
+                    return {"ok": False, "saved": False, "error": "请使用 HTTPS 地址或本机测试地址"}
+                if url != old_url and api_key is None and candidate.get("deepseek_api_key"):
+                    return {"ok": False, "saved": False, "error": "更换地址时请同时提供对应的 API 凭据"}
+                candidate["deepseek_base_url"] = url
             if model is not None and str(model).strip():
-                self._cfg["deepseek_model"] = str(model).strip()
-            self._persist_config_unlocked()
-            settings = self._get_voice_settings_unlocked()
-            brain = settings["ai_brain"]
-            if clear:
-                return {"ok": True, "message": "已断开 AI 大脑，本地播报仍可正常使用。", "ai_brain": brain}
-            if test and brain["configured"]:
-                res = self.test_deepseek()
-                return {"ok": True, "message": res.get("message") or ("AI 大脑连接成功" if res.get("ok") else "AI 连接测试失败"),
-                        "test_ok": bool(res.get("ok")), "ai_brain": brain}
-            msg = "AI 大脑已接入，配置将在下次对话时生效。" if brain["configured"] else "未填写 API Key，AI 大脑保持离线（播报不受影响）。"
-            return {"ok": True, "message": msg, "ai_brain": brain}
+                candidate["deepseek_model"] = str(model).strip()[:128]
+            if not self._commit_settings(candidate):
+                return {"ok": False, "saved": False, "test_ok": None, "error": "AI 配置保存失败，未发起测试"}
+            brain = self._get_voice_settings_unlocked()["ai_brain"]
+            result = {"ok": True, "saved": True, "test_ok": None, "ai_brain": brain}
+        if clear:
+            return {**result, "message": "已断开 AI 服务，本地播报仍可正常使用。"}
+        if test and brain["configured"]:
+            check = self.test_deepseek()
+            return {**result, "test_ok": bool(check.get("ok")), "message": "设置已保存。" + str(check.get("message") or "连接测试失败。")}
+        return {**result, "message": "AI 设置已保存，未测试连接。" if brain["configured"] else "未配置 AI 服务，本地播报不受影响。"}
 
-    def _try_voice_toggle(self, user_text: str) -> dict | None:
-        txt = (user_text or "").strip()
-        if not txt:
-            return None
-        # Auto-Landing Assist voice initiation & cancellation (player-initiated, non-combat)
-        if re.search(
-            r"(取消|退出|终止|关闭|停止).{0,3}(自动降落|辅助降落|降落辅助|辅助着陆|着陆辅助|降落程序)|^复飞$|\b(abort\s*land(?:ing)?|cancel\s*(?:auto\s*)?land(?:ing)?|go\s*around)\b",
-            txt,
-            re.I,
-        ):
-            res = self.cancel_auto_landing()
-            return {"ok": res["ok"], "reply": res["message"], "actions_executed": ["autoland:cancel"]}
-        if re.search(
-            r"(准备|开始|启动|进入|开启|打开).{0,3}(自动降落|辅助降落|降落辅助|辅助着陆|着陆辅助|降落程序|降落模式)|^(自动降落|辅助降落|降落辅助)$|\b(auto\s*land(?:ing)?|prepare\s*(?:to\s*)?land|assist(?:ed)?\s*land(?:ing)?|landing\s*assist)\b",
-            txt,
-            re.I,
-        ):
-            res = self.start_auto_landing()
-            return {"ok": res["ok"], "reply": res["message"], "actions_executed": ["autoland:start"]}
-        # Fun departure easter-egg instant test trigger
-        if re.search(r"(彩蛋测试|测试彩蛋|彩弹测试|测试彩弹|交通委测试)", txt):
-            with self._lock:
-                st = dict(self._state)
-            p_handle = (st.get("player_name") or "").strip()
-            rank_zh = "星际公民"
-            spoken_name = p_handle
-            is_ground = False
-            if p_handle:
-                try:
-                    from .ship_specs import get_cached_citizen_rank, handle_to_spoken_zh, is_ground_vehicle, prefetch_citizen_rank_async
-                    prefetch_citizen_rank_async(p_handle)
-                    rank_zh = get_cached_citizen_rank(p_handle)
-                    spoken_name = handle_to_spoken_zh(p_handle) or p_handle
-                    is_ground = is_ground_vehicle(st.get("ship_name") or "", st)
-                except Exception:
-                    pass
-            juris = (st.get("jurisdiction") or "").strip()
-            raw_loc = (st.get("location_name") or "").strip()
-            loc_clean = re.sub(r"\s*\([^)]*\)\s*", "", raw_loc).strip()
-            is_lawless = (
-                not juris
-                or any(k in f"{juris} {raw_loc}".lower() for k in ("pyro", "派罗", "unclaimed", "lawless", "无政府", "法外", "grim", "格里姆"))
-            )
-            authority = "联合地球帝国北京第三区交通委" if (is_lawless or not loc_clean) else f"{loc_clean}交通委"
-            who = f"{rank_zh}，{spoken_name}" if spoken_name else "指挥官"
-            slogan = (
-                "道路千万条，安全第一条，行车不规范，亲人两行泪。"
-                if is_ground
-                else "航道千万条，安全第一条。飞行不规范。亲人两行泪。"
-            )
-            gear_on = bool((self._cfg.get("alert_thresholds") or {}).get("enable_gear_check", True))
-            msg = f"{who}，{authority}提醒您：{slogan}"
-            extra = ["请检查补给品，弹药、医疗枪、牵引枪和打捞装置已准备就绪。"] if gear_on else []
-            return {"ok": True, "reply": msg, "extra_speeches": extra, "actions_executed": ["easter_egg:traffic"]}
-        # Master mute / unmute (Chinese + English)
-        if re.search(r"^(总静音|静音|全部静音)$|(关闭|闭嘴|别说|停掉).{0,3}(全部语音|所有语音|全部声音|所有声音|语音播报)|\b(?:mute(?:\s+all)?|silence\s+copilot|shut\s+up)\b", txt, re.I):
-            self.apply_toggle("mute", True)
-            return {"ok": True, "reply": "已开启全部语音总静音。", "actions_executed": ["toggle:mute:on"], "silent": True}
-        if re.search(r"(取消静音|解除静音|恢复语音|打开声音|开启语音|恢复播报)|\b(?:unmute|resume\s+voice|voice\s+on)\b", txt, re.I):
-            self.apply_toggle("mute", False)
-            return {"ok": True, "reply": "已恢复副驾语音播报。", "actions_executed": ["toggle:mute:off"]}
-        turn_off = bool(re.search(r"(关闭|关掉|取消|停止|别报|不要报|静音)", txt))
-        turn_on = bool(re.search(r"(打开|开启|恢复|启用)", txt))
-        if not (turn_off ^ turn_on):
-            return None
-        val = turn_on
-        verb = "已开启" if val else "已关闭"
-        if re.search(r"音效|警报音|提示音", txt):
-            self.apply_toggle("sfx_enabled", val)
-            return {"ok": True, "reply": f"{verb}警报与着陆音效。", "actions_executed": [f"toggle:sfx:{val}"]}
-        if re.search(r"(全部|所有)(警告|告警|播报|提示)", txt):
-            self.apply_toggle("all_alerts", val)
-            return {"ok": True, "reply": f"{verb}全部自动告警播报。", "actions_executed": [f"toggle:all_alerts:{val}"]}
-        for pattern, key, label in _VOICE_TOGGLE_RULES:
-            if re.search(pattern, txt, re.I):
-                self.apply_toggle(key, val)
-                return {"ok": True, "reply": f"{verb}{label}。", "actions_executed": [f"toggle:{key}:{val}"]}
-        return None
-
-    def update_telemetry_session(self, passphrase: str | None = None, endpoint: str | None = None) -> dict:
-        """Accept StarBox POST /api/session passphrase/endpoint override and reconnect live telemetry."""
-        with self._lifecycle:
-            with self._lock:
-                if passphrase is not None:
-                    self._cfg["passphrase"] = passphrase
-                if endpoint is not None and endpoint:
-                    host, sep, port_s = endpoint.rpartition(":")
-                    if sep and host and port_s.isdigit():
-                        self._cfg["telemetry_host"] = host
-                        self._cfg["telemetry_port"] = int(port_s)
-                    else:
-                        self._cfg["telemetry_host"] = endpoint
-                self._persist_config_unlocked()
-                ep_str = f"{self._cfg.get('telemetry_host', '127.0.0.1')}:{self._cfg.get('telemetry_port', 2942)}"
-                pp_src = "override" if (self._cfg.get("passphrase") or "").strip() else "profile"
-            self.stop()
-            self.start(mock=False)
-            return {"ok": True, "passphraseSource": pp_src, "endpoint": ep_str}
-
-    def start_auto_landing(self) -> dict:
+    def landing_hint(self, action: str) -> dict:
         with self._lock:
-            al_cfg = self._cfg.get("auto_landing") or {}
-            if al_cfg.get("enabled", True) is False:
-                return {"ok": False, "message": "辅助降落模块当前已关闭，请在 06 辅助功能 页面开启。"}
-            gear_alt = int(max(30, min(200, float(al_cfg.get("gear_deploy_alt_m", 80) or 80))))
-            self._autoland = {
-                "active": True,
-                "stage": "approach",
-                "decel_guided": False,
-                "gear_triggered_at": -1e9,
-                "landed_since": None,
-                "engine_triggered": False,
-            }
-            msg = f"收到，已切入辅助降落程序，请保持减速对准下滑道，离地{gear_alt}米将自动部署起落架。"
-            self._log("info", "action", msg)
-            return {"ok": True, "message": msg}
-
-    def cancel_auto_landing(self) -> dict:
-        with self._lock:
-            was_active = bool(self._autoland.get("active"))
-            self._autoland = {
-                "active": False,
-                "stage": "idle",
-                "decel_guided": False,
-                "gear_triggered_at": -1e9,
-                "landed_since": None,
-                "engine_triggered": False,
-            }
-        msg = "已取消辅助降落程序，控制权交还手动驾驶。" if was_active else "当前未处于辅助降落程序。"
-        self._log("info", "action", msg)
-        return {"ok": True, "message": msg}
-
-    def _run_autoland_action_async(
-        self,
-        action_names: tuple[str, ...],
-        controller,
-        issued_at: float,
-        suppress_key: str,
-        *,
-        field: str = "",
-        desired: bool | None = None,
-    ) -> None:
-        def _worker() -> None:
-            last_msg = ""
-            for act in action_names:
-                cmd = ai_brain.Command(act, field, desired) if field else ai_brain.Command(act)
-                res = self._perform(cmd, controller, issued_at)
-                last_msg = str(res.get("message") or "")
-                if res.get("ok"):
-                    with self._lock:
-                        self._alerts.suppress_state_announcement(suppress_key, 4.0)
-                    return
-            if last_msg:
-                self._log("warn", "action", f"辅助降落动作({action_names[0]})未成功：{last_msg}")
-
-        threading.Thread(target=_worker, daemon=True, name="VerseAutoLandAct").start()
-
-    def _tick_autoland_unlocked(self, snapshot: dict, controller) -> list[str]:
-        al = self._autoland
-        if not al.get("active") or not snapshot.get("connected") or snapshot.get("pilot") is not True:
-            return []
-        al_cfg = self._cfg.get("auto_landing") or {}
-        if al_cfg.get("enabled", True) is False:
-            al["active"] = False
-            al["stage"] = "idle"
-            return []
-        now = time.monotonic()
-        gear_alt = max(30.0, min(200.0, float(al_cfg.get("gear_deploy_alt_m", 80) or 80)))
-        auto_eng_off = bool(al_cfg.get("auto_engine_off", True))
-        alt = snapshot.get("altitude_m")
-        spd = snapshot.get("speed_mps") or 0.0
-        gear_down = snapshot.get("landing_gear_down")
-        is_landed = snapshot.get("is_landed") is True
-        eng_on = snapshot.get("engines_powered")
-        speeches: list[str] = []
-
-        # Stage 1 -> 2: Continuously monitor telemetry from initiation until landing_gear_down == True
-        # Never give up mid-approach; only advance to gear_deployed once telemetry confirms gear is down.
-        if al["stage"] in ("approach", "gear_requested") and not is_landed:
-            if not al["decel_guided"] and spd >= 90.0:
-                al["decel_guided"] = True
-                speeches.append("当前空速偏高，已进入下滑道引导，请提前减速进近。")
-            if snapshot.get("master_mode") == "navigation" and not al.get("nav_warned"):
-                al["nav_warned"] = True
-                speeches.append("当前处于导航模式，请切回战斗模式以便部署起落架。")
-            # Strict user rule:
-            # 1) Planet (altitude_m available): wait and ONLY deploy when altitude_m <= gear_alt (default 80m).
-            # 2) Space / station (altitude_m is None): do NOT deploy immediately; wait and ONLY deploy once PROX warning lights up.
-            in_planet_band = alt is not None and alt <= gear_alt
-            raw_warns = snapshot.get("warnings") or ()
-            in_space_prox_band = alt is None and any(w in ("PROX", "PROX_CRITICAL") for w in raw_warns)
-            cur_mode = snapshot.get("master_mode")
-            # Re-arm retry window whenever a new proximity/mode-switch trigger occurs while still waiting for gear
-            new_prox_trigger = in_space_prox_band and not al.get("prev_prox_band")
-            exited_nav = al.get("prev_master_mode") == "navigation" and cur_mode != "navigation"
-            al["prev_prox_band"] = in_space_prox_band
-            al["prev_master_mode"] = cur_mode
-            if al["stage"] == "gear_requested" and (new_prox_trigger or exited_nav):
-                al["gear_retries"] = 0
-                al["gear_warned_timeout"] = False
-            if gear_down is True:
-                al["stage"] = "gear_deployed"
-            elif (in_planet_band or in_space_prox_band) and gear_down is False and controller is not None:
-                retries = int(al.get("gear_retries", 0))
-                if al["stage"] == "approach" and (now - al["gear_triggered_at"]) >= 2.5:
-                    al["gear_triggered_at"] = now
-                    al["stage"] = "gear_requested"
-                    al["gear_retries"] = 0
-                    al["gear_warned_timeout"] = False
-                    self._run_autoland_action_async(
-                        ("landing_gear_deploy", "landing_gear_toggle"),
-                        controller,
-                        now,
-                        "gear",
-                        field="landing_gear_down",
-                        desired=True,
-                    )
-                    if in_space_prox_band:
-                        speeches.append("太空无高度读数，已检测到碰撞预警，正在为您自动部署起落架。")
-                    else:
-                        speeches.append("已进入进近高度，正在为您自动部署起落架，请保持低速平稳接地。")
-                elif al["stage"] == "gear_requested" and retries < 4 and (now - al["gear_triggered_at"]) >= 2.2:
-                    al["gear_triggered_at"] = now
-                    al["gear_retries"] = retries + 1
-                    self._run_autoland_action_async(
-                        ("landing_gear_deploy", "landing_gear_toggle"),
-                        controller,
-                        now,
-                        "gear",
-                        field="landing_gear_down",
-                        desired=True,
-                    )
-                    self._log("info", "action", "持续监测中：起落架仍未展开，正在通过官方接口重试。")
-                elif (
-                    al["stage"] == "gear_requested"
-                    and retries >= 4
-                    and not al.get("gear_warned_timeout")
-                    and (now - al["gear_triggered_at"]) >= 2.5
-                ):
-                    al["gear_warned_timeout"] = True
-                    speeches.append("起落架未能自动展开，请手动放下起落架！")
-
-        # Stage 3: Touchdown confirmed (>=0.8s settled & speed <2.5 m/s) -> auto-shutdown engines only (keep power!)
-        if is_landed and snapshot.get("speed_mps") is not None and spd < 2.5:
-            if al["landed_since"] is None:
-                al["landed_since"] = now
-            elif (now - al["landed_since"]) >= 0.8 and not al["engine_triggered"]:
-                al["engine_triggered"] = True
-                al["active"] = False
-                al["stage"] = "idle"
-                if auto_eng_off and eng_on is True and controller is not None:
-                    self._run_autoland_action_async(("engines_off", "engines_toggle"), controller, now, "engines")
-                    speeches.append("已安全着陆，引擎已自动关闭，主电源保持在线，辅助降落程序完成。")
-                else:
-                    speeches.append("已安全着陆，辅助降落程序完成。")
-        else:
-            al["landed_since"] = None
-        return speeches
-
-    def trigger_action_from_mobile(self, action_name: str) -> dict:
-        res = self.trigger_action(action_name)
-        msg = res.get("message") or ""
-        if msg:
-            with self._lock:
-                self._speech.say(msg, ttl=15, priority=1)
-        return res
-
-    def _new_ptt(self):
-        ctrl = self._cfg.get("controls", {})
-        models_dir = self.config_path.resolve().parent / "models"
-        lang = str(ctrl.get("recognition_language") or "zh").strip().lower()
-        model_name = str(ctrl.get("whisper_model") or "base").strip() or "base"
-        if lang.startswith("en") and model_name == "base":
-            en_dir = models_dir / "base.en"
-            en_hf = models_dir / "models--Systran--faster-whisper-base.en"
-            if en_dir.is_dir() or en_hf.is_dir():
-                model_name = "base.en"
-        local_dir = models_dir / model_name
-        resolved = str(local_dir) if (local_dir / "model.bin").is_file() else model_name
-        return ai_brain.PushToTalk(
-            model_path=resolved,
-            download_root=models_dir,
-            input_device=ctrl.get("mic_device"),
-            language=lang,
-        )
+            if action == "stop":
+                self._autoland = {"active": False, "stage": "idle"}
+                return {"ok": True, "message": "已关闭辅助降落提示。"}
+            if action != "start" or self._cfg.get("auto_landing", {}).get("enabled") is False:
+                return {"ok": False, "message": "辅助降落提示未开启。"}
+            if not self._fresh() or self._state.get("pilot") is not True:
+                return {"ok": False, "message": "请在驾驶席连接遥测后开启辅助降落提示。"}
+            self._autoland = {"active": True, "stage": "approach", "ship": self._landing_context(self._state),
+                              "speed_warned": False, "nav_warned": False, "gear_warned": False, "landed_since": None}
+            return {"ok": True, "message": "辅助降落提示已开启，请手动操作起落架和引擎。"}
 
     @staticmethod
-    def extract_wake_command(text: str, wake_words: str) -> tuple[bool, str]:
-        """Match configured wake-word prefix (case-insensitive) and return (matched, command)."""
-        raw = (text or "").strip()
-        if not raw:
-            return False, ""
-        words = [w.strip() for w in re.split(r"[,，、;\s]+", str(wake_words or "")) if w.strip()]
-        if not words:
-            return False, ""
-        # Check prefix (allowing optional filler like '你好/嘿/Hey ' up to 4 chars)
-        for w in sorted(words, key=len, reverse=True):
-            pat = rf"^(?:你好|嗨|嘿|喂|hey\s+|hi\s+|ok\s+)?[\s,，。！!？?]*({re.escape(w)})[\s,，。！!？?:：]*(.*)$"
-            m = re.match(pat, raw, re.I)
-            if m:
-                return True, (m.group(2) or "").strip()
-        return False, ""
+    def _landing_context(snapshot):
+        return (snapshot.get("ship_class"), snapshot.get("ship_name"), snapshot.get("player_name"))
 
-    def _start_wakeword_listener(self):
-        self._stop_wakeword_listener()
-        ctrl = self._cfg.get("controls", {})
-        if str(ctrl.get("wake_mode") or "ptt").strip().lower() != "wakeword":
-            return
-        self._wake_stop = threading.Event()
-        stop_ev = self._wake_stop
-        mic_dev = ctrl.get("mic_device")
+    def _tick_landing_hint_unlocked(self, snapshot: dict) -> list[str]:
+        state = self._autoland
+        if not state["active"]:
+            return []
+        if (not snapshot.get("connected") or snapshot.get("pilot") is not True or
+                self._landing_context(snapshot) != state.get("ship") or
+                self._cfg.get("auto_landing", {}).get("enabled") is False):
+            self._autoland = {"active": False, "stage": "idle"}
+            return []
+        speed = snapshot.get("speed_mps")
+        now = time.monotonic()
+        if snapshot.get("is_landed") is True and speed is not None and speed < 2.5:
+            state["landed_since"] = now if state["landed_since"] is None else state["landed_since"]
+            if now - state["landed_since"] >= 0.8:
+                self._autoland = {"active": False, "stage": "landed"}
+                return ["已安全着陆，请按需要手动关闭引擎。"]
+            return []
+        state["landed_since"] = None
+        messages = []
+        if speed is not None and speed >= 90 and not state["speed_warned"]:
+            state["speed_warned"] = True
+            messages.append("当前空速偏高，请提前减速进近。")
+        if snapshot.get("master_mode") == "navigation" and not state["nav_warned"]:
+            state["nav_warned"] = True
+            messages.append("当前处于导航模式，请检查起落架部署条件。")
+        altitude = snapshot.get("altitude_m")
+        limit = max(30, min(200, self._cfg.get("auto_landing", {}).get("gear_deploy_alt_m", 80)))
+        proximity = any(w in ("PROX", "PROX_CRITICAL") for w in snapshot.get("warnings") or ())
+        if snapshot.get("landing_gear_down") is True:
+            state["stage"] = "gear_deployed"
+        elif (altitude is not None and altitude <= limit) or (altitude is None and proximity):
+            state["stage"] = "gear_check"
+            if not state["gear_warned"]:
+                state["gear_warned"] = True
+                messages.append("进入进近区，请手动确认并放下起落架。")
+        return messages
 
-        def _loop():
-            try:
-                import numpy
-                import sounddevice
-            except Exception:
-                return
-            buf = []
-            speaking = False
-            silent_frames = 0
-            rms_thresh = 0.015
+    def speak_text(self, text: str, ttl: float = 20, priority: int = 2) -> dict:
+        with self._lock:
+            if self._cfg["starvoice"].get("squad_alerts", True) is False:
+                return {"ok": False, "message": "小队播报已关闭"}
+            clean = ai_brain.redact(str(text or "").strip()[:300], self._cfg)
+            accepted = bool(clean and self._speech.say(clean, ttl=max(1, min(float(ttl), 120)),
+                                                       priority=max(1, min(int(priority), 2))))
+            return {"ok": accepted, "message": "已加入语音队列" if accepted else "语音静音或设备不可用"}
 
-            def _cb(indata, frames, timing, status):
-                nonlocal speaking, silent_frames
-                if stop_ev.is_set() or self._ptt_status in ("listening", "transcribing"):
-                    buf.clear()
-                    speaking = False
-                    silent_frames = 0
+    def _begin_dialogue(self):
+        # #18 的轮次隔离。仅在播放设备接受播报后产生 reply，绝不模拟唤醒或识别。
+        with self._turn_lock:
+            self._turn += 1
+            turn = self._turn
+        ended = False
+        seq = 0
+
+        def emit(phase, text=None, level=None):
+            nonlocal ended, seq
+            with self._turn_lock:
+                if ended or turn != self._turn or self.dialogue_sink is None:
                     return
-                chunk = indata[:, 0].copy()
-                rms = float(numpy.sqrt(numpy.mean(chunk * chunk)))
-                if rms >= rms_thresh:
-                    speaking = True
-                    silent_frames = 0
-                    if len(buf) < 45:  # up to 4.5s
-                        buf.append(chunk)
-                elif speaking:
-                    silent_frames += 1
-                    buf.append(chunk)
-                    if silent_frames >= 7:  # ~0.7s silence -> flush
-                        clip = list(buf)
-                        buf.clear()
-                        speaking = False
-                        silent_frames = 0
-                        if len(clip) >= 5:
-                            audio = numpy.concatenate(clip)
-                            threading.Thread(
-                                target=self._handle_wake_clip,
-                                args=(audio,),
-                                daemon=True,
-                                name="VerseWakeTranscribe",
-                            ).start()
+                if phase == "end":
+                    ended = True
+                seq += 1
+                packet = {"phase": phase, "turn": turn, "seq": seq, "at": int(time.time()*1000),
+                          "source": "speech"}
+                if text is not None:
+                    packet["text"] = ai_brain.redact(str(text), self._cfg)[:320]
+                if level is not None:
+                    packet["level"] = round(max(0, min(1, float(level))), 3)
+                self.dialogue_sink(packet)
+        return emit
 
-            kwargs = {"samplerate": 16000, "channels": 1, "dtype": "float32", "blocksize": 1600, "callback": _cb}
-            if mic_dev is not None and mic_dev != "":
-                kwargs["device"] = int(mic_dev)
+    def _new_speech(self):
+        return SpeechQueue(self._cfg.get("tts"), lambda msg: self._log("warn", "fast", msg),
+                           dialogue_factory=self._begin_dialogue, state_dir=self.config_path.resolve().parent,
+                           queue_sink=self._emit_speech_queue)
+
+    def _emit_speech_queue(self, snapshot: dict) -> None:
+        # 17.0.6-Alpha1261230_8 T09g：SpeechQueue 重建后仍指向当前 worker 注入的 sink。
+        sink = getattr(self, "queue_sink", None)
+        if sink is not None:
             try:
-                with sounddevice.InputStream(**kwargs):
-                    while not stop_ev.wait(0.2):
-                        pass
+                sink(snapshot)
             except Exception:
                 pass
 
-        self._wake_thread = threading.Thread(target=_loop, daemon=True, name="VerseWakeWord")
-        self._wake_thread.start()
-
-    def _handle_wake_clip(self, audio):
-        text = self._ptt.transcribe_audio(audio)
-        if not text:
-            return
+    def speech_snapshot(self) -> dict:
+        """state 接口兜底用的最新队列快照（事件可能丢，这里每次都取实时值）。"""
         with self._lock:
-            ctrl = self._cfg.get("controls", {})
-            if str(ctrl.get("wake_mode") or "ptt").strip().lower() != "wakeword":
-                return
-            wake_words = ctrl.get("wake_words") or "北辰, 副驾, 领航员, Jarvis"
-            lang = str(ctrl.get("recognition_language") or "zh").lower()
-        matched, cmd = self.extract_wake_command(text, wake_words)
-        if not matched:
-            return
-        _beep(960, 50)
-        if cmd:
-            self._log("info", "ai", f"唤醒词指令：{cmd}")
-            self.ask_copilot(cmd)
-        else:
-            ack = "Listening, Commander." if lang.startswith("en") else "我在，请讲。"
-            with self._lock:
-                self._log("ai", "ai", ack)
-                self._speech.say(ack, ttl=15, priority=1)
-
-    def _stop_wakeword_listener(self):
-        self._wake_stop.set()
-        t, self._wake_thread = self._wake_thread, None
-        if t and t is not threading.current_thread():
-            t.join(timeout=0.6)
-
-    def _start_ptt_listener(self):
-        if os.name != "nt":
-            return
-        ctrl = self._cfg.get("controls", {})
-        mode = str(ctrl.get("wake_mode") or ("ptt" if ctrl.get("ptt_enabled", True) else "off")).strip().lower()
-        self._stop_ptt_listener()
-        if mode == "off" or ctrl.get("ptt_enabled", True) is False and mode != "wakeword":
-            self._ptt_status = "disabled"
-            return
-        self._ptt_status = "ready"
-        keys = _parse_ptt_keys(ctrl.get("ptt_hotkey") or "V")
-        if keys:
-            self._ptt_stop = threading.Event()
-            stop_ev = self._ptt_stop
-
-            def _poll():
-                user32 = ctypes.windll.user32
-                held = False
-                while not stop_ev.wait(0.025):
-                    pressed = all(bool(user32.GetAsyncKeyState(vk) & 0x8000) for vk in keys)
-                    if pressed and not held:
-                        held = True
-                        self.ptt_press()
-                    elif not pressed and held:
-                        held = False
-                        threading.Thread(target=self.ptt_release, daemon=True, name="VersePTTTranscribe").start()
-
-            self._ptt_thread = threading.Thread(target=_poll, daemon=True, name="VersePTTKey")
-            self._ptt_thread.start()
-        if mode == "wakeword":
-            self._start_wakeword_listener()
-
-    def _stop_ptt_listener(self):
-        self._stop_wakeword_listener()
-        self._ptt_stop.set()
-        t, self._ptt_thread = self._ptt_thread, None
-        if t and t is not threading.current_thread():
-            t.join(timeout=0.5)
+            speech = self._speech
+        if speech is None:
+            return {"seq": 0, "queue": [], "current": ""}
         try:
-            self._ptt.close()
+            return speech.snapshot()
         except Exception:
-            pass
+            return {"seq": 0, "queue": [], "current": ""}
 
-    def ptt_press(self) -> dict:
-        with self._lock:
-            if self._ptt_status == "listening":
-                return {"ok": True, "status": "listening"}
-            ok = self._ptt.press()
-            if ok:
-                self._ptt_status = "listening"
-                _beep(880, 55)
-                return {"ok": True, "status": "listening"}
-            self._ptt_status = "unavailable"
-            self._log("warn", "ai", "麦克风或 Faster-Whisper 不可用，请检查设备与依赖。")
-            return {"ok": False, "status": "unavailable"}
-
-    def ptt_release(self) -> dict:
-        with self._lock:
-            if self._ptt_status != "listening":
-                return {"ok": False, "text": "", "status": self._ptt_status}
-            self._ptt_status = "transcribing"
-        _beep(660, 45)
-        text = self._ptt.release()
-        with self._lock:
-            self._ptt_status = "ready"
-            self._ptt_last_text = text
-        if not text:
-            return {"ok": False, "text": "", "message": "未检测到有效语音。"}
-        self._log("info", "ai", f"驾驶员(语音)：{text}")
-        res = self.ask_copilot(text)
-        return {"ok": res.get("ok", False), "text": text, "reply": res.get("reply", "")}
-
-    def list_microphones(self) -> list[dict]:
-        return ai_brain.list_input_devices()
-
-    def _new_speech(self):
-        return SpeechQueue(self._cfg.get("tts"), lambda msg: self._log("warn", "fast", msg))
 
     def _log(self, level, source, message):
         with self._lock:
             self._logs.append({"ts": time.strftime("%H:%M:%S"), "level": level,
                                "source": source, "message": ai_brain.redact(message, self._cfg)})
 
-    def _on_frame(self, client, snapshot, controller):
+    def _on_frame(self, client, snapshot, session):
         with self._lock:
             if client is not self._client:
                 return
-            if controller is not self._actions:
-                self._actions = controller
+            if session is not self._session:
+                self._session = session
+                self._autoland = {"active": False, "stage": "idle"}
+                self._speech.keep_components(())
                 self._alerts = FastAlerts(self._cfg.get("alert_thresholds"))
-                if controller.list_failed:
-                    self._log("warn", "action", "未获取官方动作列表，已禁用 gRPC 动作。")
             if snapshot["status_text"] != self._state["status_text"]:
                 self._log("info" if snapshot["connected"] else "warn", "sys", snapshot["status_text"])
             snapshot["ship_name"] = ai_brain.redact(snapshot["ship_name"], self._cfg)
-            messages = self._alerts.evaluate(snapshot)
-            autoland_msgs = self._tick_autoland_unlocked(snapshot, controller)
+            active_lights = ()
+            try:
+                messages = self._alerts.evaluate(snapshot)
+                if snapshot["connected"] and self._cfg["alert_thresholds"].get("enable_warning_lights", True):
+                    active_lights = self._alerts.warnings
+            except Exception as exc:
+                # 单个告警评估异常绝不能杀死遥测线程，否则内核仍在线、试听正常，但所有自动播报都停止。
+                self._log("error", "fast", f"告警评估异常（已跳过本帧）：{type(exc).__name__}: {exc}")
+                messages = []
+            self._speech.keep_components(active_lights)
+            autoland_msgs = self._tick_landing_hint_unlocked(snapshot)
             if autoland_msgs:
                 messages = list(messages) + autoland_msgs
             snapshot["warnings"] = list(self._alerts.warnings)
@@ -1171,32 +710,47 @@ class VerseBridge:
                 }
             self._state = snapshot
             self._last_frame = time.monotonic()
-            if self._mobile is not None:
-                try:
-                    self._mobile.publish_snapshot(snapshot, getattr(client, "starbox_frame", None), controller)
-                except Exception:
-                    pass
             # Silent automatic fallback: simulated warnings must not sound like live ones.
+            # 17.0.6Sigma-r2：彻底移除全局 5 秒播报闸门；事件/模式/登船/紧急/高度各自直接入队，
+            # 高频持续告警由 FastAlerts 的逐项频率计时器控制。
             if snapshot["connected"]:
-                for message in messages:
+                urgent_terms = (
+                    "生命值", "血氧", "濒临失效", "导弹", "雷达锁定", "雷达照射", "受击", "拉起", "撞地", "碰撞预警",
+                    "黑视", "红视", "松杆", "损毁", "严重受损", "受损失效", "异常自转",
+                    "震荡自转", "力矩失衡", "疑似起火", "座舱起火", "引擎故障", "电源故障",
+                    "下沉率过大", "不要下沉", "生命维持系统受损", "重力发生器受损",
+                    "驾驶员已倒地", "高度过低", "下降速率偏高", "请放下起落架",
+                )
+                def _msg_rank(m):
+                    if any(k in m for k in urgent_terms):
+                        return -1
+                    if "检测到已登舰" in m or "欢迎登舰" in m or "欢迎登船" in m:
+                        return 0
+                    if ("已切换至导航模式" in m) or ("已切回战斗模式" in m):
+                        return 1
+                    if "已安全着陆" in m:
+                        return 2
+                    if any(k in m for k in ("请检查补给品", "交通委", "航道千万条", "道路千万条", "武器自检", "飞船系统正在自检", "自检完成")):
+                        return 4
+                    if any(k in m for k in ("已锁定 ", "校准完成", "跃迁", "后抵达", "已抵达 ")):
+                        return 5
+                    if m.startswith("高度") and not any(k in m for k in ("过低", "起落架")):
+                        return 6
+                    return 7
+                for message in sorted(messages, key=_msg_rank):
                     self._log("warn", "fast", message)
-                    now_say = time.monotonic()
-                    if now_say - self._last_alert_say_at < 5.0:
-                        # Strict alert cadence: at most one alert announcement in any 5 s window.
-                        continue
-                    self._last_alert_say_at = now_say
-                    is_alt = message.startswith("高度")
+                    is_alt = message.startswith("高度") and not any(k in message for k in ("过低", "起落架"))
                     is_landed_msg = "已安全着陆" in message
                     is_mode_switch = ("已切换至导航模式" in message) or ("已切回战斗模式" in message)
+                    is_boarding = ("检测到已登舰" in message) or ("欢迎登舰" in message) or ("欢迎登船" in message)
+                    is_boarding_event = is_boarding or any(k in message for k in (
+                        "请检查补给品", "交通委", "航道千万条", "道路千万条", "武器自检", "飞船系统正在自检", "自检完成",
+                    ))
                     qt_kws = ("已锁定 ", "校准完成", "跃迁", "后抵达", "已抵达 ")
                     is_qt_msg = (not is_mode_switch) and any(k in message for k in qt_kws)
-                    is_urgent = any(k in message for k in (
-                        "生命值", "血氧", "濒临失效", "导弹", "受击", "立即拉起", "撞地", "碰撞预警",
-                        "黑视", "红视", "松杆", "损毁", "严重受损", "受损失效",
-                        "异常自转", "震荡自转", "力矩失衡", "疑似起火",
-                    ))
+                    is_urgent = any(k in message for k in urgent_terms)
                     is_gpws_sfx = any(k in message for k in (
-                        "立即拉起", "撞地", "碰撞预警", "下降速率偏高", "不要下沉", "请放下起落架",
+                        "立即拉起", "撞地", "碰撞预警", "下降速率偏高", "不要下沉", "请放下起落架", "高度过低",
                     ))
                     # Aviation EGPWS style: play Whoop-Whoop simultaneously with altitude callouts when descending fast
                     fast_descent_alt = (
@@ -1206,96 +760,116 @@ class VerseBridge:
                             or (snapshot.get("vertical_speed_mps") is not None and snapshot.get("vertical_speed_mps") <= -12.0)
                         )
                     )
-                    if is_landed_msg:
-                        self._sfx.play("touchdown")
-                        self._speech.say(
+                    spoken = False
+                    # 17.0.6-Alpha1261230_8 T09f：把 FastAlerts 带出的告警来源码传给队列做同源压缩。
+                    say_code = getattr(message, "code", None)
+                    if is_boarding or is_boarding_event:
+                        # 登船欢迎/彩蛋/补给检查：每次入座事件必播；r19：只有欢迎语可打断当前播报，
+                        # 彩蛋/装备检查/自检开始/自检完成只排队，确保含船名的欢迎语整句播完、不被自检语音切断。
+                        spoken = self._speech.say(
                             message,
-                            ttl=5.0,
+                            ttl=45.0,
                             priority=0,
-                            replace_same_priority=True,
+                            replace_same_priority=False,
+                            interrupt_current=is_boarding,
+                            interrupt_lower_only=True,
+                            alert=False,
+                            code=say_code,
+                        )
+                    elif is_landed_msg:
+                        self._sfx.play("touchdown")
+                        spoken = self._speech.say(
+                            message,
+                            ttl=6.0,
+                            priority=0,
+                            replace_same_priority=False,
                             drop_keywords=("高度", "下降", "拉起", "撞地", "碰撞预警", "已离地升空"),
                             interrupt_current=True,
-                            alert=True,
+                            interrupt_lower_only=True,
+                            alert=False,
+                            code=say_code,
                         )
                     elif is_mode_switch:
-                        self._speech.say(
+                        # 模式切换优先于普通播报，保留飞行紧急警告。
+                        spoken = self._speech.say(
                             message,
-                            ttl=5.0,
-                            priority=0,
-                            replace_same_priority=True,
-                            drop_keywords=("护盾", "武器", "已切换至导航模式", "已切回战斗模式"),
-                            interrupt_current=True,
-                            alert=True,
-                        )
-                    elif is_urgent:
-                        if is_gpws_sfx:
-                            self._sfx.play("gpws")
-                        elif "敌方导弹" in message:
-                            self._sfx.play("rwr_missile")
-                        elif "导弹锁定" in message or "雷达锁定" in message or "雷达照射" in message:
-                            self._sfx.play("rwr_lock")
-                        # Stack urgent damage/RWR alerts sequentially so they never overwrite or cut off each other;
-                        # still interrupts lower-priority background chatter immediately!
-                        self._speech.say(
-                            message,
-                            ttl=9.0,
+                            ttl=10.0,
                             priority=0,
                             replace_same_priority=False,
                             interrupt_current=True,
                             interrupt_lower_only=True,
-                            alert=True,
+                            alert=False,
+                            code=say_code,
                         )
+                    elif is_urgent:
+                        spoken = self._speech.say(
+                            message,
+                            ttl=12.0,
+                            priority=-1,
+                            replace_same_priority=False,
+                            interrupt_current=True,
+                            interrupt_lower_only=True,
+                            alert=False,
+                            code=say_code,
+                        )
+                        if spoken:
+                            if is_gpws_sfx:
+                                self._sfx.play("gpws")
+                            elif "敌方导弹" in message:
+                                self._sfx.play("rwr_missile")
+                            elif "导弹锁定" in message or "雷达锁定" in message or "雷达照射" in message:
+                                self._sfx.play("rwr_lock")
                     elif is_qt_msg:
                         self._speech.say(
                             message,
-                            ttl=6.0,
+                            ttl=7.0,
                             priority=1,
                             drop_keywords=qt_kws,
                             interrupt_if_matching=qt_kws,
                             interrupt_current=False,
-                            alert=True,
+                            alert=False,
+                            code=say_code,
                         )
                     elif is_alt:
-                        if fast_descent_alt:
-                            self._sfx.play("gpws")
-                        self._speech.say(
+                        spoken = self._speech.say(
                             message,
-                            ttl=1.8,
+                            ttl=4.0,
                             priority=1,
-                            replace_same_priority=True,
-                            interrupt_current=False,
-                            alert=True,
+                            replace_same_priority=False,
+                            interrupt_current=True,
+                            interrupt_lower_only=True,
+                            alert=False,
+                            code=say_code,
                         )
-                    else:
-                        if is_gpws_sfx:
+                        if spoken and fast_descent_alt:
                             self._sfx.play("gpws")
-                        elif "敌方导弹" in message:
-                            self._sfx.play("rwr_missile")
-                        elif "导弹锁定" in message or "雷达锁定" in message or "雷达照射" in message:
-                            self._sfx.play("rwr_lock")
-                        self._speech.say(
+                    else:
+                        spoken = self._speech.say(
                             message,
                             ttl=120.0,
                             priority=2,
                             replace_same_priority=False,
                             interrupt_current=False,
                             alert=True,
+                            code=say_code,
                         )
+                        if spoken and is_gpws_sfx:
+                            self._sfx.play("gpws")
 
     def _fresh(self):
-        return (self._actions is not None
+        # 只看遥测帧新鲜度：动作清单拉取失败不应被判成“遥测未连接”。
+        return (self._last_frame > 0
+                and self._state.get("connected") is True
                 and time.monotonic() - self._last_frame < STALE_SECONDS)
 
     def get_state(self) -> dict:
         with self._lock:
             state = deepcopy(self._state)
             state["recent_logs"] = deepcopy(list(self._logs))
-            state["available_actions"] = (
-                self._actions.available(pilot=state["pilot"]) if self._fresh() else [])
-            state["ptt_status"] = self._ptt_status
-            state["ptt_last_text"] = self._ptt_last_text
             state["mobile_bridge"] = self.get_mobile_bridge_info()
-            stage_labels = {"idle": "待命", "approach": "下滑道进近中", "gear_deployed": "起落架已部署 · 等待接地"}
+            if not self._fresh():
+                self._autoland = {"active": False, "stage": "idle"}
+            stage_labels = {"idle": "待命", "approach": "下滑道进近中", "gear_check": "请检查起落架", "gear_deployed": "起落架已部署 · 等待接地", "landed": "已着陆"}
             state["auto_landing"] = {
                 "active": bool(self._autoland.get("active")),
                 "stage": self._autoland.get("stage", "idle"),
@@ -1310,71 +884,49 @@ class VerseBridge:
             if self._client:
                 self.stop()
             with self._lock:
-                if not mock and not (self._cfg.get("passphrase") or "").strip() and self._cfg.get("auto_detect_passphrase"):
-                    try:
-                        from .mobile_bridge import find_sc_passphrase
-                        auto_pp = find_sc_passphrase()
-                        if auto_pp:
-                            self._cfg["passphrase"] = auto_pp
-                            self._log("info", "sys", "已自动从游戏配置读取遥测口令。")
-                    except Exception:
-                        pass
                 client = TelemetryClient(
-                    self._cfg, lambda state, actions: self._on_frame(client, state, actions),
+                    self._cfg, lambda state, session: self._on_frame(client, state, session),
                     mock=bool(mock))
                 self._client = client
             client.start()
-            self._start_ptt_listener()
             return {"ok": True, "mode": self.get_state()["mode"]}
 
     def stop(self) -> dict:
         with self._lifecycle:
             with self._lock:
                 client, self._client = self._client, None
-                if self._actions:
-                    self._actions.close()
-                self._actions = None
+                self._session = None
+                self._last_frame = 0
+                self._autoland = {"active": False, "stage": "idle"}
                 self._state = empty_state()
-                if self._mobile is not None:
-                    self._mobile.publish_snapshot(self._state)
                 speech, self._speech = self._speech, self._new_speech()
                 if client:
                     self._log("info", "sys", "遥测监听已停止。")
             if client:
                 client.stop()
-            self._stop_ptt_listener()
             speech.close()
             return {"ok": True, "mode": "disconnected"}
 
     def reload_config(self) -> dict:
-        with self._lifecycle:
+        with self._lifecycle, self._lock:
             try:
-                cfg = _read_config(self.config_path)
-            except (ValueError, OSError):
-                self._log("warn", "sys", "配置读取失败，已保留原设置。")
-                return {"ok": False, "message": "配置读取失败。"}
-            with self._lock:
-                old, self._cfg = self._cfg, cfg
-                restart = self._client and any(
-                    cfg.get(k) != old.get(k) for k in
-                    ("telemetry_host", "telemetry_port", "passphrase", "controls"))
-                mock = self._client.mock if self._client else False
-                if cfg.get("alert_thresholds") != old.get("alert_thresholds"):
-                    self._alerts.update_config(cfg.get("alert_thresholds"))
-                speech = None
-                if cfg.get("tts") != old.get("tts"):
-                    speech, self._speech = self._speech, self._new_speech()
-                    self._sfx.update_config(cfg.get("tts"))
-                if cfg.get("controls") != old.get("controls"):
-                    self._ptt = self._new_ptt()
-            self._sync_mobile_bridge()
-            if speech:
-                speech.close()
-            if restart:
-                self.stop()
-                self.start(mock=mock)
-            elif self._client:
-                self._start_ptt_listener()
+                cfg = voice_config.read_config(self.config_path)
+            except (ValueError, OSError, OverflowError):
+                self._config_warning = "配置读取失败，已保留原设置。"
+                return {"ok": False, "message": self._config_warning}
+            for key in ("telemetry_host", "telemetry_port", "passphrase"):
+                cfg[key] = self._cfg.get(key)
+            previous = self._cfg
+            self._cfg = cfg
+            if cfg["alert_thresholds"] != previous["alert_thresholds"]:
+                self._alerts.update_config(cfg["alert_thresholds"])
+                if not cfg["alert_thresholds"].get("enable_warning_lights", True):
+                    self._speech.keep_components(())
+            if cfg["tts"] != previous["tts"]:
+                old, self._speech = self._speech, self._new_speech()
+                self._sfx.update_config(cfg["tts"])
+                old.close()
+            self._config_warning = ""
             return {"ok": True}
 
     def clear_speech(self) -> dict:
@@ -1383,12 +935,61 @@ class VerseBridge:
         self._log("info", "fast", "已停止当前播报并清空待播队列。")
         return {"ok": True, "message": "已停止当前播报并清空待播队列。"}
 
-    def test_tts(self, text: str = "VerseCopilot 语音副驾系统自检正常。") -> dict:
+    def test_tts(self, text: str = VOICE_TEST_TEXT) -> dict:
         with self._lock:
             ok = self._speech.say(ai_brain.redact(str(text or ""), self._cfg), ttl=35, priority=0, interrupt_current=True)
             message = "测试语音已排队。" if ok else "语音已静音、设备不可用或队列已满。"
             self._log("info" if ok else "warn", "fast", message)
             return {"ok": ok, "message": message}
+
+    def status_report(self) -> dict:
+        """一键播报飞船状态：按快照逐项生成状态文案并排队播报（人工触发，不占告警节流）。"""
+        # 刚连上游戏的瞬间可能尚未收到 Python 侧首帧；最多等 1.5 秒，不要误报“遥测未连接”。
+        # 注意：等待期间必须释放 self._lock，否则 _on_frame 无法写入首帧，会造成必然超时。
+        wait_until = time.monotonic() + 1.5
+        while True:
+            with self._lock:
+                if self._fresh():
+                    break
+            if time.monotonic() >= wait_until:
+                break
+            time.sleep(0.05)
+        with self._lock:
+            speech = self._speech
+            fresh = self._fresh()
+            state = deepcopy(self._state) if fresh else {"mode": "disconnected", "connected": False}
+        if speech is None or getattr(speech, "muted", False):
+            return {"ok": False, "speak_ok": False, "message": "语音已静音或不可用，请先开启语音播报。"}
+        if not fresh:
+            message = "遥测首帧尚未到达，请稍后再试。"
+            self._log("warn", "fast", message)
+            return {"ok": False, "speak_ok": False, "message": message}
+        segments = ai_brain.ship_status_segments(state)
+        queued = 0
+        for i, seg in enumerate(segments):
+            first = i == 0
+            ok = speech.say(
+                seg,
+                ttl=90.0,
+                priority=1,
+                replace_same_priority=first,
+                interrupt_current=first,
+                alert=False,
+            )
+            if ok:
+                queued += 1
+        if not queued:
+            message = "语音队列已满或设备不可用，未能播报飞船状态。"
+            self._log("warn", "fast", message)
+            return {"ok": False, "speak_ok": False, "message": message, "segments": []}
+        if not fresh:
+            message = "遥测未连接，状态未知。"
+        elif len(segments) > 1:
+            message = f"正在逐项播报飞船状态（共 {len(segments)} 段）。"
+        else:
+            message = "正在播报飞船状态。"
+        self._log("info", "fast", "已触发一键播报飞船状态。")
+        return {"ok": True, "speak_ok": True, "message": message, "segments": segments}
 
     def test_sfx(self, cue: str = "gpws") -> dict:
         ok = self._sfx.play(cue, force=True)
@@ -1404,77 +1005,4 @@ class VerseBridge:
             cfg.get("deepseek_api_key", "") if api_key is None else api_key,
             base_url or configured_url, model or cfg.get("deepseek_model") or ai_brain.DEFAULT_MODEL)
         self._log("ai" if result["ok"] else "warn", "ai", result["message"])
-        return result
-
-    def _perform(self, command, controller, issued_at):
-        if command.name == "start_auto_landing":
-            return self.start_auto_landing()
-        if command.name == "cancel_auto_landing":
-            return self.cancel_auto_landing()
-        with self._lock:
-            if (not self._fresh() or controller is not self._actions
-                    or time.monotonic() - issued_at > 10):
-                return {"ok": False, "message": "指令已过期或遥测连接已切换。"}
-            if command.field:
-                value = self._state.get(command.field)
-                if value is None:
-                    return {"ok": False, "message": "当前状态未知或正在切换，未执行。"}
-                if value == command.desired:
-                    if command.field == "landing_gear_down":
-                        msg = "起落架已处于部署状态，机长。" if command.desired else "起落架已收起，飞行姿态正常。"
-                    elif command.field == "lights_enabled":
-                        msg = "外部照明阵列已经开启。" if command.desired else "外部照明已经关闭。"
-                    else:
-                        msg = "当前已处于指定状态，无需重复切换。"
-                    return {"ok": True, "noop": True, "message": msg}
-            pilot = self._state["pilot"]
-        # Never hold the frame lock over an RPC or native input call.
-        res = controller.trigger(command.name, player_initiated=True, pilot=pilot)
-        if res.get("ok") and not res.get("simulated"):
-            suppress_map = {
-                "landing_gear_toggle": "gear",
-                "ship_lights_toggle": "lights",
-                "night_vision_on": "night_vision",
-                "night_vision_off": "night_vision",
-                "night_vision_toggle": "night_vision",
-                "vtol_toggle": "vtol",
-                "flight_ready": "engines",
-            }
-            if command.name in suppress_map:
-                with self._lock:
-                    self._alerts.suppress_state_announcement(suppress_map[command.name], 3.5)
-            if command.field == "landing_gear_down":
-                res["message"] = "起落架已部署，着陆姿态确认。" if command.desired else "起落架已收起，飞行姿态恢复。"
-            elif command.field == "lights_enabled":
-                res["message"] = "外部照明阵列已点亮。" if command.desired else "外部照明已关闭。"
-        return res
-
-    def ask_copilot(self, user_text: str) -> dict:
-        toggle_res = self._try_voice_toggle(user_text)
-        if toggle_res is not None:
-            with self._lock:
-                self._log("ai", "ai", toggle_res["reply"])
-                if not toggle_res.get("silent"):
-                    self._speech.say(toggle_res["reply"], ttl=60, priority=1)
-                    for extra_line in (toggle_res.get("extra_speeches") or ()):
-                        self._speech.say(extra_line, ttl=60, priority=2)
-            return toggle_res
-        with self._lock:
-            cfg, controller = self._cfg, self._actions
-            state = self.get_state()
-            issued_at = time.monotonic()
-        result = ai_brain.AIBrain(cfg).ask(
-            user_text, state, lambda cmd: self._perform(cmd, controller, issued_at))
-        with self._lock:
-            if cfg is self._cfg and controller is self._actions:
-                self._log("ai" if result["ok"] else "warn", "ai", result["reply"])
-                self._speech.say(result["reply"], ttl=60, priority=1)
-        return result
-
-    def trigger_action(self, action_name: str) -> dict:
-        with self._lock:
-            controller = self._actions
-            issued_at = time.monotonic()
-        result = self._perform(ai_brain.Command(action_name), controller, issued_at)
-        self._log("info" if result["ok"] else "warn", "action", result["message"])
         return result

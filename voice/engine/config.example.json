@@ -6,7 +6,7 @@
   "deepseek_base_url": "https://api.deepseek.com",
   "deepseek_model": "deepseek-flash",
   "offline_fallback": true,
-  "persona_prompt": "你是星际公民 5.0 飞船的冷静专业 AI 副驾 VerseCopilot。用简短、清晰、有沉浸感的中文无线电口吻汇报飞船状态与异常，绝不废话；严禁执行或建议任何自动化战斗操作，所有控船动作仅在驾驶员语音明确下达指令后执行。",
+  "persona_prompt": "星声播报本机遥测和告警。飞船操作始终由驾驶员手动完成。",
   "tts": {
     "engine": "edge_tts",
     "voice_name": "zh-CN-XiaoyiNeural",
@@ -17,12 +17,20 @@
     "mute": false
   },
   "alert_thresholds": {
-    "landing_callouts_m": [100, 50, 30, 20, 10, 5, 2],
+    "landing_callouts_m": [
+      100,
+      50,
+      30,
+      20,
+      10,
+      5,
+      2
+    ],
     "shield_low_pct": 35,
     "shield_critical_pct": 15,
     "hydrogen_fuel_low_pct": 25,
     "quantum_fuel_low_pct": 20,
-    "thirst_low_pct": 25,
+    "thirst_low_pct": 50,
     "hunger_low_pct": 25,
     "health_low_pct": 50,
     "health_alert_interval_s": 60.0,
@@ -40,7 +48,13 @@
     "prox_alert_interval_s": 5.0,
     "countermeasure_low_count": 2,
     "cooldown_seconds": 5.0,
-    "alert_frequency_s": 0,
+    "alert_frequency_s": 10,
+    "hf_alert_freqs": {
+      "HEALTH_LOW": 60,
+      "CABIN_COLD": 60,
+      "WEAPON_ALERT": 60,
+      "ENGINE_ALERT": 60
+    },
     "fast_refresh_ms": 100,
     "slow_refresh_ms": 1500,
     "urgent_health_interrupt": true,
@@ -53,9 +67,20 @@
     "enable_countermeasure_alerts": true
   },
   "controls": {
-    "ptt_enabled": true,
+    "ptt_enabled": false,
     "ptt_hotkey": "V",
-    "whisper_model": "base",
-    "mic_device": null
+    "mic_device": null,
+    "wake_mode": "off"
+  },
+  "auto_detect_passphrase": false,
+  "starbox_voice_schema": 2,
+  "auto_landing": {
+    "enabled": true,
+    "gear_deploy_alt_m": 80,
+    "auto_engine_off": false,
+    "auto_gear": false
+  },
+  "mobile_bridge": {
+    "enabled": false
   }
 }

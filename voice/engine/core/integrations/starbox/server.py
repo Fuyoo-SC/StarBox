@@ -200,7 +200,11 @@ def find_sc_passphrase(extra_paths: list[Path | str] | None = None) -> str:
 
     env_override = (os.environ.get("SC_ATTRIBUTES") or "").strip()
     if env_override:
-        candidates.append(Path(env_override))
+        # 显式 SC_ATTRIBUTES 必须最优先（文件或安装根目录均可），不能被自动探测路径抢先。
+        ep = Path(env_override)
+        if ep.is_dir():
+            ep = ep / attr_rel
+        candidates.insert(0, ep)
 
     # Explicit custom layout requested
     candidates.append(Path(r"C:\Program Files\Roberts Space Industries\StarCitizen\LIVE") / attr_rel)
@@ -625,6 +629,29 @@ def _wire_frame(proto_frame, snapshot):
     return data
 
 
+def _weapons_frame_json(wpn: dict[str, Any], wpn_items: list[dict[str, Any]], cm_list: list[dict[str, Any]]) -> dict[str, Any]:
+    """17.0.6Sigma-r16：遥测帧补上 weapons.settings，否则前端/安卓永远拿不到交错开火等武器设置，
+    按键状态恒为「—」、点击也不会被点亮，表现就是「交错开火键功能未实现」。"""
+    out: dict[str, Any] = {
+        "presetName": wpn.get("preset") or "",
+        "weapons": wpn_items,
+        "countermeasures": cm_list,
+    }
+    ws = wpn.get("settings")
+    if isinstance(ws, dict):
+        out["settings"] = {
+            "fallbackConvergenceDistance": bool(ws.get("fallback_convergence_distance", False)),
+            "magnifiedUi": bool(ws.get("magnified_ui", False)),
+            "precisionLines": bool(ws.get("precision_lines", False)),
+            "staggeredFire": bool(ws.get("staggered_fire", False)),
+            "useLagPips": bool(ws.get("use_lag_pips", False)),
+            "useSinglePips": bool(ws.get("use_single_pips", False)),
+            "useFadingPips": bool(ws.get("use_fading_pips", False)),
+            "gimbalsLocked": bool(ws.get("gimbals_locked", False)),
+        }
+    return out
+
+
 def _build_starbox_frame(snap: dict[str, Any]) -> dict[str, Any]:
     """Convert a VerseCopilot telemetry snapshot into StarBox-compatible frame shape."""
     shields = snap.get("shields") or {}
@@ -784,11 +811,7 @@ def _build_starbox_frame(snap: dict[str, Any]) -> dict[str, Any]:
                 "bodyTempC": vitals.get("body_temp_c"),
             },
         },
-        "weapons": {
-            "presetName": wpn.get("preset") or "",
-            "weapons": wpn_items,
-            "countermeasures": cm_list,
-        },
+        "weapons": _weapons_frame_json(wpn, wpn_items, cm_list),
         "game": {
             "debug": {
                 "fps": perf.get("fps"),
@@ -1093,29 +1116,7 @@ class MobileBridgeServer:
     # Lifecycle: start / stop / info
     # ------------------------------------------------------------------
     def start(self) -> dict[str, Any]:
-        with self._lock:
-            if self._running and self._server is not None:
-                return self.info()
-            self._stop_event.clear()
-            self._error = ""
-            handler_cls = self._make_handler()
-            try:
-                srv = _ThreadingBridgeHTTPServer(("0.0.0.0", self.port), handler_cls)
-            except OSError as exc:
-                self._error = f"端口 {self.port} 启动失败：{exc}"
-                self._running = False
-                return self.info()
-            self.port = int(srv.server_address[1])
-            self._server = srv
-            self._running = True
-            self._thread = threading.Thread(
-                target=srv.serve_forever,
-                kwargs={"poll_interval": 0.25},
-                daemon=True,
-                name="VerseMobileBridge",
-            )
-            self._thread.start()
-            return self.info()
+        return {"ok": False, "running": False, "error": "独立语音 HTTP 桥已禁用"}
 
     def stop(self) -> None:
         with self._lock:
@@ -1405,26 +1406,7 @@ class MobileBridgeServer:
                     return
 
                 if p == "/api/trigger":
-                    action = str(body.get("action") or "").strip()
-                    key = str(body.get("key") or "").strip()
-                    canon, err = resolve_safe_action(action=action, key=key)
-                    if not canon:
-                        code = 400 if err == "missing_action" else 403
-                        self._send_json({"ok": False, "error": err}, code)
-                        return
-                    try:
-                        res = bridge._trigger_action(canon)
-                        if not isinstance(res, dict):
-                            res = {"ok": bool(res), "message": ""}
-                    except Exception:
-                        res = {"ok": False, "message": "动作执行异常。"}
-                    ok = bool(res.get("ok"))
-                    self._send_json({
-                        "ok": ok,
-                        "action": canon,
-                        "status": "TRIGGER_GAME_ACTION_STATUS_OK" if ok else "TRIGGER_GAME_ACTION_STATUS_FAILED",
-                        "message": str(res.get("message") or ""),
-                    })
+                    self._send_json({"ok": False, "error": "disabled"}, 410)
                     return
 
                 if p == "/api/vc/toggle":

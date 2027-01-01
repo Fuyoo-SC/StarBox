@@ -6,6 +6,7 @@ import org.json.JSONObject;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.Locale;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -23,6 +24,13 @@ public class Snapshot {
     public boolean keySender = false;
     public String passphraseSource = "";
     public int actionCount = 0;
+    public String controlToken = "", controlContext = "";
+    public String jumpId = "", jumpKind = "";
+    public boolean updating;
+    public long jumpRemaining;
+    public static String contextOf(JSONObject control) {
+        return control == null ? "" : control.optString("version","") + "/" + control.optString("contextKey","");
+    }
 
     // ---- frame
     public boolean hasFrame = false;
@@ -81,8 +89,18 @@ public class Snapshot {
 
     // quantum drive
     public boolean hasQuantum = false;
-    public String qState = ""; public float spoolRatio = 0f, calibRatio = 0f;
+    public String qState = ""; public boolean hasCalib = false; public float spoolRatio = 0f, calibRatio = 0f;
+    public String[] locationPath = new String[0];
     public String qDest = ""; public boolean hasEta = false; public float eta = 0f;
+    /** Remaining quantum-travel distance in metres (quantumTravel.remainingDistanceM), 0 when absent. */
+    public boolean hasRemainingDistance = false; public double remainingDistanceM = 0.0;
+
+    // 17.0.6-Alpha1261230_8 T14：星桥契约 frame.starboxRoute.quantum.from / to 原始端点
+    // （{system,x,y,z,name} 或 null）。保留原始 JSON，由 StarMap.parseQtPoint 防御式解析，
+    // 缺 system 或 x/y 非数 → null（不画）。
+    public JSONObject qFrom = null, qTo = null;
+    /** T14：本机前三次跃迁历史（frame.starboxRoute.routeHistory，最新在前，≤3，解析为 RouteHop；残缺跳过）。 */
+    public final java.util.ArrayList<StarAtlas.RouteHop> routeHistory = new java.util.ArrayList<>();
 
     // master mode
     public String masterMode = ""; public boolean masterSpooled = false;
@@ -111,11 +129,15 @@ public class Snapshot {
     public boolean hasActor = false;
     public String locName = "", jurisdiction = "";
     public boolean armistice = false;
-    public String contractTitle = "", contractObj = "", contractGiver = "", contractId = "";
+    public String contractTitle = "", contractObj = "", contractGiver = "", contractId = "", contractDest = "";
     public int contractObjDone = 0, contractObjTotal = 0;
     public String playerName = "", crewRole = "", locomotion = "";
     public String seatName = "", operatorMode = "", uec = "";
     public int crimeStat = 0;
+    /** Location identity kept from actor.location.hierarchy so the UI does not have to split a display name. */
+    public String locId = "";
+    public String[] locationIds = new String[0];
+    public String starboxAddr = ""; public JSONObject starboxMap = null;
 
     // player vitals (on foot)
     public boolean hasVitals = false;
@@ -193,6 +215,7 @@ public class Snapshot {
         JSONObject st = payload.optJSONObject("status");
         if (st != null) {
             s.bridgeStatus = st.optString("status", "none");
+            s.updating = st.optBoolean("updating", false);
             s.hz = (float) st.optDouble("hz", 0);
             s.lastStatusAt = System.currentTimeMillis();
             s.bridgeVersion = st.optString("version", "");
@@ -200,6 +223,9 @@ public class Snapshot {
             s.keySender = st.optBoolean("keySender", false);
             s.passphraseSource = st.optString("passphraseSource", "");
             s.actionCount = st.optInt("actionCount", 0);
+            JSONObject ctl = s.updating ? null : st.optJSONObject("control");
+            s.controlContext = contextOf(ctl);
+            if (ctl != null) s.controlToken = ctl.optString("token","");
             JSONObject keys = st.optJSONObject("actionKeys");
             if (keys != null) {
                 for (Iterator<String> it = keys.keys(); it.hasNext(); ) {
@@ -211,7 +237,22 @@ public class Snapshot {
         JSONObject f = payload.optJSONObject("frame");
         if (f != null) {
             s.hasFrame = true;
+            try {
+                JSONObject sa = f.optJSONObject("starboxAddr");
+                if (sa != null) s.starboxAddr = sa.optString("text", "");
+                s.starboxMap = f.optJSONObject("starboxMap");
+            } catch (Exception ignored) {}
             try { parseFrame(s, f); } catch (Exception ignored) {}
+        }
+        JSONObject jump = st == null ? null : st.optJSONObject("jump");
+        if (jump == null && f != null) jump = f.optJSONObject("starboxJump");
+        if (jump != null && s.hasVehicle && "live".equals(s.bridgeStatus)) {
+            long age = payload.optLong("now",System.currentTimeMillis()) - jump.optLong("at",0);
+            if (age >= 0 && age < 4000) {
+                s.jumpId = jump.optString("id","");
+                s.jumpKind = jump.optString("kind","");
+                s.jumpRemaining = 4000L-age;
+            }
         }
         return s;
     }
@@ -229,7 +270,84 @@ public class Snapshot {
         return o == null ? "" : o.optString(k, "");
     }
 
+    /**
+     * 17.0.6-Alpha1261230_8 T13：星桥契约 {@code ship.quantum.from/to} 端点解析（防御式）——
+     * 缺 system 或 x/y 非数 → null（调用侧不画）。与 StarMap.parseQtPoint 同构（从那里搬来，
+     * 保证三端一致），mock 与 SquadState 透出的字段走同一份契约。
+     */
+    private static StarAtlas.QtPoint parseQtPointOf(JSONObject o) {
+        if (o == null) return null;
+        String sys = o.optString("system", "");
+        double x = o.optDouble("x", Double.NaN), y = o.optDouble("y", Double.NaN);
+        if (sys.trim().isEmpty() || Double.isNaN(x) || Double.isNaN(y)
+                || Double.isInfinite(x) || Double.isInfinite(y)) return null;
+        StarAtlas.QtPoint p = new StarAtlas.QtPoint();
+        p.system = sys.trim();
+        p.x = x; p.y = y;
+        double z = o.optDouble("z", Double.NaN);
+        p.z = Double.isNaN(z) || Double.isInfinite(z) ? 0.0 : z;
+        p.name = o.optString("name", "");
+        p.valid = true;
+        return p;
+    }
+
+    /** T13：契约 {@code ship.routeHistory[i]} 解析（from/to 任一缺失 → null，直接不画）。 */
+    private static StarAtlas.RouteHop parseRouteHopOf(JSONObject o) {
+        if (o == null) return null;
+        StarAtlas.QtPoint from = parseQtPointOf(o.optJSONObject("from"));
+        StarAtlas.QtPoint to = parseQtPointOf(o.optJSONObject("to"));
+        if (from == null || to == null) return null;
+        StarAtlas.RouteHop h = new StarAtlas.RouteHop();
+        h.from = from; h.to = to;
+        h.at = o.optLong("at", 0L);
+        h.interrupted = "interrupted".equals(o.optString("state", ""));
+        return h;
+    }
+
+    /** 官方遥测 trackedContract 只有标题与当前目标文本（无独立目的地字段）：从当前目标文本中解析目的地。 */
+    public static String extractContractDest(String raw) {
+        String s = raw == null ? "" : raw.replaceAll("<[^>]*>", " ").replace("&nbsp;", " ").replace("&amp;", "&").replaceAll("\\s+", " ").trim();
+        if (s.isEmpty()) return "";
+        String[] pats = {
+            "(?:目的地|Destination)[:：\\s]+([^,，。;；\\n]+)",
+            "(?:deliver(?:ed|ing)?(?:\\s+\\w+){0,6}?\\s+to|transport(?:ed|ing)?(?:\\s+\\w+){0,5}?\\s+to|take\\s+.+?\\s+to|bring\\s+.+?\\s+to|送至|送到|运送到|运送至|运输到|运输至|交付到|交付至|递送到|递送至|送往)\\s*[:：]?\\s*([^,，。;；\\n]+)",
+            "(?:go|travel|head|fly|proceed|move|return|get|report|come|jump|quantum)\\s+to\\s+([^,，。;；\\n]+)",
+            "(?:arrive|arrived)\\s+(?:at|in|on)\\s+([^,，。;；\\n]+)",
+            "(?:reach|visit|find|meet|contact|locate|enter|board|land\\s+at|land\\s+on)\\s+([^,，。;；\\n]+)",
+            "(?:前往|抵达|到达|来到|返回|赶往|飞往|航行至|航行到|跃迁至|跃迁到|去往)\\s*[:：]?\\s*([^,，。;；\\n]+)",
+            "在\\s*([^,，。;；\\n]+?)\\s*(?:附近|找到|寻找|搜寻|收集|取回|等待|交付|运送|完成|与|和)"
+        };
+        for (String p : pats) {
+            Matcher m = Pattern.compile(p, Pattern.CASE_INSENSITIVE).matcher(s);
+            if (m.find()) {
+                String d = m.group(1).trim().replaceAll("^[\"'“”‘’「」【】]+|[\"'“”‘’「」【】]+$", "").replaceAll("[的地得\\s]+$", "").trim();
+                if (d.length() >= 2 && d.length() <= 48) return d;
+            }
+        }
+        return "";
+    }
+
     private static void parseFrame(Snapshot s, JSONObject f) {
+        // 17.0.6-Alpha1261230_8 T14：星桥契约的顶层 starboxRoute 节 —— quantum.from/to 原始端点 +
+        // routeHistory 前三次跃迁历史（最新在前）。与 vehicle.quantumTravel 各自独立（vehicle 是
+        // 官方遥测，starboxRoute 是星桥补充契约），任一缺失都不影响其它字段。
+        JSONObject sroute = obj(f, "starboxRoute");
+        if (sroute != null) {
+            JSONObject q = obj(sroute, "quantum");
+            if (q != null) {
+                JSONObject qf = q.optJSONObject("from");
+                if (qf != null) s.qFrom = qf;
+                JSONObject qt = q.optJSONObject("to");
+                if (qt != null) s.qTo = qt;
+            }
+            JSONArray rh = sroute.optJSONArray("routeHistory");
+            if (rh != null) {
+                for (int i = 0; i < rh.length() && s.routeHistory.size() < 3; i++) {
+                    StarAtlas.RouteHop h = parseRouteHopOf(rh.optJSONObject(i));
+                    if (h != null) s.routeHistory.add(h);
+                }
+            }
+        }
         // ------------------------------------------------ vehicle
         JSONObject veh = obj(f, "vehicle");
         JSONObject v = veh != null ? obj(veh, "state") : null;
@@ -242,16 +360,26 @@ public class Snapshot {
             if (s.shipName.isEmpty()) s.shipName = s.shipClass;
 
             JSONObject sh = obj(v, "shields");
-            if (sh != null) {
+            if (sh != null && num(sh,"level") && Double.isFinite(sh.optDouble("level"))) {
                 s.hasShield = true;
                 s.shieldLevel = clamp01(fl(sh, "level", 0));
                 JSONArray fa = sh.optJSONArray("faces");
                 if (fa != null && fa.length() > 0) {
                     s.shieldFaces = new float[fa.length()];
-                    for (int i = 0; i < fa.length(); i++) s.shieldFaces[i] = clamp01((float) fa.optDouble(i, 0));
+                    for (int i = 0; i < fa.length(); i++) {
+                        if (fa.isNull(i) || !Double.isFinite(fa.optDouble(i))) { s.shieldFaces = null; break; }
+                        s.shieldFaces[i] = clamp01((float)fa.optDouble(i));
+                    }
                 }
             }
-            if (num(v, "health")) { s.hasHealth = true; s.health = clamp01(fl(v, "health", 0)); }
+            Object rawHealth = v.opt("health");
+            if (rawHealth instanceof Number) {
+                double value = ((Number) rawHealth).doubleValue();
+                if (value >= 0 && value <= 1) {
+                    s.hasHealth = true;
+                    s.health = (float) value;
+                }
+            }
 
             // doors / lights
             JSONObject dr = obj(v, "doors");
@@ -272,12 +400,24 @@ public class Snapshot {
                 s.hasQuantum = true;
                 s.qState = str(qt, "state");
                 s.spoolRatio = clamp01(fl(qt, "spoolRatio", 0));
+                s.hasCalib = num(qt, "calibrationRatio");
                 s.calibRatio = clamp01(fl(qt, "calibrationRatio", 0));
                 String dest = str(qt, "destination");
                 JSONObject qd = obj(qt, "destination");
                 if (qd != null) dest = qd.optString("displayName", qd.optString("id", ""));
                 s.qDest = dest;
-                if (num(qt, "etaSeconds")) { s.hasEta = true; s.eta = fl(qt, "etaSeconds", 0); }
+                // v11: idle / arrived jumps report etaSeconds:0 — only a positive value counts as an ETA.
+                if (num(qt, "etaSeconds")) {
+                    float ev = fl(qt, "etaSeconds", 0);
+                    if (ev > 0f && Float.isFinite(ev)) { s.hasEta = true; s.eta = ev; }
+                }
+                if (num(qt, "remainingDistanceM")) {
+                    double rd = qt.optDouble("remainingDistanceM", Double.NaN);
+                    if (!Double.isNaN(rd) && !Double.isInfinite(rd) && rd >= 0.0) {
+                        s.hasRemainingDistance = true;
+                        s.remainingDistanceM = Math.min(rd, 1e15);
+                    }
+                }
             }
 
             // power
@@ -451,15 +591,33 @@ public class Snapshot {
             s.seatName = str(ast, "seatName");
             s.operatorMode = str(ast, "operatorMode");
             s.uec = str(ast, "uecBalance");
-            s.crimeStat = ast.optInt("crimeStat", 0);
+            int crimeRaw = ast.has("crimeStat") ? ast.optInt("crimeStat", 0) : ast.optInt("crime_stat", 0);
+            s.crimeStat = Math.max(0, Math.min(5, crimeRaw));
             JSONObject loc = obj(ast, "location");
             if (loc != null) {
                 JSONArray hier = loc.optJSONArray("hierarchy");
                 if (hier != null && hier.length() > 0) {
+                    java.util.ArrayList<String> names=new java.util.ArrayList<>();
+                    java.util.ArrayList<String> ids=new java.util.ArrayList<>();
+                    for(int i=0;i<hier.length() && i<24;i++) {
+                        JSONObject p=hier.optJSONObject(i);
+                        if (p!=null) {
+                            String id=p.optString("id","").trim();
+                            String nm=p.optString("displayName","");
+                            if(nm.isEmpty())nm=p.optString("name","");
+                            if(nm.isEmpty())nm=id;
+                            if(!nm.isEmpty())names.add(nm);
+                            if(!id.isEmpty())ids.add(id);
+                        }
+                    }
+                    s.locationPath=names.toArray(new String[0]);
+                    s.locationIds=ids.toArray(new String[0]);
                     JSONObject last = hier.optJSONObject(hier.length() - 1);
                     if (last != null) {
-                        s.locName = last.optString("displayName", last.optString("id", ""));
-                        if (s.locName.isEmpty()) s.locName = last.optString("id", "");
+                        s.locId = last.optString("id", "").trim();
+                        s.locName = last.optString("displayName", "");
+                        if (s.locName.isEmpty()) s.locName = last.optString("name", "");
+                        if (s.locName.isEmpty()) s.locName = s.locId;
                     }
                 }
                 JSONObject jur = obj(loc, "jurisdiction");
@@ -477,6 +635,24 @@ public class Snapshot {
                 Object co = det.opt("currentObjective");
                 if (co instanceof JSONObject) s.contractObj = ((JSONObject) co).optString("text", "");
                 else if (co instanceof String) s.contractObj = (String) co;
+                // 合约目的地：兼容多个遥测字段名；都缺失时保持为空，由星动栏显示「一路顺风」（不再用合约标题冒充目的地）。
+                String[] dkeys = {"destination", "destinationName", "location", "locationName", "targetLocation", "target", "missionLocation", "dropOffLocation", "dropoffLocation", "deliveryLocation"};
+                Object cdRaw = null;
+                for (String k : dkeys) { if (!det.isNull(k)) { cdRaw = det.opt(k); break; } }
+                if (cdRaw == null && co instanceof JSONObject) {
+                    JSONObject cj = (JSONObject) co;
+                    String[] ckeys = {"destination", "location", "targetLocation", "locationName"};
+                    for (String k : ckeys) { if (!cj.isNull(k)) { cdRaw = cj.opt(k); break; } }
+                }
+                String cd = "";
+                if (cdRaw instanceof JSONObject) {
+                    JSONObject jd = (JSONObject) cdRaw;
+                    String[] nkeys = {"displayName", "name", "label", "title", "id"};
+                    for (String k : nkeys) { String dv = jd.optString(k, ""); if (!dv.isEmpty()) { cd = dv; break; } }
+                } else if (cdRaw != null) cd = String.valueOf(cdRaw);
+                cd = cd.trim();
+                if (cd.isEmpty()) cd = extractContractDest(s.contractObj);
+                s.contractDest = cd.trim();
             }
         }
 
@@ -748,6 +924,19 @@ public class Snapshot {
         if (!hasShield || shieldFaceCount() == 0) return false;
         for (int i = 0; i < shieldFaceCount(); i++) if (shieldFace(i) > 0.001f) return false;
         return true;
+    }
+
+    public boolean shieldClosed() {
+        if (!hasShield) return false;
+        if (shieldFaceCount() == 0) return shieldLevel <= 0.001f;
+        for (int i = 0; i < shieldFaceCount(); i++) if (shieldFace(i) > 0.001f) return false;
+        return true;
+    }
+
+    /** NAV（巡航）主模式下护盾由游戏关闭，属于正常状态：不显示 0% 告警，护盾环置灰。 */
+    public boolean isNavCruise() {
+        String m = masterMode == null ? "" : masterMode.toUpperCase();
+        return m.equals("NAV") || m.equals("NAVIGATION") || m.endsWith("_NAV") || m.endsWith("_NAVIGATION");
     }
 
     /** True when the missile warning lamp is lit. */

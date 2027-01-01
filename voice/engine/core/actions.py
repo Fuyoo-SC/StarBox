@@ -29,6 +29,10 @@ OFFICIAL = {
     "speed_limiter_toggle": ("v_ifcs_speed_limiter_toggle",),
     "speed_limiter_on": ("v_ifcs_speed_limiter_on",),
     "speed_limiter_off": ("v_ifcs_speed_limiter_off",),
+    "speed_limiter_up": ("v_ifcs_speed_limiter_up",),
+    "speed_limiter_down": ("v_ifcs_speed_limiter_down",),
+    "cruise_throttle_on": ("v_ifcs_throttle_set_sticky",),
+    "cruise_throttle_off": ("v_ifcs_throttle_set_normal",),
     "prox_assist_toggle": ("v_ifcs_proximity_assist_toggle",),
     "prox_assist_on": ("v_ifcs_proximity_assist_on",),
     "prox_assist_off": ("v_ifcs_proximity_assist_off",),
@@ -104,6 +108,8 @@ _ACTION_LABELS = {
     "gsafe_toggle": "G力安全保护", "gsafe_on": "开启G力保护", "gsafe_off": "关闭G力保护",
     "esp_toggle": "ESP辅助",
     "speed_limiter_toggle": "限速器", "speed_limiter_on": "开启限速器", "speed_limiter_off": "关闭限速器",
+    "speed_limiter_up": "增加限速", "speed_limiter_down": "降低限速",
+    "cruise_throttle_on": "开启节流阀巡航", "cruise_throttle_off": "关闭节流阀巡航",
     "prox_assist_toggle": "近地辅助", "prox_assist_on": "开启近地辅助", "prox_assist_off": "关闭近地辅助",
     "adv_hud_toggle": "高级HUD", "reset_gmeter": "重置G力峰值",
     "doors_open_all": "打开舱门", "doors_close_all": "关闭舱门",
@@ -143,6 +149,10 @@ _LIVE_REPLIES = {
     "speed_limiter_toggle": ("速度限制器已切换。",),
     "speed_limiter_on": ("速度限制器已启用。",),
     "speed_limiter_off": ("速度限制器已解除。",),
+    "speed_limiter_up": ("速度上限已提高。",),
+    "speed_limiter_down": ("速度上限已降低。",),
+    "cruise_throttle_on": ("节流阀巡航已开启。",),
+    "cruise_throttle_off": ("节流阀巡航已关闭。",),
     "prox_assist_toggle": ("近地减速辅助已切换。",),
     "prox_assist_on": ("近地减速辅助已开启。",),
     "prox_assist_off": ("近地减速辅助已关闭。",),
@@ -213,82 +223,17 @@ def _natural_reply(name: str, dry_run: bool) -> str:
 
 
 class ActionController:
-    """Scoped to one authenticated stream or a completely isolated simulator."""
+    """旧包兼容占位。星声进程没有游戏动作通道。"""
 
-    def __init__(self, config, *, stub=None, metadata=(), dry_run=False):
-        self._stub, self._metadata = stub, metadata
-        self.dry_run = dry_run
-        self._lock = threading.Lock()
-        self._closed = threading.Event()
-        self._official = {}
+    def __init__(self, *args, **kwargs):
         self.mobile_actions = []
         self.list_failed = False
-        if dry_run:
-            self._official = {name: name for name in OFFICIAL}
-        elif stub is not None:
-            from proto.sc.game.telemetry.v1 import api_pb2 as api
-            try:
-                response = stub.ListTriggerableActions(
-                    api.ListTriggerableActionsRequest(), metadata=metadata, timeout=1.5)
-                self.mobile_actions = self._mobile_list(response)
-                offered = {a.action_name for a in response.actions
-                           if not BLOCKED.search(a.action_name + " " + a.category)}
-                for name, ids in OFFICIAL.items():
-                    for action_id in ids:
-                        if action_id in offered:
-                            self._official[name] = action_id
-                            break
-            except Exception:
-                # A telemetry-only server remains useful. Never guess a trigger.
-                self.list_failed = True
-
-    @staticmethod
-    def _mobile_list(response):
-        return [{"actionName": a.action_name, "category": a.category,
-                 "holdable": bool(getattr(a, "holdable", False))}
-                for a in response.actions if not BLOCKED.search(a.action_name + " " + a.category)]
-
-    def refresh_mobile_actions(self):
-        if self._closed.is_set() or self.dry_run or self._stub is None:
-            return
-        from proto.sc.game.telemetry.v1 import api_pb2 as api
-        response = self._stub.ListTriggerableActions(
-            api.ListTriggerableActionsRequest(), metadata=self._metadata, timeout=1.5)
-        offered = {a.action_name for a in response.actions
-                   if not BLOCKED.search(a.action_name + " " + a.category)}
-        self._official = {name: next(a for a in ids if a in offered)
-                          for name, ids in OFFICIAL.items() if offered.intersection(ids)}
-        self.mobile_actions = self._mobile_list(response)
 
     def close(self):
-        self._closed.set()
+        pass
 
-    def available(self, *, pilot=False):
-        if self._closed.is_set() or not (self.dry_run or self._stub is not None):
-            return []
-        return list(self._official)
+    def available(self, **kwargs):
+        return []
 
-    def trigger(self, name, *, player_initiated=False, pilot=False):
-        def result(ok, message):
-            return {"ok": ok, "message": message, "simulated": self.dry_run}
-
-        if player_initiated is not True or name not in self.available(pilot=pilot):
-            return result(False, "拒绝动作：缺少主动指令或动作不可用。")
-        if not self._lock.acquire(blocking=False):
-            return result(False, "上一条指令尚未完成。")
-        try:
-            if self._closed.is_set():
-                return result(False, "连接已失效。")
-            if self.dry_run:
-                return result(True, _natural_reply(name, dry_run=True))
-            from proto.sc.game.telemetry.v1 import api_pb2 as api
-            response = self._stub.TriggerGameAction(
-                api.TriggerGameActionRequest(action_name=self._official[name]),
-                metadata=self._metadata, timeout=1.5)
-            if response.status == api.TRIGGER_GAME_ACTION_STATUS_OK:
-                return result(True, _natural_reply(name, dry_run=False))
-            return result(False, "飞船暂时无法响应这项指令。")
-        except Exception:
-            return result(False, "动作结果未知，未重试。")
-        finally:
-            self._lock.release()
+    def trigger(self, *args, **kwargs):
+        return {"ok": False, "message": "星声不提供游戏操作，请使用已配对面板手动操作。"}

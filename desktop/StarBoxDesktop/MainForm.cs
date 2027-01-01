@@ -1,3 +1,5 @@
+using StarBoxCore;
+using System.Net.Http;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -20,7 +22,16 @@ namespace StarBoxDesktop;
 
 public sealed class MainForm : Form {
     const int MinW = 1024, MinH = 640;
-    const string AppVersion = "17.0.5";
+    const string AppVersion = RuntimeFiles.Version;
+    bool updateRunning;
+    long lastTray;
+    bool healthReported;
+    bool scriptFailed;
+    string? restoreScript;
+    TaskCompletionSource<bool>? panelHealth;
+    string stamp="";
+    Task<bool>? bridgeCheck;
+    readonly HttpClient bridgeHttp=new(new HttpClientHandler{UseProxy=false,AllowAutoRedirect=false}){Timeout=TimeSpan.FromSeconds(2)};
     const int WM_NCHITTEST = 0x0084, WM_NCLBUTTONDOWN = 0x00A1, WM_NCLBUTTONDBLCLK = 0x00A3;
     const int WM_NCMOUSEMOVE = 0x00A0, WM_NCMOUSELEAVE = 0x02A2, WM_GETMINMAXINFO = 0x0024, WM_SETCURSOR = 0x0020;
     const int HTCLIENT = 1, HTCAPTION = 2, HTMINBUTTON = 8, HTMAXBUTTON = 9, HTCLOSE = 20;
@@ -31,6 +42,7 @@ public sealed class MainForm : Form {
     [DllImport("user32.dll")] static extern bool ReleaseCapture();
     [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll")] static extern bool TrackMouseEvent(ref TRACKMOUSEEVENT tme);
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hWnd);
     [DllImport("user32.dll")] static extern IntPtr SetCursor(IntPtr hCursor);
     [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
     [DllImport("dwmapi.dll")] static extern int DwmGetColorizationColor(out uint color, out bool opaqueBlend);
@@ -40,12 +52,21 @@ public sealed class MainForm : Form {
     [StructLayout(LayoutKind.Sequential)] struct MINMAXINFO { public POINT ptReserved, ptMaxSize, ptMaxPosition, ptMinTrackSize, ptMaxTrackSize; }
 
     static readonly Color BootBg = Color.FromArgb(10, 18, 28);
-    readonly WebView2 web = new() { Dock = DockStyle.Fill, DefaultBackgroundColor = BootBg };
+    internal static void DLog(string msg) {
+        if(RuntimeFiles.Probe)RuntimeFiles.ProbeEvent("desktop",msg);
+    }
+    readonly WebView2 web = new() { Dock = DockStyle.Fill, DefaultBackgroundColor = Color.FromArgb(5, 13, 22) };
     readonly System.Windows.Forms.Timer revealTimer = new() { Interval = 9000 };
+    // r21：WebView2 黑屏自愈——JS 心跳看门狗 + 渲染/GPU 进程失败重载
+    readonly System.Windows.Forms.Timer healthTimer = new() { Interval = 2500 };
+    long lastHbTick, lastRecoverTick; int hbLogN;
+    int recoverCount;
+    bool recovering;
+    string? lastNavUrl;
     NotifyIcon? tray;
     System.Threading.Mutex? trayMutex;
     bool trayOwner, revealed;
-    bool full, maximized, fixingSize, forceExit, hiddenOnce;
+    bool full, maximized, forceExit;
     Rectangle normalBounds, savedFullBounds;
     bool savedFullMaximized;
     string spawnCfgArg = "";
@@ -97,9 +118,9 @@ public sealed class MainForm : Form {
         y = Math.Max(wa.Y, Math.Min(y, wa.Bottom - h));
         Bounds = new Rectangle(x, y, w, h);
         normalBounds = Bounds;
-        // 恢复正式版开场流程：窗口先不显示（Opacity=0），由网页端官方中心圈进入动画的首帧负责出现；
-        // 不再使用原生自绘动画，也不在 WebView2 首帧合成前露出黑/深蓝空窗。
-        Opacity = 0;
+        // r23：黑屏根因是 WinForms Opacity=0→1 会启用 WS_EX_LAYERED 分层窗口，与 WebView2 合成器冲突时整窗纯黑；
+        // 改为窗口始终不透明，启动阶段先停放在屏幕外，官方开场动画首帧就绪后再移回 normalBounds。
+        Bounds = new Rectangle(normalBounds.X - 30000, normalBounds.Y, normalBounds.Width, normalBounds.Height);
         DoubleBuffered = true;
         Padding = new Padding(BorderPx, TitleH, BorderPx, BorderPx);
         Controls.Add(web);
@@ -108,13 +129,67 @@ public sealed class MainForm : Form {
             else if (e.KeyCode == Keys.Escape && full) { e.Handled = true; ToggleFullscreen(); }
         };
         revealTimer.Tick += (_, _) => { revealTimer.Stop(); RevealWindow(); };
+        healthTimer.Tick += (_, _) => HealthCheck();
         Shown += async (_, _) => {
             TryRoundCorners();
             ApplyAccentBorder();
-            InitTray();
+            if(!RuntimeFiles.Probe)InitTray();
+            else{ShowInTaskbar=false;normalBounds=Bounds;}
+            bridgeCheck=EnsureLocalBridgeAsync();
             revealTimer.Start();
+            healthTimer.Start();
             await InitWebAsync();
         };
+        Resize += (_, _) => { if (revealed) { try { web.Invalidate(); } catch { } } };
+        Activated += (_, _) => { if (revealed) { try { web.Invalidate(); } catch { } } };
+    }
+ 
+    // r21：黑屏看门狗。页面每 1 秒上报一次 hb；可见状态下超过 9 秒无心跳，或收到 WebView2 进程失败事件时重载页面。
+    void HealthCheck() {
+        if(RuntimeFiles.Probe&&File.Exists(Path.Combine(RuntimeFiles.Home,"stop"))){ExitApplication();return;}
+        if (IsDisposed || !revealed || recovering) return;
+        try {
+            if (WindowState == FormWindowState.Minimized || !Visible) return;
+            long now = Environment.TickCount64;
+            if (lastHbTick > 0 && now - lastHbTick > 9000) {
+                DLog("HealthCheck timeout hbAge=" + (now - lastHbTick));
+                lastHbTick = now;   // 给重载留出新的心跳窗口，避免连续重载
+                RecoverWeb("heartbeat-timeout");
+            }
+        } catch { }
+    }
+
+    void RecoverWeb(string reason) {
+        try {
+            DLog("RecoverWeb " + reason + " recovering=" + recovering);
+            if (recovering || IsDisposed) return;
+            long now = Environment.TickCount64;
+            if (lastRecoverTick > 0 && now - lastRecoverTick < 4000) return;
+            lastRecoverTick = now;
+            recovering = true;
+            try { web.Invalidate(); } catch { }
+            try {
+                if (web.CoreWebView2 != null) {
+                    recoverCount++;
+                    try { web.CoreWebView2.Reload(); } catch {
+                        if (!string.IsNullOrEmpty(lastNavUrl)) web.CoreWebView2.Navigate(lastNavUrl);
+                        else web.CoreWebView2.Navigate("https://starbox.local/index.html?desktop=1&nosw=1");
+                    }
+                } else if (!string.IsNullOrEmpty(lastNavUrl)) {
+                    try { web.CoreWebView2?.Navigate(lastNavUrl); } catch { }
+                }
+            } catch { }
+            var t = new System.Windows.Forms.Timer { Interval = 2600 };
+            t.Tick += (_, _) => {
+                try {
+                    t.Stop(); t.Dispose();
+                    recovering = false;
+                    lastHbTick = Environment.TickCount64;
+                    if (revealed) { try { web.Invalidate(); } catch { } }
+                } catch { recovering = false; }
+            };
+            t.Start();
+        } catch { recovering = false; }
     }
 
     void RevealWindow() {
@@ -126,9 +201,16 @@ public sealed class MainForm : Form {
         delay.Tick += (_, _) => {
             try {
                 delay.Stop(); delay.Dispose();
-                Opacity = 1;
-                Activate();
-                BringToFront();
+                Bounds = normalBounds;
+                DLog("RevealWindow bounds=" + Bounds + " webBounds=" + web.Bounds + " visible=" + web.Visible);
+                if(!RuntimeFiles.Probe){
+                    // W15：启动/最小化唤起后不可见——强制显示并置前（TopMost 闪切 + SetForegroundWindow）
+                    try { if (!Visible) Show(); } catch { }
+                    try { WindowState = FormWindowState.Normal; } catch { }
+                    try { Activate(); BringToFront(); } catch { }
+                    try { TopMost = true; TopMost = false; } catch { }
+                    try { SetForegroundWindow(Handle); } catch { }
+                }
                 try { web.CoreWebView2?.ExecuteScriptAsync("window.__sbStartBoot && window.__sbStartBoot();"); } catch { }
                 PostWindowState();
             } catch { }
@@ -211,7 +293,7 @@ public sealed class MainForm : Form {
     }
 
     // ------------------------------------------------------------------ close policy / tray
-    static string PolicyFile => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "StarBoxDesktop", "close-policy.txt");
+    static string PolicyFile => Path.Combine(RuntimeFiles.Home,"close-policy.txt");
     void LoadClosePolicy() {
         try {
             if (!File.Exists(PolicyFile)) return;
@@ -223,11 +305,16 @@ public sealed class MainForm : Form {
             }
         } catch { }
     }
-    void SaveClosePolicy() {
+    void SaveClosePolicy(bool ask, string action) {
         try {
-            Directory.CreateDirectory(Path.GetDirectoryName(PolicyFile)!);
-            File.WriteAllText(PolicyFile, "ask=" + (policyAsk ? "1" : "0") + "\nremember=" + policyRemember + "\n");
-        } catch { }
+            RuntimeFiles.WriteAtomic(PolicyFile, "ask=" + (ask ? "1" : "0") + "\nremember=" + action + "\n");
+            policyAsk = ask;
+            policyRemember = action;
+        } catch (Exception e) when (e is IOException or UnauthorizedAccessException) {
+            RuntimeFiles.ProbeEvent("close-policy-not-saved", new { ask = policyAsk, action = policyRemember });
+            if (!RuntimeFiles.Probe) NoticeDialog.Show(this, "星盒设置", "未能保存关闭选项，仍使用原设置。请检查磁盘空间和数据目录权限。", NoticeButtons.Ok, true);
+        }
+        PostPolicyToWeb();
     }
     string PolicyJson() => "{\"ask\":" + (policyAsk ? "true" : "false") + ",\"action\":\"" + policyRemember + "\"}";
     void PostPolicyToWeb() {
@@ -238,6 +325,7 @@ public sealed class MainForm : Form {
         TryBecomeTrayOwner();
     }
     void TryBecomeTrayOwner() {
+        if(RuntimeFiles.Probe)return;
         if (tray != null) return;
         try {
             // 多个星盒 exe 实例共用一个托盘图标：由最先取得命名互斥量的实例负责创建图标与汇总菜单
@@ -249,25 +337,39 @@ public sealed class MainForm : Form {
                 Text = "星盒 StarBox",
                 Visible = true,
             };
-            tray.MouseClick += (_, e) => {
-                if (e.Button == MouseButtons.Left) RestoreFromTraySmart();
-                else if (e.Button == MouseButtons.Right) ShowTrayMenu();
-            };
+            tray.MouseUp+=OnTray;
+            tray.MouseClick+=OnTray;
         } catch { }
+    }
+    List<MenuEntry> BuildTrayEntries() {
+        var inst = Win32Tray.Instances(Process.GetCurrentProcess().ProcessName, "星盒 StarBox");
+        var entries = new List<MenuEntry>();
+        int idx = 1;
+        foreach (var it in inst) {
+            var hwnd = it.hwnd; var pid = it.pid;
+            // 右键「星盒X」→「退出」只向该实例发送带目标 PID/HWND 的退出消息（wParam=PID, lParam=HWND），
+            // 接收端严格校验，确保隐藏菜单中关闭某一个星盒不会误退其它实例。
+            var kids = new List<MenuEntry> { new MenuEntry("退出", false, () => { try { Win32Tray.PostMessage(hwnd, Win32Tray.ForceExitMsg, new IntPtr(pid), hwnd); } catch { } }, null, true) };
+            entries.Add(new MenuEntry("星盒" + (idx++), it.dot, () => { RestoreWindowAt(hwnd); }, kids));
+        }
+        entries.Add(new MenuEntry("设备授权",false,OpenDevices));
+        entries.Add(new MenuEntry("检查星盒更新",false,()=>_ = CheckUpdateAsync()));
+        entries.Add(new MenuEntry("全部退出", false, ExitAllInstances));
+        return entries;
     }
     void ShowTrayMenu() {
         try {
-            var inst = Win32Tray.Instances(Process.GetCurrentProcess().ProcessName, "星盒 StarBox");
-            var entries = new List<MenuEntry>();
-            int idx = 1;
-            foreach (var it in inst) {
-                var hwnd = it.hwnd;
-                // 悬停/点击「星盒X」在其右侧展开二级菜单，二级菜单只有「退出」；点它只关闭该星盒实例
-                var kids = new List<MenuEntry> { new MenuEntry("退出", false, () => { try { Win32Tray.PostMessage(hwnd, Win32Tray.ForceExitMsg, IntPtr.Zero, IntPtr.Zero); } catch { } }) };
-                entries.Add(new MenuEntry("星盒" + (idx++), it.dot, () => { RestoreWindowAt(hwnd); }, kids));
-            }
-            entries.Add(new MenuEntry("退出", false, ExitAllInstances));
-            var menu = new DarkPopupMenu(entries);
+            DarkPopupMenu? menu = null;
+            menu = new DarkPopupMenu(BuildTrayEntries());
+            menu.OnRefreshRequested = () => {
+                // 目标实例收到 ForceExitMsg 后异步退出；稍等片刻再刷新剩余实例，期间菜单保持打开
+                var timer = new System.Windows.Forms.Timer { Interval = 320 };
+                timer.Tick += (_, _) => {
+                    timer.Stop(); timer.Dispose();
+                    try { if (menu != null && !menu.IsDisposed && menu.Visible) menu.ReloadEntries(BuildTrayEntries()); } catch { }
+                };
+                timer.Start();
+            };
             menu.ShowUpperLeftOf(Cursor.Position);
         } catch { }
     }
@@ -302,17 +404,14 @@ public sealed class MainForm : Form {
             Hide();
             ShowInTaskbar = false;
             if (full) ToggleFullscreen();
-            if (tray != null && !hiddenOnce) {
-                hiddenOnce = true;
-                try { tray.ShowBalloonTip(1800, "星盒仍在后台运行", "单击托盘里的星盒图标可重新打开；右键可切换或退出。", ToolTipIcon.Info); } catch { }
-            }
+            // 17.0.7: 隐藏到托盘时不再调用系统气泡通知；托盘图标和提示文字保留。
         } catch { }
     }
     void ExitAllInstances() {
         try {
             var inst = Win32Tray.Instances(Process.GetCurrentProcess().ProcessName, "星盒 StarBox");
             if (inst.Count == 0) { ExitApplication(); return; }
-            foreach (var it in inst) Win32Tray.PostMessage(it.hwnd, Win32Tray.ForceExitMsg, IntPtr.Zero, IntPtr.Zero);
+            foreach (var it in inst) Win32Tray.PostMessage(it.hwnd, Win32Tray.ForceExitMsg, new IntPtr(it.pid), it.hwnd);
         } catch { ExitApplication(); }
     }
     void ExitApplication() {
@@ -330,6 +429,8 @@ public sealed class MainForm : Form {
                 Win32Tray.PostMessage((IntPtr)0xFFFF, Win32Tray.TrayReleasedMsg, IntPtr.Zero, IntPtr.Zero);
             }
         } catch { }
+        // r23：正常退出前显式释放 WebView2，避免遗留浏览器进程导致下一次启动黑屏/创建环境卡死
+        try { web?.Dispose(); } catch { }
         try { Application.Exit(); } catch { }
     }
     public void RequestCloseAction() {
@@ -341,10 +442,7 @@ public sealed class MainForm : Form {
             var action = dlg.Action;
             if (action != "exit" && action != "tray") return; // 取消关闭
             if (dlg.Remember || firstAskOnly) {
-                policyRemember = action;
-                policyAsk = false;
-                SaveClosePolicy();
-                PostPolicyToWeb();
+                SaveClosePolicy(false, action);
             }
             PerformCloseAction(action);
         } else {
@@ -366,13 +464,14 @@ public sealed class MainForm : Form {
         base.OnResize(e);
         // 最小化过程中不刷新标题栏/不做布局同步，避免收起动画时重绘闪烁
         if (WindowState == FormWindowState.Minimized) return;
+        if (!revealed) return; // 启动停放屏幕外阶段不覆盖 normalBounds
         // 原生拖拽吸附 / 系统最大化时同步给网页
         if (!full && !maximized && WindowState == FormWindowState.Maximized) maximized = true;
         else if (!full && maximized && WindowState == FormWindowState.Normal && Bounds != normalBounds) {
             if (Bounds.Width >= MinW && Bounds.Height >= MinH && Bounds.Location != Screen.FromControl(this).WorkingArea.Location) normalBounds = Bounds;
         }
         PostWindowState();
-        if (full || maximized || fixingSize || WindowState != FormWindowState.Normal) return;
+        if (full || maximized || WindowState != FormWindowState.Normal) return;
         try {
             if (ClientSize.Width < 40 || ClientSize.Height < 40) return;
             // 不再在侧向拖拽时强制改回 4:3：那会与系统拖拽捕获冲突，导致松手后窗口弹到屏幕外、拖动顶栏越拖越大
@@ -505,6 +604,12 @@ public sealed class MainForm : Form {
             if (m.Msg == 0x0083 && m.WParam != IntPtr.Zero) { m.Result = IntPtr.Zero; return; } // WM_NCCALCSIZE：保留 WS_THICKFRAME 但去掉系统标题栏，Win11 吸附菜单才可用
             if (m.Msg == 0x0320 || m.Msg == 0x001A) BeginInvoke((Action)ApplyAccentBorder); // WM_DWMCOLORIZATIONCOLORCHANGED / WM_SETTINGCHANGE
             if (m.Msg == (int)Win32Tray.ForceExitMsg) {
+                // wParam=目标 PID，lParam=目标 HWND；0/0 仅保留给旧版“全部退出”广播兼容。
+                // 非本实例的退出消息直接忽略，修复隐藏菜单中关闭某一个星盒却全部退出的问题。
+                long tp = m.WParam.ToInt64();
+                IntPtr th = m.LParam;
+                bool forMe = (tp == 0 && th == IntPtr.Zero) || (tp == Environment.ProcessId && (th == IntPtr.Zero || th == Handle));
+                if (!forMe) return;
                 forceExit = true;
                 BeginInvoke((Action)(() => ExitApplication()));
                 return;
@@ -728,15 +833,16 @@ public sealed class MainForm : Form {
         try {
             using var doc = JsonDocument.Parse(json);
             var r = doc.RootElement;
-            if (r.TryGetProperty("ask", out var a) && (a.ValueKind == JsonValueKind.True || a.ValueKind == JsonValueKind.False)) policyAsk = a.GetBoolean();
+            bool ask = policyAsk;
+            string action = policyRemember;
+            if (r.TryGetProperty("ask", out var a) && (a.ValueKind == JsonValueKind.True || a.ValueKind == JsonValueKind.False)) ask = a.GetBoolean();
             if (r.TryGetProperty("action", out var act) && act.ValueKind == JsonValueKind.String) {
                 var s = act.GetString();
-                if (s == "exit" || s == "tray") policyRemember = s;
-                else if (string.IsNullOrEmpty(s)) policyRemember = "";
+                if (s == "exit" || s == "tray") action = s;
+                else if (string.IsNullOrEmpty(s)) action = "";
             }
-            SaveClosePolicy();
-            PostPolicyToWeb();
-        } catch { }
+            SaveClosePolicy(ask, action);
+        } catch (Exception e) when (e is JsonException or InvalidOperationException) { PostPolicyToWeb(); }
     }
     void OpenExternalUrl(string url) {
         try {
@@ -765,71 +871,238 @@ public sealed class MainForm : Form {
                 psi.ArgumentList.Add("--spawncfg=" + Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(cfgJson)));
             Process.Start(psi);
         } catch (Exception ex) {
-            MessageBox.Show(this, "无法再开一端：" + ex.Message, "星盒 StarBox", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            NoticeDialog.Show(this, "星盒 StarBox", "无法再开一端：" + ex.Message, NoticeButtons.Ok, true);
         }
     }
 
+    void OnTray(object? sender,MouseEventArgs e) {
+        if(Environment.TickCount64-lastTray<240)return;
+        lastTray=Environment.TickCount64;
+        if(e.Button==MouseButtons.Left)RestoreFromTraySmart();
+        else if(e.Button==MouseButtons.Right){
+            var timer=new System.Windows.Forms.Timer{Interval=80};
+            timer.Tick+=(_,_)=>{timer.Stop();timer.Dispose();if(!IsDisposed)ShowTrayMenu();};
+            timer.Start();
+        }
+    }
+    async Task<bool> BridgeRespondsAsync() {
+        try {
+            using var resp=await bridgeHttp.GetAsync(RuntimeFiles.Url+"/api/status");
+            if(!resp.IsSuccessStatusCode)return false;
+            using var json=JsonDocument.Parse(await resp.Content.ReadAsByteArrayAsync());
+            var v=json.RootElement;
+            return v.GetProperty("protocol").GetInt32()==2&&v.GetProperty("mfd").GetString()=="starbox"
+                &&v.GetProperty("demo").GetBoolean()==RuntimeFiles.Probe
+                &&v.GetProperty("authRequired").GetBoolean()
+                &&(!v.TryGetProperty("trustReady",out var trust)||trust.GetBoolean())
+                &&v.GetProperty("build").GetInt32()>=RuntimeFiles.MinimumCompatibleBuild
+                &&v.TryGetProperty("runtimeStamp",out var st)&&st.GetString()?.Length==64;
+        } catch {return false;}
+    }
+    async Task<bool> EnsureLocalBridgeAsync() {
+        var elapsed=Stopwatch.StartNew();
+        try {
+            await ClearStaleLocalBridgeAsync();
+            if(await BridgeRespondsAsync())return true;
+            if(RuntimeFiles.Probe&&Environment.GetEnvironmentVariable("SB_NO_AUTOLAUNCH")=="1")return false;
+            var bridge=RuntimeFiles.FindBridge(AppContext.BaseDirectory);
+            if(bridge==null){DLog("bridge not bundled");return false;}
+            using var launched=Process.Start(new ProcessStartInfo(bridge){WorkingDirectory=AppContext.BaseDirectory,UseShellExecute=false,
+                CreateNoWindow=true,WindowStyle=RuntimeFiles.Probe?ProcessWindowStyle.Hidden:ProcessWindowStyle.Normal});
+            if(launched==null)return false;
+            RuntimeFiles.ProbeEvent("bridge-started",new { pid=launched.Id });
+            bool exitReported=false;
+            while(elapsed.Elapsed<TimeSpan.FromSeconds(100)&&!IsDisposed){
+                await Task.Delay(350);
+                if(!exitReported&&launched.HasExited){
+                    exitReported=true;
+                    RuntimeFiles.ProbeEvent("bridge-child-exited",new { pid=launched.Id, code=launched.ExitCode });
+                    // A successful short-lived instance may have only signalled an existing bridge.
+                    if(launched.ExitCode!=0)return false;
+                }
+                if(await BridgeRespondsAsync()){
+                    RuntimeFiles.ProbeEvent("bridge-http-ready",new { ms=elapsed.ElapsedMilliseconds });
+                    return true;
+                }
+            }
+            if(!IsDisposed)RuntimeFiles.ProbeEvent("bridge-timeout",new { ms=elapsed.ElapsedMilliseconds });
+        } catch (Exception ex) {
+            RuntimeFiles.ProbeEvent("bridge-launch-error",new { type=ex.GetType().Name,code=ex.HResult });
+        }
+        return false;
+    }
+    /// R9: a bridge runtime left behind by an older StarBox/Beta build (or an orphaned node.exe whose
+    /// StarBridge host already exited) keeps port 8787. The bundled bridge then cannot bind and shows
+    /// "端口已被使用", while StarBox silently talks to the old bridge (which lacks the cloud relay).
+    /// Before launching the bundled bridge, replace any own bridge that does not provide the R9
+    /// cloud-relay runtime. Feature detection is based on the extracted runtime's squad-cloud.js.
+    async Task ClearStaleLocalBridgeAsync() {
+        if(RuntimeFiles.Probe)return; // isolated probes never touch the user's real bridge
+        try {
+            string? stamp=null; bool responding=false;
+            try {
+                using var resp=await bridgeHttp.GetAsync(RuntimeFiles.Url+"/api/status");
+                if(resp.IsSuccessStatusCode){
+                    using var json=JsonDocument.Parse(await resp.Content.ReadAsByteArrayAsync());
+                    if(json.RootElement.TryGetProperty("runtimeStamp",out var st))stamp=st.GetString();
+                    responding=true;
+                }
+            } catch { }
+            var candidates=new List<Process>();
+            foreach(var name in new[]{"StarBridge","StarBoxBridge"}){
+                foreach(var p in Process.GetProcessesByName(name))candidates.Add(p);
+            }
+            var marker=Path.DirectorySeparatorChar+"StarBox"+Path.DirectorySeparatorChar+"runtimes"+Path.DirectorySeparatorChar;
+            foreach(var p in Process.GetProcessesByName("node")){
+                try{
+                    var file=p.MainModule?.FileName??"";
+                    if(file.IndexOf(marker,StringComparison.OrdinalIgnoreCase)>=0)candidates.Add(p);
+                }catch{ }
+            }
+            bool stale=false;
+            if(responding&&!string.IsNullOrEmpty(stamp)){
+                // R9+ runtime must contain the cloud-relay implementation (Beta v9 port).
+                var cloud=Path.Combine(RuntimeFiles.Profile,"StarBox","runtimes",stamp!,"app","squad-cloud.js");
+                bool hasCloud=false;
+                try{hasCloud=File.Exists(cloud)&&File.ReadAllText(cloud).Contains("CloudLink",StringComparison.Ordinal);}catch{ }
+                if(!hasCloud)stale=true;
+            }else if(candidates.Count>0){
+                // Port busy (or bridge hung with no status) and an own bridge runtime process exists.
+                stale=true;
+            }
+            if(!stale){foreach(var p in candidates)p.Dispose();return;}
+            var killed=new List<int>();
+            foreach(var p in candidates){
+                try{killed.Add(p.Id);p.Kill(true);}catch{ }
+                try{p.Dispose();}catch{ }
+            }
+            RuntimeFiles.ProbeEvent("stale-bridge-replaced",new { stamp,killed });
+            if(killed.Count>0)await Task.Delay(800);
+        } catch { }
+    }
+    async void OpenDevices() {
+        if(!await BridgeRespondsAsync()){
+            NoticeDialog.Show(this,"设备授权","请先运行同目录的新版星桥，再打开设备授权。",NoticeButtons.Ok,true);return;
+        }
+        try{
+            // 17.0.7: 设备授权只在星桥窗口内打开，不再启动系统浏览器。
+            var bridge=RuntimeFiles.FindBridge(AppContext.BaseDirectory);
+            if(bridge==null)throw new FileNotFoundException("StarBridge not found");
+            var psi=new ProcessStartInfo(bridge){WorkingDirectory=AppContext.BaseDirectory,UseShellExecute=false,CreateNoWindow=true,WindowStyle=ProcessWindowStyle.Normal};
+            psi.ArgumentList.Add("--devices");
+            Process.Start(psi);
+        }catch(Exception ex){
+            RuntimeFiles.ProbeEvent("devices-open-error",new { type=ex.GetType().Name });
+            NoticeDialog.Show(this,"设备授权","无法打开星桥设备面板。请先在电脑运行星桥，再重试。",NoticeButtons.Ok,true);
+        }
+    }
+    async Task CheckUpdateAsync(){
+        // An isolated off-screen probe can exercise this same WebView entry against a signed,
+        // local fixture. A normal desktop session always reads the fixed public source.
+        string? fixture = RuntimeFiles.Probe ? Environment.GetEnvironmentVariable("SB_PROBE_UPDATE_DIR") : null;
+        if (updateRunning || (RuntimeFiles.Probe && string.IsNullOrEmpty(fixture))) return;
+        updateRunning=true;
+        try{
+            if(!RuntimeFiles.Probe && Win32Tray.Instances(Process.GetCurrentProcess().ProcessName,"星盒 StarBox").Count>1)
+                throw new InvalidDataException("请先保存设置并关闭其它星盒窗口。");
+            var item=await SecureUpdate.Check(fixture);
+            if (RuntimeFiles.Probe) {
+                if (item == null) { RuntimeFiles.ProbeEvent("no-update"); return; }
+                bool pairedProbe = Environment.GetEnvironmentVariable("SB_PROBE_JOINT") == "1";
+                await SecureUpdate.Start(item, pairedProbe, CapturePanelAsync);
+                ExitApplication();
+                return;
+            }
+            if(item==null){NoticeDialog.Show(this,"检查星盒更新","当前星盒 "+AppVersion+"，没有更高版本。");return;}
+            string description = "当前 " + AppVersion + "\n新版 " + item.Tag + "\n请先停止对讲并保存设置。";
+            bool together = false;
+            if (SecureUpdate.CanUpdateTogether(item))
+            {
+                var choice = NoticeDialog.Show(this, "星盒更新", description + "\n要同时更新星桥吗？\n选“是”同时更新，选“否”仅更新星盒。", NoticeButtons.YesNoCancel);
+                if (choice == DialogResult.Cancel) return;
+                together = choice == DialogResult.Yes;
+            }
+            else if (NoticeDialog.Show(this, "星盒更新", description + "\n确认后将校验、安装并重启星盒。", NoticeButtons.OkCancel) != DialogResult.OK) return;
+            await SecureUpdate.Start(item, together, CapturePanelAsync);
+            ExitApplication();
+        }catch(Exception ex){
+            if (RuntimeFiles.Probe) RuntimeFiles.ProbeEvent("update-rejected",SecureUpdate.Friendly(ex));
+            else NoticeDialog.Show(this,"未更新",SecureUpdate.Friendly(ex),NoticeButtons.Ok,true);
+        }
+        finally{updateRunning=false;}
+    }
+    async Task<string> CapturePanelAsync()
+    {
+        if (web.CoreWebView2 == null || IsDisposed) throw new InvalidDataException("请等待面板加载后重试");
+        if (!RuntimeFiles.Probe && Win32Tray.Instances(Process.GetCurrentProcess().ProcessName, "星盒 StarBox").Count > 1)
+            throw new InvalidDataException("请先关闭其它星盒窗口。");
+        return await web.CoreWebView2.ExecuteScriptAsync(UpdatePreferences.CaptureScript);
+    }
+
+    async Task<bool> CheckBrowserConnection(CoreWebView2 core)
+    {
+        var pending = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        panelHealth = pending;
+        try
+        {
+            await core.ExecuteScriptAsync(
+                "(async()=>{let ok=false;try{const base='" + RuntimeFiles.Url + "';" +
+                "const health=await window.SBBridge.json(base,'/api/health','',{},4500);" +
+                "ok=health.ok&&health.protocol===2&&health.mfd==='starbox';" +
+                "const session=window.SBBridge.restore();" +
+                "if(ok&&session.token&&session.origin===base){" +
+                "try{const data=await window.SBBridge.json(base,'/api/status',session.token,{},4500);" +
+                "ok=data.protocol===2&&data.mfd==='starbox'&&(data.authRequired||typeof data.connected==='boolean');}" +
+                "catch(err){ok=err.status===401||err.status===403;}}" +
+                "}catch{}window.chrome.webview.postMessage(ok?'health-ok':'health-failed');})();");
+            return await pending.Task.WaitAsync(TimeSpan.FromSeconds(12));
+        }
+        catch (TimeoutException) { return false; }
+        finally { panelHealth = null; }
+    }
+
+    async Task ReportHealthAsync(){
+        if(healthReported||IsDisposed)return;
+        var core=web.CoreWebView2;
+        if(core==null)return;
+        healthReported=true;
+        try{
+            if (SecureUpdate.Updating) {
+                await Task.Delay(3300);
+                string rendered = await core.ExecuteScriptAsync("!!(window.__sbPerf?.drawCount>1 && window.__sbPerf.failedDraws===0)");
+                if (rendered != "true") throw new InvalidDataException("引导或面板绘制异常");
+            }
+            var ok=await core.ExecuteScriptAsync("!!(document.body && document.body.children.length>2 && document.querySelector('canvas')?.width>0 && typeof window.StarBoxDesktop==='object' && window.SBBridge)");
+            if(ok!="true")throw new InvalidDataException("界面尚未加载");
+            bool hasBridge=bridgeCheck!=null&&await bridgeCheck;
+            if(!hasBridge)hasBridge=await BridgeRespondsAsync();
+            bool browserConnected = hasBridge && await CheckBrowserConnection(core);
+            RuntimeFiles.ProbeEvent("webview-ready",new{hasBridge,browserConnected,scriptFailed,stamp,version=core.Environment.BrowserVersionString});
+            if (SecureUpdate.Updating && (!browserConnected || scriptFailed || recoverCount != 0))
+                throw new InvalidDataException("内嵌面板未通过绘制或连接检查");
+            SecureUpdate.Ready(stamp);
+            if(RuntimeFiles.Probe){
+                await Task.Delay(2350);
+                if(IsDisposed)return;
+                await using var file=File.Create(Path.Combine(RuntimeFiles.Home,"panel.png"));
+                await core.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png,file);
+            }
+        }catch(Exception e){
+            RuntimeFiles.ProbeEvent("ui-health-error",e.GetType().Name);
+            healthReported=false;
+            if(SecureUpdate.Updating){Environment.ExitCode=35;ExitApplication();}
+        }
+    }
     string ExtractWeb() {
-        var asm = typeof(MainForm).Assembly;
-        using var s = asm.GetManifestResourceStream("StarBoxDesktop.web.zip")
-            ?? throw new InvalidOperationException("缺少内嵌界面资源");
-        byte[] bytes = new byte[s.Length];
-        s.ReadExactly(bytes);
-        string hash = Convert.ToHexString(SHA256.HashData(bytes)).Substring(0, 12).ToLowerInvariant();
-        string root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "StarBoxDesktop");
-        string dir = Path.Combine(root, "web-" + hash);
-        string marker = Path.Combine(dir, ".ready");
-        if (!File.Exists(marker)) {
-            Directory.CreateDirectory(root);
-            string tmp = Path.Combine(root, "web-tmp-" + Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(tmp);
-            using (var ms = new MemoryStream(bytes))
-                ZipFile.ExtractToDirectory(ms, tmp, true);
-            if (Directory.Exists(dir)) Directory.Delete(dir, true);
-            Directory.Move(tmp, dir);
-            File.WriteAllText(marker, "ok");
-        }
-        return dir;
+        var content=RuntimeFiles.Prepare();stamp=content.stamp;return content.root;
     }
-
-    string? FindToken() {
-        var candidates = new[] {
-            Path.Combine(AppContext.BaseDirectory, "app", ".device-token"),
-            Path.Combine(Environment.CurrentDirectory, "app", ".device-token"),
-            Path.Combine(AppContext.BaseDirectory, "core", "app", ".device-token"),
-            Path.Combine(Environment.CurrentDirectory, "core", "app", ".device-token"),
-            Path.Combine(AppContext.BaseDirectory, ".device-token"),
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "StarBox", "core", "app", ".device-token"),
-        };
-        foreach (var p in candidates) {
-            try { if (File.Exists(p)) { var t = File.ReadAllText(p).Trim(); if (t.Length > 0) return t; } } catch { }
-        }
-        return null;
-    }
-
-    static string? FindPairing() {
-        var candidates = new[] {
-            Path.Combine(AppContext.BaseDirectory, "app", ".pairing"),
-            Path.Combine(Environment.CurrentDirectory, "app", ".pairing"),
-            Path.Combine(AppContext.BaseDirectory, "core", "app", ".pairing"),
-            Path.Combine(Environment.CurrentDirectory, "core", "app", ".pairing"),
-            Path.Combine(AppContext.BaseDirectory, ".pairing"),
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "StarBox", "core", "app", ".pairing"),
-        };
-        foreach (var p in candidates) {
-            try { if (File.Exists(p)) { var t = File.ReadAllText(p).Trim(); if (t.Length > 0) return t; } } catch { }
-        }
-        return null;
-    }
-
     async System.Threading.Tasks.Task InitWebAsync() {
         try {
-            var webDirTask = System.Threading.Tasks.Task.Run(ExtractWeb);
-            string udf = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "StarBoxDesktop", "WebView2");
+            DLog("InitWebAsync start");
+            var webDirTask = Task.Run(ExtractWeb);
+            string udf = Path.Combine(RuntimeFiles.Home,"WebView2");
             Directory.CreateDirectory(udf);
-            // 17.0.4-r2: Chromium 159 已将 Private Network Access 更名为 Local Network Access；
-            // 同时禁用新旧开关，保证 https://starbox.local 的 exe 页面可以直连局域网 http://IP:8787。
-            var opts = new CoreWebView2EnvironmentOptions("--autoplay-policy=no-user-gesture-required --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --allow-running-insecure-content --disable-features=msWebOOUI,msPdfOOUI,SkiaGraphite,BlockInsecurePrivateNetworkRequests,PrivateNetworkAccessSendPreflights,PrivateNetworkAccessRespectPreflightResults,LocalNetworkAccessChecks,LocalNetworkAccessChecksWarn");
+            var opts = new CoreWebView2EnvironmentOptions("--autoplay-policy=no-user-gesture-required --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows");
             CoreWebView2Environment? env = null;
             Exception? envErr = null;
             for (int attempt = 0; attempt < 4 && env == null; attempt++) {
@@ -838,18 +1111,22 @@ public sealed class MainForm : Form {
             }
             if (env == null) throw envErr ?? new InvalidOperationException("无法创建 WebView2 环境");
             webDir = await webDirTask;
+            DLog("env ok");
             for (int attempt = 0; attempt < 3; attempt++) {
                 try { await web.EnsureCoreWebView2Async(env); break; }
-                catch (Exception ex) when (attempt < 2) { await System.Threading.Tasks.Task.Delay(250 * (attempt + 1)); }
+                catch (Exception) when (attempt < 2) { await System.Threading.Tasks.Task.Delay(250 * (attempt + 1)); }
             }
             var core = web.CoreWebView2;
-            core.SetVirtualHostNameToFolderMapping("starbox.local", webDir, CoreWebView2HostResourceAccessKind.Allow);
+            DLog("core ok ver=" + (core.Environment.BrowserVersionString) + " bounds=" + web.Bounds);
+            core.SetVirtualHostNameToFolderMapping("starbox.local", webDir, CoreWebView2HostResourceAccessKind.DenyCors);
             core.Settings.AreDefaultContextMenusEnabled = false;
             core.Settings.AreDevToolsEnabled = false;
             core.Settings.IsStatusBarEnabled = false;
             core.Settings.IsZoomControlEnabled = false;
             core.Settings.AreBrowserAcceleratorKeysEnabled = false;
             core.Settings.IsBuiltInErrorPageEnabled = false;
+            if (UpdatePreferences.PendingRestore() is { } restore)
+                restoreScript = await core.AddScriptToExecuteOnDocumentCreatedAsync(restore);
             int bootElapsed = 0; // 恢复网页官方完整开场动画：不跳过任何中心圈进入帧
             string policyJson = PolicyJson();
             await core.AddScriptToExecuteOnDocumentCreatedAsync(
@@ -863,15 +1140,43 @@ public sealed class MainForm : Form {
                 "resize: function(d){ try { window.chrome.webview.postMessage('resize|' + d); } catch(e){} }, " +
                 "spawn: function(){ try { window.chrome.webview.postMessage('spawn'); } catch(e){} }, " +
                 "toggleFullscreen: function(){ try { window.chrome.webview.postMessage('fullscreen'); } catch(e){} }, " +
+                "checkUpdate: function(){window.chrome.webview.postMessage('update');}, manageDevices: function(){window.chrome.webview.postMessage('devices');}, " +
                 "openExternal: function(u){ try { window.chrome.webview.postMessage('openExternal|' + String(u)); } catch(e){} }, " +
                 "setClosePolicy: function(p){ try { window.chrome.webview.postMessage('close-policy|' + JSON.stringify(p)); } catch(e){} }, " +
                 "setTitlebarTheme: function(t){ try { window.chrome.webview.postMessage('titlebar-theme|' + JSON.stringify(t)); } catch(e){} } }; " +
                 "try { window.chrome.webview.addEventListener('message', function(ev){ var d = ev.data; if (d && d.sb === 'close-policy') { try { window.__sbDeskPolicy(d); } catch(e){} } if (d && (d.sb === 'fullscreen' || d.sb === 'window')) { window.StarBoxDesktop.fullscreen = !!d.full; window.StarBoxDesktop.maximized = !!d.maximized; try { window.dispatchEvent(new CustomEvent(d.sb === 'fullscreen' ? 'starbox-desktop-fullscreen' : 'starbox-desktop-window', { detail: { full: !!d.full, maximized: !!d.maximized } })); } catch(e){} } }); } catch(e){} " +
-                "try { Object.defineProperty(navigator, 'vibrate', { value: function(){ return false; }, configurable: true }); } catch (e) { try { navigator.vibrate = function(){ return false; }; } catch (_) {} }");
+                "try { Object.defineProperty(navigator, 'vibrate', { value: function(){ return false; }, configurable: true }); } catch (e) { try { navigator.vibrate = function(){ return false; }; } catch (_) {} } " +
+                "(function(){ try { if (window.__sbDeskHb) return; window.__sbDeskHb = true; " +
+                "function beat(){ try { window.chrome.webview.postMessage('hb|' + Date.now()); } catch(e){} } " +
+                "setInterval(beat, 1000); document.addEventListener('visibilitychange', function(){ if (!document.hidden) beat(); }); " +
+                "window.addEventListener('pageshow', beat); beat(); " +
+                "window.__sbDeskBootKick = function(){ try { if (document.readyState === 'complete') { window.dispatchEvent(new Event('resize')); beat(); } } catch(e){} }; " +
+                "window.addEventListener('error', function(ev){ try{ window.chrome.webview.postMessage('jserr|'+ev.message+'|'+(ev.filename||'')+':'+(ev.lineno||0)); }catch(e){} }); " +
+                "window.addEventListener('unhandledrejection', function(ev){ try{ var r=ev.reason; window.chrome.webview.postMessage('jserr|rej|'+(r&&(r.stack||r.message)||r)); }catch(e){} }); " +
+                "setTimeout(function(){ try{ var cs=document.querySelector('canvas'); window.chrome.webview.postMessage('diag|'+document.readyState+'|'+document.title+'|'+(document.body?getComputedStyle(document.body).backgroundColor:'nobody')+'|'+(cs?cs.width+'x'+cs.height:'nocanvas')+'|'+(document.body?document.body.children.length:-1)); }catch(e){ try{ window.chrome.webview.postMessage('diag_ex|'+e); }catch(_){} } }, 3500); " +
+                "} catch(e){} })();");
             core.WebMessageReceived += (_, e) => {
                 try {
+                    if(!Uri.TryCreate(e.Source,UriKind.Absolute,out var u)||u.Scheme!="https"||u.Host!="starbox.local"||!u.IsDefaultPort)return;
                     string msg = e.TryGetWebMessageAsString();
+                    if(msg=="update"){BeginInvoke((Action)(()=>_ = CheckUpdateAsync()));return;}
+                    if(msg=="devices"){BeginInvoke((Action)OpenDevices);return;}
                     if (msg == null) return;
+                    if (msg.StartsWith("hb|")) { lastHbTick = Environment.TickCount64; if ((++hbLogN % 20) == 1) DLog("HB #" + hbLogN); return; }
+                    if (msg.StartsWith("jserr|")) { scriptFailed = true; DLog("JSERR"); return; }
+                    if (msg is "health-ok" or "health-failed") { panelHealth?.TrySetResult(msg == "health-ok"); return; }
+                    if (msg == "settings-restored" && restoreScript != null) {
+                        UpdatePreferences.ConfirmPanelRestore();
+                        core.RemoveScriptToExecuteOnDocumentCreated(restoreScript);
+                        restoreScript = null;
+                        return;
+                    }
+                    if (msg == "settings-failed") {
+                        RuntimeFiles.ProbeEvent("settings-restore-error");
+                        if (!RuntimeFiles.Probe) NoticeDialog.Show(this,"星盒设置","未能恢复按键或界面设置，备份已保留。请检查存储空间后重启。",NoticeButtons.Ok,true);
+                        return;
+                    }
+                    if (msg.StartsWith("diag|")) { DLog("DIAG"); return; }
                     if (msg == "fullscreen") BeginInvoke(ToggleFullscreen);
                     else if (msg == "maximize") BeginInvoke(ToggleMaximize);
                     else if (msg == "minimize") BeginInvoke(() => { WindowState = FormWindowState.Minimized; });
@@ -886,10 +1191,43 @@ public sealed class MainForm : Form {
                     else if (msg.StartsWith("close-policy|")) { string json = msg.Substring(13); BeginInvoke((Action)(() => ApplyPolicyJson(json))); }
                     else if (msg.StartsWith("titlebar-theme|")) { string json = msg.Substring(15); BeginInvoke((Action)(() => ApplyTitleThemeJson(json))); }
                     else if (msg == "page-ready") BeginInvoke(() => {
+                        DLog("page-ready");
+                        _ = ReportHealthAsync();
                         revealTimer.Stop();
-                        RevealWindow();
+                        // A fresh document waits for its own boot signal, even if the native
+                        // window was revealed before a renderer restart or a user reload.
+                        if (revealed) {
+                            _ = core.ExecuteScriptAsync("window.__sbStartBoot && window.__sbStartBoot();");
+                            DLog("resume-boot");
+                        }
+                        else RevealWindow();
                         PostWindowState();
                     });
+                } catch { }
+            };
+            // r21：注册进程失败 / 导航完成 / 渲染恢复事件，防止渲染或 GPU 进程异常后永久黑屏
+            core.ProcessFailed += (_, e) => {
+                try {
+                    string kind = e.ProcessFailedKind.ToString();
+                    DLog("ProcessFailed " + kind + " reason=" + e.Reason);
+                    if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited) return;
+                    try { web.Invalidate(); } catch { }
+                    BeginInvoke((Action)(() => RecoverWeb(kind)));
+                } catch { }
+            };
+            core.NavigationCompleted += async (_, e) => {
+                try {
+                    DLog("NavCompleted success=" + e.IsSuccess + " status=" + e.WebErrorStatus);
+                    lastHbTick = Environment.TickCount64;
+                    try { web.Invalidate(); } catch { }
+                    PostWindowState();
+                    if (!e.IsSuccess) {
+                        await System.Threading.Tasks.Task.Delay(600);
+                        if (!IsDisposed) BeginInvoke((Action)(() => RecoverWeb("nav-failed:" + e.WebErrorStatus)));
+                    } else {
+                        // 页面加载完成后确认官方开场动画已运行；若 3 秒后仍无心跳，看门狗会自动重载
+                        try { await core.ExecuteScriptAsync("window.__sbDeskBootKick && window.__sbDeskBootKick();"); } catch { }
+                    }
                 } catch { }
             };
             core.NewWindowRequested += (_, e) => {
@@ -899,18 +1237,28 @@ public sealed class MainForm : Form {
                 e.Handled = true;
             };
             var url = "https://starbox.local/index.html?desktop=1&nosw=1";
-            string? tok = FindToken();
-            if (!string.IsNullOrWhiteSpace(tok)) {
-                url += "&host=" + Uri.EscapeDataString("127.0.0.1:8787") + "&token=" + Uri.EscapeDataString(tok);
-            } else {
-                string? pairing = FindPairing();
-                if (!string.IsNullOrWhiteSpace(pairing)) url += "&pass=" + Uri.EscapeDataString(pairing);
-            }
+            url += "&host=" + Uri.EscapeDataString("127.0.0.1:"+RuntimeFiles.Port);
             if (!string.IsNullOrEmpty(spawnCfgArg)) url += "&spawncfg=" + Uri.EscapeDataString(spawnCfgArg);
+            lastNavUrl = url;
+            lastHbTick = Environment.TickCount64;
+            DLog("Navigate panel");
+            core.NavigationStarting+=(_,e)=>{
+                if(!Uri.TryCreate(e.Uri,UriKind.Absolute,out var uri)||uri.Scheme!="https"||uri.Host!="starbox.local"||!uri.IsDefaultPort)
+                    e.Cancel=true;
+            };
+            core.ContentLoading += (_, e) => { healthReported = false; DLog("ContentLoading"); };
+            core.DOMContentLoaded += (_, e) => DLog("DOMContentLoaded");
             core.Navigate(url);
         } catch (Exception ex) {
+            DLog("InitWebAsync EX " + ex.GetType().Name+" "+ex.HResult);
+            if(RuntimeFiles.Probe||SecureUpdate.Updating){Environment.ExitCode=33;ExitApplication();return;}
             try { revealTimer.Stop(); RevealWindow(); } catch { }
-            MessageBox.Show(this, "无法启动星盒界面：\n" + ex.Message + "\n\n请确认系统已安装 Microsoft Edge WebView2 Runtime。", "星盒 StarBox", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            string reason=ex switch {
+                InvalidDataException => ex.Message,
+                UnauthorizedAccessException or IOException => "无法读取或写入面板资源。请检查磁盘空间和数据目录权限后重启。",
+                _ => "请确认系统已安装 Microsoft Edge WebView2 Runtime，再重新启动星盒。"
+            };
+            NoticeDialog.Show(this, "星盒 StarBox", "无法启动星盒界面。\n" + reason, NoticeButtons.Ok, true);
         }
     }
 

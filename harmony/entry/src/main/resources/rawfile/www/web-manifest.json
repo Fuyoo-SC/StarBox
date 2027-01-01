@@ -1,0 +1,115 @@
+{
+  "schema": 1,
+  "channel": "test",
+  "product": "StarBox-Web",
+  "protocol": 2,
+  "version": "17.0.6-Alpha1261231_3",
+  "build": 83,
+  "files": [
+    {
+      "name": "atlas.js",
+      "size": 272960,
+      "sha256": "dc8ceb452349607579291f69344be1f901625a3f3879ba5d1fa40e32bbcea684"
+    },
+    {
+      "name": "bridge-client.js",
+      "size": 11387,
+      "sha256": "fba24fc970b1901d25a687e596fad910fc62a0d142a4ed9dd5c1022ec0434a07"
+    },
+    {
+      "name": "cockpit-data.js",
+      "size": 45682,
+      "sha256": "2f86b69e86b9b5f51a61ab2b3ac9796fe158b2749afa1110c20e164a41bccfce"
+    },
+    {
+      "name": "cockpit.js",
+      "size": 824150,
+      "sha256": "e67370ab4b7cba50224d3ff7691108ddec8678e745b690e7dd833e66760ce2db"
+    },
+    {
+      "name": "fleet.css",
+      "size": 64636,
+      "sha256": "e86a7c33ff359678d8f8b83f5a2b30d70ac3fe858d33f24e5ddd6581d1e2b878"
+    },
+    {
+      "name": "fleet.js",
+      "size": 108423,
+      "sha256": "d05ea97e0bf6ad1919aaf3735875484b211360ff27f47a0e0aca955d8891b1f7"
+    },
+    {
+      "name": "icons/apple-touch-icon.png",
+      "size": 24700,
+      "sha256": "912cade6961f87c8f8d69ba714a239f646dbff31ebf5d3a4c6bcb5042dea1e23"
+    },
+    {
+      "name": "icons/favicon.ico",
+      "size": 6399,
+      "sha256": "0dd32382613c1f85bb182adac38ecc7955e2033bb155064aa46d39db2a40dba3"
+    },
+    {
+      "name": "icons/icon-192.png",
+      "size": 12736,
+      "sha256": "f1acd598a8d8b1afe12c9ce19c38d6acbe93a8cbefec294b2c175c8f87ea6d5e"
+    },
+    {
+      "name": "icons/icon-512.png",
+      "size": 161086,
+      "sha256": "b0258a1de88ab2042d5aba9a566842a262f9b6e331f3206f73661accd0073829"
+    },
+    {
+      "name": "icons/icon.svg",
+      "size": 17115,
+      "sha256": "299620988ea5aa3ad641e6e9c3322ebceacfc9530b07948ad66fe827db98b021"
+    },
+    {
+      "name": "icons/title-mark.png",
+      "size": 12719,
+      "sha256": "d5de0a593bd3907bf8ca4fdab92bdb413ec6989c0c0f32a9482e98a8f3a8df26"
+    },
+    {
+      "name": "index.html",
+      "size": 10426,
+      "sha256": "96242c06222b179751214acb31a6044be691f194816e029441746b7f6b4aa646"
+    },
+    {
+      "name": "lang.js",
+      "size": 655237,
+      "sha256": "adc55f73d09e971b7059a6172ec868bb3dd07e0005032a8b1949ae562f883352"
+    },
+    {
+      "name": "locations.json",
+      "size": 297474,
+      "sha256": "baec86278faf7d5ed428b9a34e1da2cf901c7a1c4e5ccb4959df2b47fcfa23d6"
+    },
+    {
+      "name": "manifest.webmanifest",
+      "size": 1318,
+      "sha256": "67a3458a32ca434cd02de4b1ce32e3a02142a5a16f8ee07704cc10e3934f2e69"
+    },
+    {
+      "name": "release-client.js",
+      "size": 6978,
+      "sha256": "b60d6510cd0bc2caa4fa3b38eed92a07a8dcf8dd05ae5b57d733c208b3076579"
+    },
+    {
+      "name": "style.css",
+      "size": 24701,
+      "sha256": "67fb4b09fc3396eac70f0475c0530853db94e92acf4b4214234db9491be014fe"
+    },
+    {
+      "name": "sw.js",
+      "size": 7076,
+      "sha256": "4404ae24da7597e2bc2328300149ad0cd9b8bb9141ff39f99113d6a801b93a4b"
+    },
+    {
+      "name": "theme-picker.css",
+      "size": 30547,
+      "sha256": "1adf4ebbbcf4ab5ef17494b49dd003d0c787a29c2e738632ad5eeba3655fd0ad"
+    },
+    {
+      "name": "theme-picker.js",
+      "size": 71692,
+      "sha256": "7991feb1621174f07d7c1fec394587429d44b0e715206ed743915dce8525d857"
+    }
+  ]
+}

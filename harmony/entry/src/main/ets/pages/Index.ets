@@ -2,13 +2,19 @@ import { webview } from '@kit.ArkWeb';
 import { common } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { PANEL_ENTRY, panelRequest, readLocalBattery } from './Panel';
 
 const TAG: string = 'StarBox';
 
-/**
- * 注入到网页引擎的原生桥接对象。
- * 目前用于在系统浏览器中打开更新下载链接（鸿蒙版采用自行下载分发）。
- */
+// Only user-facing destinations referenced by the bundled cockpit may leave ArkWeb.
+const PUBLIC_LINKS: string[] = [
+  'https://docs.qq.com/form/page/DWExXTFZoYUdOWVNQ',
+  'https://ifdian.net/a/StarBoxSC/plan',
+  'https://ko-fi.com/fuyoosc',
+  'https://github.com/fuchunqing/VerseCopilot',
+  'https://github.com/NoctiluxM5/MERIDIAN'
+];
+
 class StarBoxBridge {
   private ctx: common.UIAbilityContext;
 
@@ -16,8 +22,13 @@ class StarBoxBridge {
     this.ctx = ctx;
   }
 
+  localBattery(): string {
+    return readLocalBattery();
+  }
+
   openExternal(url: string): void {
-    if (!url) {
+    if (!PUBLIC_LINKS.includes(url) &&
+      !/^https:\/\/github\.com\/Fuyoo-SC\/StarBox\/releases\/tag\/v[0-9]+\.[0-9]+\.[0-9]+(-?(Alpha|Beta|RC)[0-9]+(_[0-9]+)?)?$/.test(url)) {
       return;
     }
     try {
@@ -38,14 +49,24 @@ struct Index {
 
   build() {
     Column() {
-      // 离线内置与 Android / Web v17.0.5 完全一致的驾驶舱引擎（Canvas 虚拟画布 1500×900）
-      Web({ src: $rawfile('www/index.html'), controller: this.controller })
+      // The packaged Web tree is verified by sync.py before the HAP build.
+      Web({ src: PANEL_ENTRY, controller: this.controller })
         .javaScriptAccess(true)
         .domStorageAccess(true)
-        .databaseAccess(true)
-        .fileAccess(true)
-        .onlineImageAccess(true)
-        .mixedMode(MixedMode.All)
+        .fileAccess(false)
+        .mixedMode(MixedMode.None)
+        .onLoadIntercept((event) => {
+          if (!event) {
+            return true;
+          }
+          return event.data.isMainFrame() && event.data.getRequestUrl() !== PANEL_ENTRY;
+        })
+        .onInterceptRequest((event) => {
+          if (!event) {
+            return new WebResourceResponse();
+          }
+          return panelRequest(event.request);
+        })
         .zoomAccess(false)
         .overviewModeAccess(false)
         .multiWindowAccess(false)
@@ -54,7 +75,7 @@ struct Index {
         .height('100%')
         .onControllerAttached(() => {
           try {
-            this.controller.registerJavaScriptProxy(this.bridge, 'StarBoxNative', ['openExternal']);
+            this.controller.registerJavaScriptProxy(this.bridge, 'StarBoxNative', ['openExternal', 'localBattery']);
           } catch (e) {
             hilog.warn(0x0000, TAG, 'registerJavaScriptProxy failed: %{public}s', JSON.stringify(e));
           }

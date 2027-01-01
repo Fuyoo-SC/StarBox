@@ -1,9 +1,70 @@
 {
-  "version": "17.0.5",
-  "tag": "v17.0.5",
-  "htmlUrl": "https://github.com/Fuyoo-SC/StarBox/releases/latest",
-  "apkUrl": "https://github.com/Fuyoo-SC/StarBox/releases/download/v17.0.5/StarBox.apk",
-  "hapUrl": "",
-  "notes": "StarBox 17.0.5 待发版（第 51 版 / Android versionCode 51 / HarmonyOS versionCode 170005）：同步 exe 与移动全端页面/模式切换过渡动效；修复设置页滚动后爱发电/Ko-fi/关闭策略按钮点击偏移；exe 一键启动中心圈新增进度环与百分比；护盾恢复期间取消持续低盾/破盾告警；恢复正式版中心圈开场动画并修复启动黑屏、打开/关闭/最小化闪烁；WebView2 多实例启动重试；全端版本同步与 Android 多机型适配核验。",
-  "releaseName": "StarBox 17.0.5 正式版"
+  "version": "17.0.6-Alpha1260101_1",
+  "tag": "v17.0.6-Alpha1260101_1",
+  "channel": "test",
+  "build": 90,
+  "baseVersion": "17.0.6",
+  "prerelease": {
+    "name": "Alpha",
+    "series": 1260101,
+    "revision": 1
+  },
+  "protocol": 2,
+  "minProtocol": 2,
+  "oldSharedKeys": false,
+  "game": "5.0.0-LIVE.13486822",
+  "data": "2026.12.27-1",
+  "vehicleSet": {
+    "ships": 272,
+    "other": 52,
+    "sortedClassUuidSha256": "f069d9e383e2f46862e10ca8af9c6f5084dd128b492fa5b6ecbadaf10b0116c8"
+  },
+  "updatePublicKeySha256": "a0c26e18e5b47a562be7c56d3dcc33b357f06a551f3939550337452dfca58841",
+  "products": [
+    {
+      "id": "StarBox",
+      "target": "win-x64",
+      "file": "StarBox.exe",
+      "runtime": "web.zip",
+      "requires": "WebView2"
+    },
+    {
+      "id": "StarBridge",
+      "target": "win-x64",
+      "file": "StarBridge.exe",
+      "legacy": "StarBoxBridge.exe",
+      "runtime": "runtime.zip",
+      "node": "24.16.0-x64",
+      "python": "3.13.12-amd64",
+      "nodeSha256": "b3094d0b49f9ad602262a9921551737bb97637c05dd357a06ae98188d7290aa3",
+      "nodeLicenseSha256": "4573185d56580da2b890ba34a85a409257640f1c5632eade4300137266194d18",
+      "installer": {
+        "name": "node-v24.16.0-x64.msi",
+        "url": "https://nodejs.org/dist/v24.16.0/node-v24.16.0-x64.msi",
+        "sha256": "43749d78a28ff11a36cb279407bc13e79bcfb8670e7926e469018d31c2ec6453"
+      }
+    },
+    {
+      "id": "StarBox",
+      "target": "Android",
+      "file": "StarBox.apk",
+      "packageName": "com.fuyoo.starbox",
+      "signingCertificateSha256": "045a57a97eaac8368abbcfe774dd315046f6ea804501ad47cf238194a360d87c",
+      "versionCode": 90
+    },
+    {
+      "id": "StarBox-Web",
+      "target": "Web",
+      "file": "StarBox-Web.zip",
+      "node": "24.16.0"
+    },
+    {
+      "id": "StarBox",
+      "target": "HarmonyOS",
+      "versionCode": 170006090,
+      "versionName": "17.0.6.90",
+      "runtime": "rawfile/www"
+    }
+  ],
+  "notes": "# 星盒 17.0.6 · 构建 90（Alpha1260101_1：四类连接地址固定展示 + 防抖）"
 }

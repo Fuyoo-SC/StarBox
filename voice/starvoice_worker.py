@@ -1,239 +1,224 @@
 #!/usr/bin/env python3
-"""StarBoxV 星声 worker: runs VerseCopilot's voice kernel as an internal child process.
-
-The mobile app never talks to this process directly. StarBoxV's single bridge (Node, :8787)
-speaks newline-delimited JSON to this worker over stdin/stdout and exposes /api/voice/*.
-No HTTP listener is opened here, so there is only ONE bridge on the LAN.
-"""
+"""星声进程，只接受本机星桥的 JSON 管道。对讲、播报和配置互相隔离。"""
 from __future__ import annotations
 
 import json
 import os
+import queue
 import sys
+import threading
 import time
-import traceback
 from pathlib import Path
 
 VOICE_DIR = Path(__file__).resolve().parent
 ENGINE_DIR = VOICE_DIR / "engine"
-CONFIG_PATH = VOICE_DIR / "config.json"
+STATE_DIR = Path(os.getenv("SB_VOICE_STATE_DIR") or
+                 (Path(os.getenv("SB_STATE_DIR") or (Path.home()/".starbox")) / "voice")).resolve()
+CONFIG_PATH = STATE_DIR / "config.json"
 
-# Protocol responses must be the only thing on stdout; everything else goes to stderr.
+# stdout 为严格的协议管道，任何第三方输出都不能污染 RPC。
 _PROTO_OUT = sys.stdout
 sys.stdout = sys.stderr
-
+for pipe in (_PROTO_OUT, sys.stdin, sys.stderr):
+    if hasattr(pipe, "reconfigure"):
+        pipe.reconfigure(encoding="utf-8", errors="replace")
+_WRITE_LOCK = threading.Lock()
+sys.dont_write_bytecode = True
 if str(ENGINE_DIR) not in sys.path:
     sys.path.insert(0, str(ENGINE_DIR))
 
-from core.bridge import (  # noqa: E402
-    ALL_ALERT_TOGGLES,
-    STARVOICE_ALERTS,
-    VerseBridge,
-)
+from core.bridge import STARVOICE_ALERTS, VOICE_TEST_TEXT, VerseBridge
+from core.radio_audio import RadioAudio
 
 
-def _deep_merge(base: dict, extra: dict) -> dict:
-    out = dict(base)
-    for k, v in (extra or {}).items():
-        if isinstance(v, dict) and isinstance(out.get(k), dict):
-            out[k] = _deep_merge(out[k], v)
-        else:
-            out[k] = v
-    return out
-
-
-def ensure_config() -> None:
-    defaults = json.loads((ENGINE_DIR / "config.example.json").read_text(encoding="utf-8-sig"))
-    current = {}
-    if CONFIG_PATH.is_file():
-        try:
-            current = json.loads(CONFIG_PATH.read_text(encoding="utf-8-sig"))
-        except Exception:
-            current = {}
-    if not isinstance(current, dict):
-        current = {}
-    cfg = _deep_merge(defaults, current)
-    cfg.setdefault("starvoice", {})
-    cfg["starvoice"].setdefault("preset", "normal")
-    # The StarBoxV Node bridge is the only LAN bridge. Never let VerseCopilot open a second one.
-    cfg["mobile_bridge"] = {**(cfg.get("mobile_bridge") or {}), "enabled": False, "port": 8799}
-    cfg.setdefault("controls", {})["ptt_enabled"] = False
-    cfg["auto_detect_passphrase"] = True
-    th = cfg.setdefault("alert_thresholds", {})
-    for key in ALL_ALERT_TOGGLES:
-        th.setdefault(key, True)
-    th.setdefault("thirst_low_pct", 25)
-    th.setdefault("hunger_low_pct", 25)
-    th.setdefault("alert_frequency_s", 0)
-    tts = cfg.setdefault("tts", {})
-    tts.setdefault("engine", "edge_tts")
-    tts.setdefault("voice_name", "zh-CN-XiaoyiNeural")
-    tts.setdefault("voice_fx", "titan_v2")
-    tts.setdefault("voice_rate", 190)
-    tts.setdefault("voice_volume", 0.9)
-    tts.setdefault("mute", False)
-    tts.setdefault("sfx_enabled", True)
-    CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
-    tmp = CONFIG_PATH.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    os.replace(tmp, CONFIG_PATH)
-
-
-def send(obj: dict) -> None:
+def send(packet: dict) -> None:
     try:
-        _PROTO_OUT.write(json.dumps(obj, ensure_ascii=False) + "\n")
-        _PROTO_OUT.flush()
-    except Exception:
+        payload = json.dumps(packet, ensure_ascii=False, allow_nan=False, separators=(",", ":")) + "\n"
+        with _WRITE_LOCK:
+            _PROTO_OUT.write(payload)
+            _PROTO_OUT.flush()
+    except (OSError, ValueError):
         pass
 
 
 class Worker:
     def __init__(self) -> None:
-        ensure_config()
-        self.bridge = VerseBridge(CONFIG_PATH)
-        self.link = {"host": "127.0.0.1", "port": 2942, "passphrase": "", "mock": False}
+        legacy = None if os.getenv("SB_VOICE_MIGRATE") == "0" else VOICE_DIR / "config.json"
+        self.bridge = VerseBridge(CONFIG_PATH, legacy_config=legacy)
         self.started = False
-        self.started_at = time.time()
+        self.started_at = time.monotonic()
+        self.link = {"host": "127.0.0.1", "port": 2942, "passphrase": "", "mock": False}
+        self.events = queue.Queue(maxsize=32)
+        self.bridge.dialogue_sink = self._dialogue
+        # 17.0.6-Alpha1261230_8 T09g：语音队列快照直发星桥（全量 + seq）。
+        # 不走上面那条会丢旧事件的 events 队列；state 接口每次都取最新快照兜底最终一致。
+        self.bridge.queue_sink = self._speech_queue
+        self.control = queue.Queue(maxsize=64)
+        self.radio = RadioAudio(
+            on_frame=lambda pcm, lease, stream: send({"event": "radio_audio", "pcm": pcm, "lease": lease, "stream": stream}),
+            on_error=lambda code, message: send({"event": "radio_error", "code": code, "message": message}),
+        )
+        threading.Thread(target=self._publish_dialogue, name="CockpitDialogue", daemon=True).start()
+        threading.Thread(target=self._serve_control, name="StarVoiceSettings", daemon=True).start()
 
-    def _bridge_state(self) -> dict:
+    def _dialogue(self, data):
         try:
-            st = self.bridge.get_state()
-            return {
-                "mode": st.get("mode") or "disconnected",
-                "telemetry_connected": bool(st.get("connected")),
-                "status_text": st.get("status_text") or "",
-                "ship_name": st.get("ship_name") or "",
-                "mobile_bridge": st.get("mobile_bridge") or {},
-                "auto_landing": st.get("auto_landing") or {},
-            }
-        except Exception as exc:
-            return {"mode": "error", "telemetry_connected": False, "status_text": str(exc), "mobile_bridge": {}}
+            self.events.put_nowait((time.monotonic(), data))
+        except queue.Full:
+            if data.get("phase") in ("end", "idle"):
+                try:
+                    self.events.get_nowait()
+                    self.events.put_nowait((time.monotonic(), data))
+                except (queue.Full, queue.Empty):
+                    pass
 
-    def _status_data(self) -> dict:
-        settings = self.bridge.get_voice_settings()
+    def _speech_queue(self, snapshot):
+        # 直写协议管道（send 自带锁），入队/出队/开始播放/播放结束都会触发一次全量下发。
+        send({"event": "speech_queue", "data": snapshot})
+
+    def _publish_dialogue(self):
+        while True:
+            stamp, data = self.events.get()
+            if time.monotonic()-stamp < 1:
+                send({"event": "dialogue", "data": data})
+
+    def _serve_control(self):
+        while True:
+            packet = self.control.get()
+            if packet is None:
+                break
+            self.process(packet)
+
+    def status(self):
+        state = self.bridge.get_state()
+        telemetry = {
+            "mode": state.get("mode") or "disconnected", "telemetry_connected": bool(state.get("connected")),
+            "status_text": state.get("status_text") or "", "ship_name": state.get("ship_name") or "",
+            "mobile_bridge": {"enabled": False}, "auto_landing": state.get("auto_landing") or {},
+        }
+        speech = self.bridge.speech_snapshot()
         return {
-            "ready": True,
-            "worker": "verse-engine",
-            "voice_version": "0.2.1",
-            "worker_pid": os.getpid(),
-            "uptime_s": int(time.time() - self.started_at),
-            "telemetry_started": self.started,
-            "telemetry": self._bridge_state(),
-            "offline_available": {
-                "soft_v2": self.bridge._offline_voice_available("soft_v2"),
-                "beichen_1978_v2": self.bridge._offline_voice_available("beichen_1978_v2"),
-            },
-            "settings": settings,
+            "ready": True, "worker": "verse-engine", "voice_version": "17.0.6",
+            "worker_pid": os.getpid(), "uptime_s": int(time.monotonic()-self.started_at),
+            "telemetry_started": self.started, "telemetry": telemetry,
+            "offline_available": {key: self.bridge._offline_voice_available(key) for key in ("soft_v2", "beichen_1978_v2")},
+            "settings": self.bridge.get_voice_settings(),
+            # 17.0.6-Alpha1261230_8 T09a/T09g：state 接口兜底字段（每次都取最新快照）与三端统一试听全文。
+            "queue": speech.get("queue", []), "current": speech.get("current", ""),
+            "test_text": VOICE_TEST_TEXT,
         }
 
     def handle(self, cmd: str, args: dict) -> dict:
-        args = args or {}
+        if cmd == "radio_play":
+            return {"ok": True, "data": {"queued": self.radio.play(args)}}
+        if cmd == "radio_status":
+            return {"ok": True, "data": {"radio": self.radio.status()}}
+        if cmd == "radio_set":
+            return {"ok": True, "data": {"radio": self.radio.set_config(args)}}
+        if cmd == "radio_devices":
+            return {"ok": True, "data": self.radio.list_devices()}
         if cmd == "status":
-            return {"ok": True, "data": self._status_data()}
+            return {"ok": True, "data": self.status()}
+        if cmd == "speak":
+            result = self.bridge.speak_text(args.get("text"), args.get("ttl", 20), args.get("priority", 2))
+            return {"ok": True, "data": {"speak_ok": result["ok"], "message": result.get("message", "")}}
         if cmd == "start":
-            self.link = {
-                "host": str(args.get("host") or "127.0.0.1"),
-                "port": int(args.get("port") or 2942),
-                "passphrase": str(args.get("passphrase") or ""),
-                "mock": bool(args.get("mock")),
-            }
+            self.link = {"host": str(args.get("host") or "127.0.0.1"), "port": int(args.get("port") or 2942),
+                         "passphrase": str(args.get("passphrase") or ""), "mock": False}
             with self.bridge._lock:
-                self.bridge._cfg["telemetry_host"] = self.link["host"]
-                self.bridge._cfg["telemetry_port"] = self.link["port"]
-                if self.link["passphrase"]:
-                    self.bridge._cfg["passphrase"] = self.link["passphrase"]
-            res = self.bridge.start(mock=self.link["mock"])
+                self.bridge._cfg.update(telemetry_host=self.link["host"], telemetry_port=self.link["port"],
+                                        passphrase=self.link["passphrase"])
+            result = self.bridge.start(mock=False)
             self.started = True
-            return {"ok": True, "data": {"start": res, **self._status_data()}}
-        if cmd == "stop":
-            self.bridge.stop()
+        elif cmd == "stop":
+            result = self.bridge.stop()
             self.started = False
-            return {"ok": True, "data": self._status_data()}
-        if cmd == "restart":
+        elif cmd == "restart":
             self.bridge.stop()
-            time.sleep(0.15)
-            res = self.bridge.start(mock=self.link.get("mock", False))
+            result = self.bridge.start(mock=False)
             self.started = True
-            return {"ok": True, "data": {"start": res, **self._status_data()}}
-        if cmd == "settings":
-            res = self.bridge.update_voice_settings(args)
-            if not res.get("ok"):
-                return res
-            return {"ok": True, "data": {"message": "语音设置已应用", **self._status_data()}, "settings": res}
-        if cmd == "toggle":
-            key = str(args.get("key") or "")
-            val = bool(args.get("value"))
-            res = self.bridge.apply_toggle(key, val)
-            if not res.get("ok"):
-                return res
-            label = next((x[1] for x in STARVOICE_ALERTS if x[0] == key), "播报总开关" if key == "mute" else key)
-            return {"ok": True, "data": {"message": f"{label}已{'开启' if val else '关闭'}", **self._status_data()}}
-        if cmd == "preset":
-            res = self.bridge.apply_voice_preset(str(args.get("preset") or ""))
-            if not res.get("ok"):
-                return res
-            return {"ok": True, "data": {"message": res.get("message") or "预设已应用", **self._status_data()}}
-        if cmd == "ai":
-            res = self.bridge.configure_ai_brain(
-                api_key=args.get("api_key"),
-                base_url=args.get("base_url"),
-                model=args.get("model"),
-                clear=bool(args.get("clear")),
-                test=bool(args.get("test", True)),
-            )
-            if not res.get("ok"):
-                return res
-            return {"ok": True, "data": {"message": res.get("message") or "AI 大脑状态已更新", "test_ok": res.get("test_ok"), **self._status_data()}}
-        if cmd == "test":
-            text = str(args.get("text") or "星盒语音播报测试，机长您好，当前播报链路正常。")
-            res = self.bridge.test_tts(text)
-            return {"ok": True, "data": {"speak_ok": bool(res.get("ok")), "message": res.get("message") or "试听已发送", **self._status_data()}}
-        if cmd == "autoland":
-            action = str(args.get("action") or "").strip().lower()
-            if action in ("cancel", "abort", "stop"):
-                res = self.bridge.cancel_auto_landing()
-                msg = res.get("message") or "辅助降落已取消"
-            else:
-                res = self.bridge.start_auto_landing()
-                msg = res.get("message") or "辅助降落已启动"
-            if not res.get("ok"):
-                return {"ok": False, "error": msg}
-            return {"ok": True, "data": {"message": msg, **self._status_data()}}
-        if cmd == "ask":
-            res = self.bridge.ask_copilot(str(args.get("text") or ""))
-            return {"ok": True, "data": {"message": res.get("reply") or res.get("message") or "", "reply": res.get("reply") or "", **self._status_data()}}
-        return {"ok": False, "error": f"unknown command: {cmd}"}
+        elif cmd == "settings":
+            result = self.bridge.update_voice_settings(args)
+            result.setdefault("message", "语音设置已保存")
+        elif cmd == "toggle":
+            key, val = args.get("key") or "", args.get("value")
+            result = self.bridge.apply_toggle(key, val)
+            label = next((x[1] for x in STARVOICE_ALERTS if x[0] == key), "静音" if key == "mute" else "语音设置")
+            result.setdefault("message", f"{label}已{'开启' if val else '关闭'}")
+        elif cmd == "preset":
+            result = self.bridge.apply_voice_preset(args.get("preset") or "")
+        elif cmd == "ai":
+            result = self.bridge.configure_ai_brain(api_key=args.get("api_key"), base_url=args.get("base_url"),
+                                                    model=args.get("model"), clear=args.get("clear") is True,
+                                                    test=args.get("test") is True)
+        elif cmd == "test":
+            # 17.0.6-Alpha1261230_8 T09a：APK/网页试听发空文本时，引擎侧兜底为三端统一全文。
+            result = self.bridge.test_tts(str(args.get("text") or VOICE_TEST_TEXT)[:300])
+            result["speak_ok"] = bool(result.get("ok"))
+        elif cmd == "report":
+            result = self.bridge.status_report()
+        elif cmd == "landing_hint":
+            result = self.bridge.landing_hint(str(args.get("action") or ""))
+        else:
+            return {"ok": False, "error": "该语音入口未启用"}
+        if not result.get("ok"):
+            return {"ok": False, "error": result.get("error") or result.get("message") or "语音操作失败",
+                    "saved": result.get("saved"), "test_ok": result.get("test_ok")}
+        extra = {k: result[k] for k in ("message", "test_ok", "saved", "speak_ok") if k in result}
+        return {"ok": True, "data": {**self.status(), **extra}}
+
+    def process(self, packet):
+        req_id = packet.get("id")
+        try:
+            args = packet.get("args") or {}
+            if not isinstance(args, dict):
+                raise ValueError("invalid")
+            result = self.handle(str(packet.get("cmd") or ""), args)
+            if req_id:
+                send({"id": req_id, **result})
+        except Exception:
+            if req_id:
+                send({"id": req_id, "ok": False, "error": "语音请求失败，请检查参数、音频设备和运行环境。"})
+
+    def stop(self):
+        self.radio.stop()
+        self.bridge.dialogue_sink = None
+        self.bridge.queue_sink = None
+        self.bridge.stop()
+        self.bridge._speech.close()
 
 
 def main() -> int:
     try:
         worker = Worker()
     except Exception as exc:
-        send({"id": None, "ok": False, "error": f"voice worker init failed: {exc}", "trace": traceback.format_exc()})
+        send({"ok": False, "error": "星声初始化失败，请检查运行环境。", "reason": type(exc).__name__})
         return 1
-    send({"id": None, "ok": True, "event": "ready", "pid": os.getpid()})
-    for raw in sys.stdin:
-        line = raw.strip()
-        if not line:
-            continue
-        req_id = None
-        try:
-            req = json.loads(line)
-            req_id = req.get("id")
-            cmd = str(req.get("cmd") or "")
-            if cmd == "shutdown":
-                send({"id": req_id, "ok": True, "data": {"bye": True}})
-                break
-            result = worker.handle(cmd, req.get("args") or {})
-            send({"id": req_id, **result})
-        except Exception as exc:
-            send({"id": req_id, "ok": False, "error": str(exc), "trace": traceback.format_exc()})
+    send({"ok": True, "event": "ready", "pid": os.getpid()})
     try:
-        worker.bridge.stop()
-    except Exception:
-        pass
+        for line in sys.stdin:
+            try:
+                packet = json.loads(line)
+                if not isinstance(packet, dict):
+                    continue
+            except ValueError:
+                continue
+            cmd = packet.get("cmd")
+            if cmd == "shutdown":
+                break
+            if cmd in ("radio_play", "radio_status", "radio_set", "radio_devices"):
+                # AI 配置网络测试或长状态报告不会延迟关麦。
+                worker.process(packet)
+            else:
+                try:
+                    worker.control.put_nowait(packet)
+                except queue.Full:
+                    send({"id": packet.get("id"), "ok": False, "error": "语音请求过多，请稍后重试。"})
+    finally:
+        worker.stop()
     return 0
 
 
 if __name__ == "__main__":
     raise SystemExit(main())
+

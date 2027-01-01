@@ -10,13 +10,16 @@ using System.Windows.Forms;
 
 namespace StarBoxUI;
 
-public sealed record MenuEntry(string Label, bool Dot, Action? OnClick, IReadOnlyList<MenuEntry>? Children = null);
+public sealed record MenuEntry(string Label, bool Dot, Action? OnClick, IReadOnlyList<MenuEntry>? Children = null, bool KeepOpen = false);
 
 /// <summary>17.0.4-r3 黑底白字圆角托盘小菜单（左上侧弹出，支持右侧二级菜单）。</summary>
 public sealed class DarkPopupMenu : Form
 {
-    readonly List<MenuEntry> entries;
+    List<MenuEntry> entries;
     int hover = -1, subHover = -1, activeSub = -1, subY = 0;
+    /// <summary>点击二级菜单项后若要求保持菜单打开，则回调此动作让宿主刷新列表。</summary>
+    public Action? OnRefreshRequested;
+    long shownAtTicks;
     const int ItemH = 34, PadY = 6, W = 198, SubW = 136, SubGap = 6;
     static readonly Color Bg = Color.FromArgb(16, 19, 24);
     static readonly Color Border = Color.FromArgb(48, 56, 68);
@@ -64,7 +67,11 @@ public sealed class DarkPopupMenu : Form
                 int si = (sy >= PadY && kids != null) ? (sy - PadY) / ItemH : -1;
                 if (si >= 0 && si < kids!.Count)
                 {
-                    var act = kids[si].OnClick; Close(); try { act?.Invoke(); } catch { }
+                    // KeepOpen：只退出被右键选中的那一个星盒实例，小菜单保持打开并刷新剩余实例列表
+                    var kid = kids[si];
+                    if (!kid.KeepOpen) Close();
+                    try { kid.OnClick?.Invoke(); } catch { }
+                    if (kid.KeepOpen) { try { OnRefreshRequested?.Invoke(); } catch { } }
                 }
                 return;
             }
@@ -88,7 +95,23 @@ public sealed class DarkPopupMenu : Form
             }
         };
         KeyDown += (_, e) => { if (e.KeyCode == Keys.Escape) Close(); };
-        Deactivate += (_, _) => { try { Close(); } catch { } };
+        // 17.0.6Beta v4：托盘小菜单刚弹出时（Windows 会把前台焦点还给任务栏/托盘）触发的 Deactivate
+        // 曾在 Show→Activate 失败的同一瞬间把菜单关掉，表现为“托盘图标右键完全拉不出菜单”。
+        // 显示后 450ms 内的 Deactivate 一律忽略并重新抢回前台，之后再失活才关闭。
+        Deactivate += (_, _) =>
+        {
+            try
+            {
+                if (Environment.TickCount64 - shownAtTicks < 450)
+                {
+                    try { Win32Tray.SetForegroundWindow(Handle); } catch { }
+                    try { Activate(); } catch { }
+                    return;
+                }
+                Close();
+            }
+            catch { }
+        };
     }
 
     protected override CreateParams CreateParams
@@ -102,6 +125,15 @@ public sealed class DarkPopupMenu : Form
         }
     }
 
+    /// <summary>刷新菜单条目（例如某个实例退出后），不关闭小菜单。</summary>
+    public void ReloadEntries(IEnumerable<MenuEntry> items)
+    {
+        entries = items.ToList();
+        activeSub = -1; hover = -1; subHover = -1;
+        LayoutMenu();
+        Invalidate();
+        Update();
+    }
     int BaseHeight => PadY * 2 + Math.Max(1, entries.Count) * ItemH;
     int Idx(int x, int y) { if (x >= W) return -1; int i = (y - PadY) / ItemH; return (y >= PadY && i >= 0 && i < entries.Count) ? i : -1; }
     static GraphicsPath Rounded(Rectangle r, int rad)
@@ -196,8 +228,11 @@ public sealed class DarkPopupMenu : Form
         if (x + W > wa.Right) x = wa.Right - W;
         if (y + BaseHeight > wa.Bottom) y = wa.Bottom - BaseHeight;
         Location = new Point(x, y);
+        shownAtTicks = Environment.TickCount64;
         Show();
+        try { Win32Tray.SetForegroundWindow(Handle); } catch { }
         Activate();
+        BringToFront();
     }
 }
 
@@ -310,6 +345,144 @@ public sealed class CloseChoiceDialog : Form
         using (var pen = new Pen(Color.FromArgb(hot ? 255 : 190, acc.R, acc.G, acc.B), hot ? 2.2f : 1.4f)) g.DrawPath(pen, path);
         g.DrawString(label, f, text, new RectangleF(r.X, r.Y, r.Width, r.Height), sf);
         path.Dispose();
+    }
+}
+
+/// <summary>
+/// StarBox 17.0.7：替代 MessageBox 的深色切角提示/确认框。
+/// Windows 原生 MessageBox 使用系统视觉与系统按钮语言，与应用风格割裂；本框只依赖
+/// WinForms 自绘，不引入 WebView 或额外依赖，也可被隐藏运行的更新助手直接调用。
+/// </summary>
+public enum NoticeButtons { Ok, OkCancel, YesNoCancel }
+
+public sealed class NoticeDialog : Form
+{
+    readonly string title, message;
+    readonly NoticeButtons buttons;
+    readonly Color accent;
+    readonly List<Rectangle> rects = new();
+    readonly List<string> labels = new();
+    readonly List<DialogResult> results = new();
+    int hover = -1;
+    public DialogResult Result { get; private set; } = DialogResult.Cancel;
+
+    public NoticeDialog(string title, string message, NoticeButtons buttons = NoticeButtons.Ok, bool warning = false)
+    {
+        this.title = string.IsNullOrWhiteSpace(title) ? "星盒" : title;
+        this.message = message ?? "";
+        this.buttons = buttons;
+        accent = warning ? Color.FromArgb(255, 139, 118) : Color.FromArgb(130, 236, 220);
+        if (buttons == NoticeButtons.YesNoCancel) { labels.Add("是"); results.Add(DialogResult.Yes); labels.Add("否"); results.Add(DialogResult.No); labels.Add("取消"); results.Add(DialogResult.Cancel); }
+        else if (buttons == NoticeButtons.OkCancel) { labels.Add("确定"); results.Add(DialogResult.OK); labels.Add("取消"); results.Add(DialogResult.Cancel); }
+        else { labels.Add("确定"); results.Add(DialogResult.OK); }
+        Text = this.title;
+        FormBorderStyle = FormBorderStyle.None;
+        ShowInTaskbar = false;
+        StartPosition = FormStartPosition.CenterParent;
+        BackColor = Color.FromArgb(7, 21, 34);
+        DoubleBuffered = true;
+        AutoScaleMode = AutoScaleMode.None;
+        int width = 560, height;
+        using (var bmp = new Bitmap(1, 1))
+        using (var g = Graphics.FromImage(bmp))
+        using (var f = new Font("Microsoft YaHei UI", 14f, FontStyle.Regular, GraphicsUnit.Pixel))
+        {
+            var size = g.MeasureString(this.message.Replace("\r\n", "\n"), f, width - 88);
+            height = Math.Max(190, 108 + (int)Math.Ceiling(size.Height) + 82);
+        }
+        ClientSize = new Size(width, height);
+        using var p = Round(ClientRectangle, 14);
+        Region = new Region(p);
+        int bw = 146, bh = 46, gap = 12;
+        int x = width - 44 - bw * labels.Count - gap * (labels.Count - 1);
+        int y = height - 44 - bh;
+        for (int i = 0; i < labels.Count; i++) rects.Add(new Rectangle(x + i * (bw + gap), y, bw, bh));
+        MouseMove += (_, e) =>
+        {
+            int h = -1;
+            for (int i = 0; i < rects.Count; i++) if (rects[i].Contains(e.Location)) { h = i; break; }
+            if (h != hover) { hover = h; Invalidate(); }
+        };
+        MouseLeave += (_, _) => { if (hover != -1) { hover = -1; Invalidate(); } };
+        MouseClick += (_, e) =>
+        {
+            for (int i = 0; i < rects.Count; i++)
+            {
+                if (!rects[i].Contains(e.Location)) continue;
+                Result = results[i];
+                DialogResult = Result;
+                Close();
+                return;
+            }
+        };
+        KeyPreview = true;
+        KeyDown += (_, e) =>
+        {
+            if (e.KeyCode == Keys.Escape) { Result = DialogResult.Cancel; DialogResult = Result; Close(); }
+            else if (e.KeyCode == Keys.Enter) { Result = results[0]; DialogResult = Result; Close(); }
+        };
+    }
+
+    /// <summary>显示应用内提示/确认；owner 可为空（更新助手等后台路径）。</summary>
+    public static DialogResult Show(IWin32Window? owner, string title, string message, NoticeButtons buttons = NoticeButtons.Ok, bool warning = false)
+    {
+        using var dlg = new NoticeDialog(title, message, buttons, warning);
+        dlg.TopMost = owner == null;
+        if (owner == null) dlg.StartPosition = FormStartPosition.CenterScreen;
+        return dlg.ShowDialog(owner);
+    }
+
+    protected override CreateParams CreateParams
+    {
+        get { var cp = base.CreateParams; cp.ExStyle |= 0x00000080; cp.ClassStyle |= 0x00020000; return cp; }
+    }
+
+    static GraphicsPath Round(Rectangle r, int rad)
+    {
+        var p = new GraphicsPath();
+        int d = rad * 2;
+        p.AddArc(r.X, r.Y, d, d, 180, 90);
+        p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+        p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+        p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+        p.CloseFigure();
+        return p;
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+        using (var lg = new LinearGradientBrush(ClientRectangle, Color.FromArgb(11, 34, 52), Color.FromArgb(5, 15, 25), 90f))
+            g.FillRectangle(lg, ClientRectangle);
+        using (var bp = new Pen(Color.FromArgb(120, accent.R / 2 + 35, accent.G / 2 + 35, accent.B / 2 + 35), 1.4f))
+        using (var path = Round(new Rectangle(1, 1, Width - 3, Height - 3), 14)) g.DrawPath(bp, path);
+        using var fTitle = new Font("Microsoft YaHei UI", 19f, FontStyle.Bold, GraphicsUnit.Pixel);
+        using var fDesc = new Font("Microsoft YaHei UI", 14f, FontStyle.Regular, GraphicsUnit.Pixel);
+        using var fBtn = new Font("Microsoft YaHei UI", 15f, FontStyle.Bold, GraphicsUnit.Pixel);
+        using var cream = new SolidBrush(Color.FromArgb(240, 248, 255));
+        using var dim = new SolidBrush(Color.FromArgb(196, 220, 235));
+        using var center = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+        using var near = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Near };
+        g.FillRectangle(new SolidBrush(accent), 44, 52, 34, 3);
+        g.DrawString(title, fTitle, cream, 42, 24);
+        g.DrawString(message, fDesc, dim, new RectangleF(44, 72, Width - 88, Height - 72 - 108), near);
+        for (int i = 0; i < rects.Count; i++)
+        {
+            var r = rects[i];
+            bool hot = hover == i;
+            bool primary = i == 0;
+            Color fill1 = !primary ? Color.FromArgb(18, 46, 68) : (hot ? Color.FromArgb(48, 128, 158) : Color.FromArgb(34, 98, 124));
+            Color fill2 = !primary ? Color.FromArgb(12, 32, 49) : (hot ? Color.FromArgb(34, 98, 124) : Color.FromArgb(24, 74, 98));
+            using var path = new GraphicsPath();
+            int cut = 9;
+            path.AddPolygon(new[] { new PointF(r.X + cut, r.Y), new PointF(r.Right, r.Y), new PointF(r.Right, r.Bottom - cut),
+                new PointF(r.Right - cut, r.Bottom), new PointF(r.X, r.Bottom), new PointF(r.X, r.Y + cut) });
+            using (var lg = new LinearGradientBrush(r, fill1, fill2, 90f)) g.FillPath(lg, path);
+            using (var pen = new Pen(Color.FromArgb(hot ? 255 : 200, accent.R, accent.G, accent.B), hot ? 2f : 1.4f)) g.DrawPath(pen, path);
+            g.DrawString(labels[i], fBtn, cream, new RectangleF(r.X, r.Y, r.Width, r.Height), center);
+        }
     }
 }
 

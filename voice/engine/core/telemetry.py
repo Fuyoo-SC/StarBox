@@ -5,7 +5,6 @@ import math
 import threading
 import time
 
-from .actions import ActionController
 
 FACES = ("front", "back", "left", "right")
 STALE_SECONDS = 2.0
@@ -34,7 +33,7 @@ def empty_state():
         "life_support_on": None, "gravity_gen_on": None,
         "doors": {"open": None, "locked": None},
         "flight_settings": dict.fromkeys(("coupled", "cruise", "speed_limiter", "g_safe", "esp", "prox_assist")),
-        "weapons": {"preset": "", "gimbals_locked": None, "total": 0, "ready": 0, "names": []},
+        "weapons": {"preset": "", "gimbals_locked": None, "settings": None, "total": 0, "ready": 0, "names": []},
         "perf": {"fps": None, "sfps": None, "ping_ms": None, "packet_loss_pct": None, "shard_name": ""},
         "hull_health_pct": None, "lights_enabled": None, "night_vision_on": None,
         "pilot": False, "player_name": "",
@@ -163,6 +162,7 @@ def normalize_frame(frame, contract_cache=None):
         snap["pilot"] = (actor.state.crew_role == types.ACTOR_CREW_ROLE_PILOT
                          and frame.game.state == types.GAME_STATE_IN_GAME
                          and not frame.game.menu_open)
+        snap["menu_open"] = bool(frame.game.menu_open)
         if ship.HasField("health"):
             snap["hull_health_pct"] = _percent(ship.health)
         if ship.HasField("power"):
@@ -310,9 +310,23 @@ def normalize_frame(frame, contract_cache=None):
         wp = frame.weapons
         names = [w.name[:64] for w in wp.weapons if w.name]
         ready_cnt = sum(1 for w in wp.weapons if w.ready_to_fire)
+        wset = None
+        if wp.HasField("settings"):
+            ws = wp.settings
+            wset = {
+                "fallback_convergence_distance": bool(ws.fallback_convergence_distance),
+                "magnified_ui": bool(ws.magnified_ui),
+                "precision_lines": bool(ws.precision_lines),
+                "staggered_fire": bool(ws.staggered_fire),
+                "use_lag_pips": bool(ws.use_lag_pips),
+                "use_single_pips": bool(ws.use_single_pips),
+                "use_fading_pips": bool(ws.use_fading_pips),
+                "gimbals_locked": bool(ws.gimbals_locked),
+            }
         snap["weapons"] = {
             "preset": (wp.preset_name or "")[:64],
             "gimbals_locked": (bool(wp.settings.gimbals_locked) if wp.HasField("settings") else None),
+            "settings": wset,
             "total": len(wp.weapons),
             "ready": ready_cnt,
             "names": names[:8],
@@ -413,9 +427,6 @@ class TelemetryClient:
     def stop(self):
         self._stop.set()
         with self._guard:
-            for controller in (self._live, self._sim):
-                if controller:
-                    controller.close()
             channel = self._channel
         if channel:
             channel.close()
@@ -425,11 +436,13 @@ class TelemetryClient:
 
     def _simulate(self):
         if not self._sim:
-            self._sim = ActionController(self.config, dry_run=True)
+            self._sim = object()
             self._since = time.monotonic()
-        state = mock_snapshot(time.monotonic() - self._since)
-        if not self.mock:
-            state.update(connected=False, status_text=self._reason + " · 模拟数据 (Mock)")
+        if self.mock:
+            state = mock_snapshot(time.monotonic() - self._since)
+        else:
+            state = empty_state()
+            state.update(connected=False, status_text=self._reason)
         self._publish(state, self._sim)
 
     def _watch(self):
@@ -441,8 +454,6 @@ class TelemetryClient:
                 timeout = STALE_SECONDS if self._live else 5.0
                 if self._channel is not None and time.monotonic() - self._last > timeout:
                     stale, self._channel = self._channel, None
-                    if self._live:
-                        self._live.close()
                     self._live = None
                     self._reason = "遥测超时，等待重连"
                 if self._live is None:
@@ -462,7 +473,7 @@ class TelemetryClient:
         metadata = (("authorization", "Bearer " + self.config["passphrase"]),)
         delay = 1.0
         while not self._stop.is_set():
-            channel = controller = None
+            channel = None
             reason = "遥测断开，等待重连"
             try:
                 channel = grpc.insecure_channel(
@@ -473,7 +484,7 @@ class TelemetryClient:
                     self._channel = channel
                     self._last = time.monotonic()
                 stub = rpc.GameTelemetryServiceStub(channel)
-                controller = ActionController(self.config, stub=stub, metadata=metadata)
+                session = object()
                 if self._stop.is_set():
                     return
                 stream = stub.TelemetryStream(api.TelemetryStreamRequest(), metadata=metadata)
@@ -483,15 +494,14 @@ class TelemetryClient:
                         if self._stop.is_set() or channel is not self._channel:
                             break
                         if self._sim:
-                            self._sim.close()
                             self._sim = None
-                        self._live = controller
+                        self._live = session
                         self._last = time.monotonic()
                         # The original protobuf is valid for this callback only. Keep
                         # it out of UI snapshots, AI prompts and persistent logs.
                         self.starbox_frame = frame
                         try:
-                            self._publish(state, controller)
+                            self._publish(state, session)
                         finally:
                             self.starbox_frame = None
                     delay = 1.0
@@ -504,8 +514,6 @@ class TelemetryClient:
             except Exception:
                 reason = "遥测读取失败，等待重连"
             finally:
-                if controller:
-                    controller.close()
                 with self._guard:
                     self._channel = self._live = None
                     self._contract_cache.clear()
